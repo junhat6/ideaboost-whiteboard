@@ -23,6 +23,8 @@ const people = (t) =>
 
 /**
  * hours を渡さないとき（見積フィールドが無い・サンプル表示）は残り h の列も担当者別も出さない。
+ * points は number（値）・null（公開確認済みの未設定）・undefined（読めていない）を返す。
+ * 読めていない PBI を未設定に数えない。1 件でもあれば計画とベロシティは数字で断定しない（spKnown: false）。
  * @param {{lanes: any[], tasks: any[], points: (lane: any) => number|null|undefined,
  *   goal: (body: string) => string, sprint?: string, period?: string, at?: string,
  *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
@@ -51,6 +53,7 @@ export function reviewModel({
       canceled: canceled(lane),
       closed: lane.state === "CLOSED",
       sp: finite(sp) ? sp : null,
+      spUnknown: !finite(sp) && sp !== null,
       goal: goal(lane.body || ""),
       hours: hours ? hours.lane(lane) || null : null,
       taskTotal: children.length,
@@ -71,6 +74,7 @@ export function reviewModel({
   // 見送り・取消の PBI は計画にもベロシティにも数えない（表には状態付きで残す）。
   const planned = pbis.filter((p) => !p.canceled);
   const pointed = planned.filter((p) => p.sp !== null);
+  const unknownSp = planned.filter((p) => p.spUnknown).length;
   return {
     sprint: sprint || "",
     period: period || "",
@@ -78,7 +82,9 @@ export function reviewModel({
     pbis,
     plannedSp: sum(pointed.map((p) => p.sp)),
     completedSp: sum(pointed.filter((p) => p.done).map((p) => p.sp)),
-    unpointed: planned.length - pointed.length,
+    unpointed: planned.length - pointed.length - unknownSp,
+    unknownSp,
+    spKnown: !unknownSp,
     donePbis: pbis.filter((p) => p.done).length,
     remainingTasks: pbis.reduce((n, p) => n + p.remaining.length, 0),
     hoursAvailable: !!hours,
@@ -101,7 +107,22 @@ const statusText = (p) =>
     : p.canceled
       ? "見送り"
       : p.status || (p.closed ? "Close済み" : "未設定");
-const spText = (sp) => (sp === null ? "未設定" : String(sp));
+const spText = (p) =>
+  p.spUnknown ? "—" : p.sp === null ? "未設定" : String(p.sp);
+const spHeading = (p) =>
+  p.spUnknown ? "SP 確認できません" : `${spText(p)} SP`;
+// 確認できない SP を 0 として足した値を貼らせない（ボード見出しの合計と同じ規則）。
+const UNKNOWN_SP = "確認できません";
+const spTotal = (m, value) => (m.spKnown ? `${value} SP` : UNKNOWN_SP);
+const spNotes = (m) =>
+  [
+    m.unknownSp ? `SP を確認できない PBI ${m.unknownSp}件` : "",
+    m.unpointed ? `SP 未設定 ${m.unpointed}件` : "",
+  ]
+    .filter(Boolean)
+    .join("・");
+const plannedText = (m) =>
+  `${spTotal(m, m.plannedSp)}${spNotes(m) ? `（${spNotes(m)}）` : ""}`;
 const taskMeta = (t) =>
   [
     t.status || "未設定",
@@ -146,8 +167,8 @@ export function reviewMarkdown(
   const trend = trendText(history);
   out.push(
     `- PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）`,
-    `- 計画: ${m.plannedSp} SP${m.unpointed ? `（SP 未設定 ${m.unpointed}件）` : ""}`,
-    `- 今回のベロシティ（完了した PBI の SP）: ${m.completedSp} SP`,
+    `- 計画: ${plannedText(m)}`,
+    `- 今回のベロシティ（完了した PBI の SP）: ${spTotal(m, m.completedSp)}`,
     `- 前回のベロシティ: ${previous.trim() ? `${previous.trim()} SP` : "（記入）"}`,
     ...(trend ? [`- これまでのベロシティ: ${trend}`] : []),
     "",
@@ -160,11 +181,11 @@ export function reviewMarkdown(
   );
   for (const p of m.pbis)
     out.push(
-      `| ${ref(p.number)} | ${cell(p.title)} | ${spText(p.sp)} | ${statusText(p)} | ${p.taskDone}/${p.taskTotal} |${m.hoursAvailable ? ` ${laneHoursText(p.hours)} |` : ""}`,
+      `| ${ref(p.number)} | ${cell(p.title)} | ${spText(p)} | ${statusText(p)} | ${p.taskDone}/${p.taskTotal} |${m.hoursAvailable ? ` ${laneHoursText(p.hours)} |` : ""}`,
     );
   out.push("", "### デモゴールと受け入れ基準", "");
   for (const p of m.pbis) {
-    out.push(`#### ${ref(p.number)} ${p.title}（${spText(p.sp)} SP）`, "");
+    out.push(`#### ${ref(p.number)} ${p.title}（${spHeading(p)}）`, "");
     out.push(
       p.goal || "（PBI 本文に「ユーザーに提供する体験」がありません）",
       "",
@@ -229,13 +250,13 @@ export function reviewHtml(
   const rows = m.pbis
     .map(
       (p) =>
-        `<tr><td>${escHtml(ref(p.number))}</td><td>${escHtml(p.title)}</td><td>${escHtml(spText(p.sp))}</td><td>${escHtml(statusText(p))}</td><td>${p.taskDone}/${p.taskTotal}</td>${m.hoursAvailable ? `<td>${escHtml(laneHoursText(p.hours))}</td>` : ""}</tr>`,
+        `<tr><td>${escHtml(ref(p.number))}</td><td>${escHtml(p.title)}</td><td>${escHtml(spText(p))}</td><td>${escHtml(statusText(p))}</td><td>${p.taskDone}/${p.taskTotal}</td>${m.hoursAvailable ? `<td>${escHtml(laneHoursText(p.hours))}</td>` : ""}</tr>`,
     )
     .join("");
   const goals = m.pbis
     .map(
       (p) =>
-        `<h4>${escHtml(`${ref(p.number)} ${p.title}（${spText(p.sp)} SP）`)}</h4><p>${p.goal ? lines(p.goal) : "（PBI 本文に「ユーザーに提供する体験」がありません）"}</p>`,
+        `<h4>${escHtml(`${ref(p.number)} ${p.title}（${spHeading(p)}）`)}</h4><p>${p.goal ? lines(p.goal) : "（PBI 本文に「ユーザーに提供する体験」がありません）"}</p>`,
     )
     .join("");
   const left = m.remainingTasks
@@ -260,7 +281,9 @@ export function reviewHtml(
               .join("")}</tbody></table><p>（${PEOPLE_NOTE}）</p>`
           : "<p>なし</p>"
       }`;
-  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${m.plannedSp} SP${m.unpointed ? `（SP 未設定 ${m.unpointed}件）` : ""}</li><li>今回のベロシティ: ${m.completedSp} SP</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(m)
+  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
+    m,
+  )
     .map((h) => `<th>${escHtml(h)}</th>`)
     .join(
       "",
@@ -314,12 +337,8 @@ export function renderReview(root, m, notes) {
     "div",
     { class: "review-stats" },
     stat("PBI", `${m.pbis.length}件`, `完了 ${m.donePbis}件`),
-    stat(
-      "計画",
-      `${m.plannedSp} SP`,
-      m.unpointed ? `SP 未設定 ${m.unpointed}件` : "",
-    ),
-    stat("今回のベロシティ", `${m.completedSp} SP`, "完了した PBI の SP"),
+    stat("計画", spTotal(m, m.plannedSp), spNotes(m)),
+    stat("今回のベロシティ", spTotal(m, m.completedSp), "完了した PBI の SP"),
     el(
       "label",
       { class: "review-stat review-previous" },
@@ -338,13 +357,7 @@ export function renderReview(root, m, notes) {
     el(
       "thead",
       {},
-      el(
-        "tr",
-        {},
-        ...tableHeads(m).map((h) =>
-          el("th", { scope: "col" }, h),
-        ),
-      ),
+      el("tr", {}, ...tableHeads(m).map((h) => el("th", { scope: "col" }, h))),
     ),
     el(
       "tbody",
@@ -357,8 +370,10 @@ export function renderReview(root, m, notes) {
           el("td", {}, p.title),
           el(
             "td",
-            { class: p.sp === null ? "review-unset" : "" },
-            spText(p.sp),
+            p.spUnknown
+              ? { class: "review-unset", title: "SP を確認できません" }
+              : { class: p.sp === null ? "review-unset" : "" },
+            spText(p),
           ),
           el("td", {}, statusText(p)),
           el("td", {}, `${p.taskDone}/${p.taskTotal}`),
@@ -461,7 +476,11 @@ export function renderReview(root, m, notes) {
                   ),
                 ),
               )
-            : el("p", { class: "review-unset" }, "担当の付いた作業はありません"),
+            : el(
+                "p",
+                { class: "review-unset" },
+                "担当の付いた作業はありません",
+              ),
           m.people.length
             ? el("p", { class: "review-people-note" }, `${PEOPLE_NOTE}。`)
             : null,
