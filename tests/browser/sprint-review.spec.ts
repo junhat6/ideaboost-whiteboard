@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { setup } from "./fixtures";
+import { chooseToolbarOption, setup } from "./fixtures";
 
 async function openReview(page: Page) {
   if (
@@ -217,5 +217,55 @@ test("review summary copies remaining hours per PBI and per person matching the 
   expect(copied.text).toContain("- 別の担当者: 残り 0h（未見積 1件）");
   expect(copied.html).toContain("<th>残り h</th>");
   expect(copied.html).toContain("担当者別の残り（見積）");
+  expect(f.posts()).toBe(before);
+});
+
+// ページ送りがあっても、まとめは表示中の PBI 全部の SP を数える（#68）。
+// 同梱 SP はページ外の値も持つので未設定と数えない。読めない SP は未設定と分け、合計を断定しない。
+test("review summary counts off-page PBI points and never reports unreadable SP as unset", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: 5, 3: 2, 4: 1, 5: 8, 6: null },
+  };
+  f.board.lanes[0].status = "完了";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.locator("#operations").click();
+  await chooseToolbarOption(page, "fit-mode", "3");
+  await expect(page.locator(".pbi-title")).toHaveCount(3);
+  // 見出しの合計もページ外を含む（ページ送りで消えない）。
+  await expect(page.locator(".board-head .board-totals")).toContainText(
+    "計 19 SP（未設定 1件）",
+  );
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  await expect(dialog.locator("[data-review-pbi]")).toHaveCount(6);
+  const stats = dialog.locator(".review-stats");
+  await expect(stats).toContainText("19 SP");
+  await expect(stats).toContainText("SP 未設定 1件");
+  await expect(stats).not.toContainText("確認できません");
+  await expect(dialog.locator('[data-review-pbi="p4"] td').nth(2)).toHaveText(
+    "8",
+  );
+  await page.keyboard.press("Escape");
+  // p5 の SP が欠落（未取得）: 未設定とは数えず、計画とベロシティを 0 や部分和で断定しない。
+  delete (f.board as any).storyPoints.values[5];
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(3);
+  await openReview(page);
+  await expect(stats).toContainText("SP を確認できない PBI 1件");
+  await expect(stats).toContainText("SP 未設定 1件");
+  await expect(
+    dialog.locator(".review-stat").filter({ hasText: "計画" }),
+  ).toContainText("確認できません");
+  await expect(
+    dialog.locator(".review-stat").filter({ hasText: "今回のベロシティ" }),
+  ).toContainText("確認できません");
+  await expect(dialog.locator('[data-review-pbi="p4"] td').nth(2)).toHaveText(
+    "—",
+  );
   expect(f.posts()).toBe(before);
 });

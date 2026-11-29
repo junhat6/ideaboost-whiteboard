@@ -1738,7 +1738,13 @@ function render() {
       .join("");
   restoreCells();
   paintUnestimatedHighlights();
-  loadStoryPoints(lanes);
+  // 同梱 SP は管理中の PBI 全部の値を持つので、ページ外も写す（まとめ・見出しの合計がページ送りに
+  // 左右されない）。個別読み取りは読み取り量を増やさないよう表示中ページだけ。
+  loadStoryPoints(
+    state.storyPoints && Object.hasOwn(state.storyPoints, "values")
+      ? displayed
+      : lanes,
+  );
   $("#burndown-open").hidden = state.scope?.estimateHoursField !== true;
   renderHoursInput();
   fitCardTitles();
@@ -5226,10 +5232,16 @@ const reviewDateFormat = new Intl.DateTimeFormat("ja-JP", {
   month: "numeric",
   day: "numeric",
 });
+// number は値、null は公開確認済みの未設定、undefined は読めていない（未取得・非公開）。
 function reviewStoryPoints(lane) {
-  if (pointsSnapshot !== state || lane?.type !== "PBI") return undefined;
+  if (
+    pointsSnapshot !== state ||
+    lane?.type !== "PBI" ||
+    !Object.hasOwn(pointsValues, lane.number)
+  )
+    return undefined;
   const value = pointsValues[lane.number];
-  return typeof value === "number" && Number.isFinite(value)
+  return value === null || (typeof value === "number" && Number.isFinite(value))
     ? value
     : undefined;
 }
