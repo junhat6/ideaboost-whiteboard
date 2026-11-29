@@ -21,6 +21,7 @@
 - R1: 上記＋`npm run test:e2e`（全体）。1920×1080 と 2560×1440 で実際に操作して確かめる
 - R2: 上記＋同じ周回の中で別 context の agent（subagent か Orca worker）に独立検証させ、指摘を直してから push する。結果を Issue か commit 本文に 1〜3 行残す。人や別の周回を待たない
 - port は worktree ごとに分離済み（`npm run worktree:ports`）。固定 port を書かない
+- typecheck が依存の不在（Cannot find module）で落ちたら worktree の node_modules が古いので `npm ci`。prettier は変更したファイルだけに掛ける（ディレクトリに掛けると無関係な差分が出る）
 - 実 GitHub への書き込み・本番 deploy を手元から行わない
 
 ## 4. 閉じる
