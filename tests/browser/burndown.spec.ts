@@ -1668,3 +1668,78 @@ test("進行中の現在scopeが空なら過去scopeの赤線へfallbackせず�
   await expect(page.locator(".burn-ideal")).toHaveCount(0);
   expect(f.posts()).toBe(0);
 });
+
+// レビューのスライドへ貼るため、表示中の図を PNG でクリップボードへ入れる。
+// 追加の通信をせず、失敗はパネル内に文で出す（#41）。
+test("表示中の図を画像でコピーし、通信を増やさず、失敗はパネル内に文で出す", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  (f.board.scope as any).estimateHoursField = true;
+  await page.route("**/api/burndown**", (r) =>
+    r.fulfill({ json: withRebase(data) }),
+  );
+  await page.reload();
+  await page.locator("#burndown-open").click();
+  const panel = page.locator("#burndown-panel");
+  await expect(page.locator(".burn-chart svg")).toBeVisible();
+  const copy = panel.getByRole("button", { name: "画像をコピー" });
+  await expect(copy).toBeVisible();
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (!request.url().startsWith("blob:")) requests.push(request.url());
+  });
+  const posts = f.posts();
+  await copy.click();
+  await expect(panel.locator("#burn-copy-status")).toContainText(
+    "図を画像でコピーしました",
+  );
+  const image = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const blob = await item.getType("image/png");
+    const bitmap = await createImageBitmap(blob);
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    // 背景が白で、図の線（理想の青・実際の赤）が描かれていることを画素で確かめる。
+    const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    let blue = 0,
+      red = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+      if (b > 150 && r < 90 && g < 120) blue++;
+      if (r > 150 && g < 70 && b < 90) red++;
+    }
+    return {
+      types: item.types,
+      width: bitmap.width,
+      height: bitmap.height,
+      corner: [...context.getImageData(2, 2, 1, 1).data],
+      blue,
+      red,
+    };
+  });
+  expect(image.types).toContain("image/png");
+  expect(image).toMatchObject({ width: 1440, height: 980 });
+  expect(image.corner).toEqual([255, 255, 255, 255]);
+  expect(image.blue).toBeGreaterThan(200);
+  expect(image.red).toBeGreaterThan(200);
+  expect(requests).toEqual([]);
+  expect(f.posts()).toBe(posts);
+  // クリップボードが拒否されたら、パネル内に理由を文で出す。
+  await page.evaluate(() => {
+    navigator.clipboard.write = () =>
+      Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await copy.click();
+  await expect(panel.locator("#burn-copy-status")).toContainText(
+    "画像をコピーできませんでした",
+  );
+  await expect(panel.locator("#burn-copy-status")).toHaveAttribute(
+    "data-state",
+    "error",
+  );
+  await expect(page.locator(".burn-chart svg")).toBeVisible();
+});
