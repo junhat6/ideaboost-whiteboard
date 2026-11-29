@@ -34,7 +34,19 @@
     assignee_not_assignable:
       "このリポジトリに割り当てできない担当者が含まれています。",
     invalid_private_key: "GitHub Appの接続設定を確認してください。",
+    parent_not_pbi:
+      "付け替え先が GitHub Project にある PBI ではありません。「最新を取得」で確認してください。",
+    parent_closed: "閉じた PBI の下へは付け替えられません。",
+    parent_work_only: "親 PBI を付け替えられるのはタスクだけです。",
+    parent_detached:
+      "前の PBI から外れましたが、新しい PBI に付いていません（いまは親なし）。再送せず「最新を取得」で確かめ、GitHub で親を付けてください。",
   };
+  // 前提の親が分からないまま「親なし」として送らない（fail closed）。
+  function expectedParent(baseline) {
+    const n = baseline?.parentNumber;
+    if (n === null || (Number.isSafeInteger(n) && n > 0)) return n;
+    throw new Error("親 PBI を確認できません。最新を取得してください。");
+  }
   let connecting = null,
     connected = false;
   async function request(path, options = {}) {
@@ -73,14 +85,16 @@
     }
     if (!response.ok || data.ok === false || data.partial || data.ambiguous) {
       const e = new Error(
-        data.partial
-          ? "一部の変更はGitHubに反映されています。元Issueを確認し、最新を取得してください。"
-          : data.error === "mutation_outcome_unresolved"
-            ? messages.mutation_outcome_unresolved
-            : data.ambiguous
-              ? "保存結果が不明です。再送せず、最新を取得してください。"
-              : messages[data.error] ||
-                `GitHub連携の処理を確認できません（${response.status}）。最新を取得してください。`,
+        data.error === "parent_detached"
+          ? messages.parent_detached
+          : data.partial
+            ? "一部の変更はGitHubに反映されています。元Issueを確認し、最新を取得してください。"
+            : data.error === "mutation_outcome_unresolved"
+              ? messages.mutation_outcome_unresolved
+              : data.ambiguous
+                ? "保存結果が不明です。再送せず、最新を取得してください。"
+                : messages[data.error] ||
+                  `GitHub連携の処理を確認できません（${response.status}）。最新を取得してください。`,
       );
       if (data.error === "scope_not_public") connected = false;
       e.code = data.error === "conflict" ? "CONFLICT" : data.error;
@@ -242,6 +256,10 @@
                 : {}),
               ...(Object.hasOwn(patch, "estimateHours")
                 ? { expectedEstimateHours: baseline?.estimateHours }
+                : {}),
+              // 親の付け替え（#65）は、画面で見ていた直接の親（番号・親なしは null）を前提に送る。
+              ...(Object.hasOwn(patch, "parent")
+                ? { expectedParent: expectedParent(baseline) }
                 : {}),
               ...(Object.hasOwn(patch, "storyPoints")
                 ? { expectedStoryPoints: baseline?.storyPoints }

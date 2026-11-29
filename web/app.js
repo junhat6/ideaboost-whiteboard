@@ -2275,8 +2275,159 @@ function syncEditorControls() {
   renderDetailChoices();
   renderPointsChoices();
   renderHoursInput();
+  renderParentEditor();
   renderIssueState();
 }
+// 親 PBI の付け替え（#65）。タスクの詳細で、表示中の Sprint の PBI から親を選び直す。
+// 正本は GitHub の sub-issue。前提は画面で見ていた直接の親（番号）で、サーバーが送る直前にも
+// 照合する。保存は他の項目と同じ Issue 別の保存 job（DO 経由・自動再送なし）を通す。
+// 直接の親が表示中の PBI でない（サブタスクの下など）ときは、階層を崩さないよう付け替えさせない。
+function parentChoices() {
+  return (state.lanes || []).filter(
+    (lane) =>
+      lane.type === "PBI" &&
+      lane.state !== "CLOSED" &&
+      // Project 外の PBI 親も行に出るが、付け替え先にはできない（サーバーが断る）。
+      !!lane.projectItemId &&
+      Number.isSafeInteger(lane.number) &&
+      lane.number > 0,
+  );
+}
+function parentEditorState() {
+  if (
+    editing?.kind !== "Task" ||
+    !adapter ||
+    typeof adapter.saveIssue !== "function"
+  )
+    return null;
+  const t = issue(editing.kind, editing.id);
+  if (!t || !Number.isSafeInteger(t.number)) return null;
+  const lanes = state.lanes || [];
+  const current = t.parentId
+    ? lanes.find((lane) => lane.id === t.parentId) || null
+    : null;
+  return {
+    task: t,
+    current,
+    // 直接の親がある（未取得を含む）のに表示中の PBI ではない。
+    foreign: t.parentId !== undefined && !!t.parentId && !current,
+    unknown: t.parentId === undefined,
+  };
+}
+function parentMoveBlocked(view) {
+  return (
+    !view ||
+    view.foreign ||
+    view.unknown ||
+    pending ||
+    scopeSwitchPending ||
+    snapshotPending ||
+    saveBlocked ||
+    issueSaves.has(view.task.id) ||
+    editMode ||
+    composing ||
+    editorBusy ||
+    !!editorOutcome ||
+    detailUnavailable
+  );
+}
+function renderParentEditor() {
+  const view = parentEditorState();
+  const root = $("#parent-editor");
+  root.hidden = !view;
+  if (!view) return;
+  const select = $("#parent-select"),
+    note = $("#parent-note");
+  const choices = parentChoices();
+  const currentValue = view.current ? String(view.current.number) : "";
+  const key = JSON.stringify([
+    view.task.id,
+    currentValue,
+    choices.map((lane) => [lane.number, lane.title]),
+  ]);
+  if (select.dataset.key !== key) {
+    // 候補か今の親が変わったときだけ作り直す（選びかけの値を描き直しで消さない）。
+    const chosen = select.dataset.key ? select.value : currentValue;
+    select.dataset.key = key;
+    const options = choices.map(
+      (lane) =>
+        new Option(
+          `${issueLabel(lane)} ${lane.title}${lane.number === view.current?.number ? "（いまの親）" : ""}`,
+          String(lane.number),
+        ),
+    );
+    if (!view.current) {
+      const none = new Option(
+        view.foreign ? "表示中にない Issue（変更不可）" : "親 PBI なし",
+        "",
+      );
+      none.disabled = true;
+      options.unshift(none);
+    }
+    select.replaceChildren(...options);
+    select.value = [...select.options].some(
+      (o) => o.value === chosen && !o.disabled,
+    )
+      ? chosen
+      : currentValue;
+  }
+  const blocked = parentMoveBlocked(view);
+  // 欄の幅で切れた PBI の題を、hover で全文確かめられるようにする。
+  select.title = select.selectedOptions[0]?.textContent || "";
+  select.disabled = view.foreign || view.unknown || choices.length === 0;
+  $("#parent-move").disabled =
+    blocked || !select.value || select.value === currentValue;
+  note.textContent = view.foreign
+    ? "直接の親が表示中の PBI ではない（サブタスクの下など）ため、ここでは付け替えられません。GitHub で変更してください。"
+    : view.unknown
+      ? "親を確認できません。「最新を取得」で読み直してください。"
+      : choices.length === 0
+        ? "表示中の Sprint に、付け替えられる PBI がありません。"
+        : editMode || composing
+          ? "本文・タイトルなどの変更を保存または取消してから付け替えてください。"
+          : issueSaves.has(view.task.id)
+            ? activeSave()?.phase === "posting"
+              ? "保存中です。"
+              : "前の保存の結果を確認してから付け替えてください。"
+            : "表示中の Sprint の PBI から選びます。GitHub の sub-issue を書き換えます。";
+}
+async function moveParent() {
+  const view = parentEditorState();
+  if (parentMoveBlocked(view)) return;
+  const target = Number($("#parent-select").value);
+  const lane = parentChoices().find((l) => l.number === target);
+  if (!lane || lane.number === view.current?.number) return;
+  const source = adapter,
+    item = { kind: editing.kind, id: editing.id };
+  const baseline = clone(view.task);
+  baseline.parentNumber = view.current?.number ?? null;
+  const draft = Object.fromEntries(
+    editorFields.map((key) => [key, fieldValue(baseline, key)]),
+  );
+  const label = `${issueLabel(view.task)} の親`;
+  announce(`${label}を ${issueLabel(lane)} へ付け替えています`);
+  const confirmed = await startIssueSave(
+    item,
+    baseline,
+    draft,
+    { parent: lane.number },
+    source,
+  );
+  if (source !== adapter) return;
+  if (confirmed) {
+    // 行の割り当ては次の再取得で正本から作り直す。それまでも新しい親の行に置く。
+    const current = issue(item.kind, item.id);
+    if (current && current.parentId === lane.id) current.lane = lane.id;
+    renderAfterAsyncChange();
+  }
+  announce(
+    confirmed
+      ? `${label}を ${issueLabel(lane)} にしました`
+      : `${label}の付け替え結果を確認してください。自動再送はしません。`,
+  );
+}
+$("#parent-select").addEventListener("change", renderParentEditor);
+$("#parent-move").addEventListener("click", () => void moveParent());
 function canCloseIssue() {
   const job = activeSave();
   return !!(
