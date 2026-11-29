@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { reviewMarkdown, reviewModel } from "../web/sprint-review.js";
+import { reviewHtml, reviewMarkdown, reviewModel } from "../web/sprint-review.js";
 
 // スプリントレビューで読み上げる数字（ベロシティ・残タスク）の数え方を固定する。
 // バーンダウンと同じ完了・取消の定義を使い、取消を完了にも残りにも数えない。
@@ -99,4 +99,49 @@ test("markdown carries PBI numbers, SP, demo goals and the reasons people wrote"
     md,
     /- #30 タスク t30（作業中・担当 担当A・1h）— 理由: レビュー待ち/,
   );
+});
+
+// 残りの見積時間はボードの PBI 行・担当者候補の値を写すだけ。見積が使えないときは列も節も出さず
+// （0h と断定しない）、確認できない人は値で並べずに「確認できません」と書く。
+test("remaining hours per PBI and per person appear only when estimates are available", () => {
+  const base = {
+    lanes: [lane("p1", 1), lane("p2", 2)],
+    tasks: [task("t1", "p1")],
+    points: () => 3,
+    goal,
+  };
+  const without = reviewModel(base);
+  assert.equal(without.hoursAvailable, false);
+  const plain = reviewMarkdown(without);
+  assert.match(plain, /\| # \| PBI \| SP \| 状態 \| タスク完了 \|\n/);
+  assert.doesNotMatch(plain, /担当者別|残り h/);
+  assert.doesNotMatch(reviewHtml(without), /担当者別|残り h/);
+
+  const m = reviewModel({
+    ...base,
+    hours: {
+      lane: (l: any) =>
+        l.id === "p1" ? { total: 10.5, remaining: 4, unestimated: 1 } : null,
+      people: [
+        { login: "c", name: "担当C", value: null },
+        { login: "a", name: "担当A", value: { remaining: 2, unestimated: 0 } },
+        { login: "b", name: "担当B", value: { remaining: 6.25, unestimated: 2 } },
+      ],
+    },
+  });
+  assert.deepEqual(
+    m.people.map((p) => p.login),
+    ["b", "a", "c"],
+  );
+  const md = reviewMarkdown(m);
+  assert.match(md, /\| # \| PBI \| SP \| 状態 \| タスク完了 \| 残り h \|/);
+  assert.match(md, /\| #1 \| PBI 1 \| 3 \| 作業中 \| 0\/1 \| 4 \/ 10\.5h（未見積 1件） \|/);
+  assert.match(md, /\| #2 \| PBI 2 \| 3 \| 作業中 \| 0\/0 \| — \|/);
+  assert.match(
+    md,
+    /### 担当者別の残り（見積）\n\n- 担当B: 残り 6\.25h（未見積 2件）\n- 担当A: 残り 2h\n- 担当C: 確認できません\n\n（複数担当の作業は各人に全量を数える）\n$/,
+  );
+  const html = reviewHtml(m);
+  assert.match(html, /<th>残り h<\/th>/);
+  assert.match(html, /<td>担当B<\/td><td>残り 6\.25h（未見積 2件）<\/td>/);
 });
