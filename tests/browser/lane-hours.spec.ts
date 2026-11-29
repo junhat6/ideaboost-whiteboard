@@ -120,3 +120,65 @@ test("長い PBI タイトルと担当者・進捗・見積が重ならない", 
   );
   expect(track.width).toBeGreaterThanOrEqual(64);
 });
+
+// ボード全体の計画 SP と残り h（#61）。PBI 列の見出しに、表示中の PBI 全体を合計して出す。
+const totals = (page: Page) => page.locator(".board-head .board-totals");
+
+test("PBI 列の見出しに表示中の PBI 全体の計画 SP と残り h を出し、見出しの中に収める", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  (f.board.scope as any).storyPointsField = true;
+  // 表示中は p0〜p5。p2 は SP 未設定、p3 は見送りの PBI で計画に数えない。p6 は表示外。
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: 5, 3: null, 4: 8, 5: 0.5, 6: 13, 7: 100 },
+  };
+  (f.board.lanes[3] as any).status = "見送り";
+  (f.board.tasks as any[]).find((t) => t.lane === "p1").estimateHours = null;
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  // SP = 3 + 5 + 0.5 + 13。h は 6 行 × 17 件 × 1h、未見積 1 件、完了列 4 件 × 6 行。
+  await expect(totals(page)).toHaveText(
+    "計 21.5 SP（未設定 1件） · 残り 77h（未見積 1件）",
+  );
+  await expect(totals(page)).toHaveAttribute(
+    "aria-label",
+    "表示中の PBI 全体: 計画 21.5 Story points（未設定 1件を含まない）、見積時間: 残り77時間 / 全体101時間（未見積 1件を含まない）",
+  );
+  const box = await page
+    .locator(".board-head .cell")
+    .first()
+    .evaluate((cell) => {
+      const own = cell.getBoundingClientRect();
+      const t = cell.querySelector(".board-totals")!;
+      return {
+        cell: own.toJSON(),
+        totals: t.getBoundingClientRect().toJSON(),
+        clipped: t.scrollHeight > t.clientHeight + 0.5,
+        rowHeight: cell.parentElement!.getBoundingClientRect().height,
+      };
+    });
+  expect(box.clipped).toBe(false);
+  expect(box.totals.left).toBeGreaterThanOrEqual(box.cell.left);
+  expect(box.totals.right).toBeLessThanOrEqual(box.cell.right + 0.5);
+  expect(box.totals.top).toBeGreaterThanOrEqual(box.cell.top);
+  expect(box.totals.bottom).toBeLessThanOrEqual(box.cell.bottom + 0.5);
+  expect(box.rowHeight).toBeLessThanOrEqual(44.5);
+});
+
+test("確かめられない値があれば見出しの合計を断定しない", async ({ page }) => {
+  const f = await ready(page);
+  (f.board.scope as any).storyPointsField = true;
+  // p4 の SP が欠落（未取得）なので SP の合計は出さず、残り h だけを出す。
+  (f.board as any).storyPoints = { values: { 1: 3, 2: 5, 3: 1, 4: 8, 6: 1 } };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await expect(totals(page)).toHaveText("残り 78h");
+  // 見積も公開確認できなければ、見出しには何も出さない（0 と断定しない）。
+  (f.board.scope as any).estimateHoursField = false;
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await expect(page.locator(".board-head .board-totals:visible")).toHaveCount(
+    0,
+  );
+});
