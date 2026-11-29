@@ -10,7 +10,7 @@ const mode = process.argv[2];
 const sh = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const gh = (...args) => JSON.parse(sh("gh", args) || "null");
 const issues = (...labels) =>
-  gh("issue", "list", "--repo", REPO, "--state", "open", "--json", "number,labels", "-L", "100", ...labels.flatMap((l) => ["--label", l])) || [];
+  gh("issue", "list", "--repo", REPO, "--state", "open", "--json", "number,labels,updatedAt", "-L", "100", ...labels.flatMap((l) => ["--label", l])) || [];
 const hasLabel = (issue, name) => issue.labels.some((l) => l.name === name);
 const say = (ok, reason) => {
   console.log(`[precheck ${mode}] ${ok ? "起こす" : "見送り"}: ${reason}`);
@@ -41,8 +41,11 @@ try {
     say(Boolean(pending), pending ? `未リリースの commit ${pending.split("\n").length} 件` : "未リリースの commit なし");
   } else if (mode === "finish") {
     const open = issues("loop:finish");
-    const claimed = open.filter((i) => hasLabel(i, "claimed")).length;
-    if (claimed >= 2) say(false, `着手中が ${claimed} 件（上限2）`);
+    // 着手中の上限は「いま動いている」claim だけで数える。大きな機能を担当セッションが
+    // 長く claimed のまま持つ Issue（会議まとめ・チーム付箋など）で finish が永久に眠らないように。
+    const ACTIVE_MS = 3 * 60 * 60 * 1000;
+    const claimed = open.filter((i) => hasLabel(i, "claimed") && Date.now() - Date.parse(i.updatedAt) < ACTIVE_MS).length;
+    if (claimed >= 2) say(false, `3 時間以内に動いた着手中が ${claimed} 件（上限2）`);
     const ready = open.filter((i) => !["claimed", "blocked", "needs-human"].some((l) => hasLabel(i, l)));
     say(ready.length > 0, `未着手の loop:finish ${ready.length} 件`);
   } else if (mode === "mend") {

@@ -59,6 +59,13 @@
           >
             管理するPBI</button
           ><button
+            id="sprint-review"
+            type="button"
+            aria-haspopup="dialog"
+            data-tooltip="スプリントレビュー用のまとめ"
+          >
+            レビュー用まとめ</button
+          ><button
             id="highlight-unestimated"
             class="compact-icon unestimated-toggle"
             type="button"
@@ -792,6 +799,28 @@
         rel="noopener noreferrer"
         >GitHub Projectを開く ↗</a
       >
+    </dialog>
+    <dialog
+      id="sprint-review-dialog"
+      class="sprint-review-dialog"
+      aria-labelledby="sprint-review-heading"
+    >
+      <div class="dialog-top">
+        <div>
+          <h2 id="sprint-review-heading">スプリントレビュー用まとめ</h2>
+          <p id="sprint-review-scope" class="review-scope"></p>
+        </div>
+        <div class="review-actions">
+          <button id="sprint-review-copy" type="button" class="primary">
+            コピー
+          </button>
+          <button class="icon-button close-dialog" aria-label="まとめを閉じる">
+            ×
+          </button>
+        </div>
+      </div>
+      <p id="sprint-review-status" class="review-copy-status" role="status"></p>
+      <div id="sprint-review-body"></div>
     </dialog>
     <div id="announcement" role="status" aria-live="polite" class="toast"></div>
     <script src="icons.js"></script>

@@ -3025,6 +3025,7 @@ function stopPrivateScope(message) {
   $("#comment-body").value = "";
   $("#details").close();
   $("#list-dialog").close();
+  clearSprintReview();
   render();
 }
 function refreshCommentsAfterPost(session) {
@@ -4632,6 +4633,141 @@ document.addEventListener("fullscreenchange", () => {
     : "全画面（F）";
   render();
 });
+// スプリントレビューのまとめ。ボードで表示中の PBI（バーンダウンと同じ集合）を読むだけ。
+// 理由と前回のベロシティは GitHub へ保存せず、このタブの中だけに持つ（スコープごと）。
+let reviewModule = null,
+  reviewModel = null,
+  reviewNotesScope = "",
+  reviewCopyTimer = null;
+const reviewNotes = { previous: { value: "" }, reasons: new Map() };
+const reviewDateFormat = new Intl.DateTimeFormat("ja-JP", {
+  timeZone: "Asia/Tokyo",
+  month: "numeric",
+  day: "numeric",
+});
+function reviewStoryPoints(lane) {
+  if (pointsSnapshot !== state || lane?.type !== "PBI") return undefined;
+  const value = pointsValues[lane.number];
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+function reviewSprint() {
+  const current =
+    currentSprintAdapter === adapter &&
+    currentSprintKey === currentSprintContext() &&
+    currentSprintResult?.status === "current"
+      ? currentSprintResult.currentSprint
+      : null;
+  const filter = $("#milestone-filter");
+  const chosen =
+    !filter.hidden && filter.value
+      ? filter.selectedOptions[0]?.textContent.trim() || ""
+      : "";
+  if (current && (!chosen || chosen === current.title)) {
+    const end =
+      current.endAt === null ? null : new Date(Date.parse(current.endAt) - 1);
+    return {
+      sprint: current.title,
+      period: `${reviewDateFormat.format(new Date(current.startAt))}–${end ? reviewDateFormat.format(end) : "終了未定"}`,
+    };
+  }
+  return { sprint: chosen, period: "" };
+}
+async function openSprintReview() {
+  if (document.querySelector("dialog[open]") || dragged) return;
+  const button = $("#sprint-review");
+  try {
+    reviewModule ||= await import("./sprint-review.js");
+  } catch {
+    announce("まとめを読み込めませんでした。再読み込みしてください。");
+    return;
+  }
+  if (document.querySelector("dialog[open]") || dragged) return;
+  if (reviewNotesScope !== displayScope()) {
+    reviewNotesScope = displayScope();
+    reviewNotes.previous.value = "";
+    reviewNotes.reasons.clear();
+  }
+  const fetched = state.fetchedAt || lastReceivedAt;
+  reviewModel = reviewModule.reviewModel({
+    lanes: selectedLanes(),
+    tasks: state.tasks,
+    points: reviewStoryPoints,
+    goal,
+    ...reviewSprint(),
+    at: fetched || "",
+  });
+  const lanes = reviewModel.pbis.length;
+  $("#sprint-review-scope").textContent = [
+    [reviewModel.sprint, reviewModel.period].filter(Boolean).join(" "),
+    `ボードで表示中の PBI ${lanes}件`,
+    fetched ? `${sprintDateFormat.format(new Date(fetched))} 時点` : "",
+    adapter ? "" : "サンプル表示",
+  ]
+    .filter(Boolean)
+    .join("・");
+  $("#sprint-review-status").textContent = "";
+  reviewModule.renderReview($("#sprint-review-body"), reviewModel, reviewNotes);
+  $("#sprint-review-copy").disabled = !lanes;
+  $("#sprint-review-dialog").showModal();
+  button.setAttribute("aria-expanded", "true");
+}
+// 公開範囲の失効時は、まとめの表示も書きかけの理由も残さない。
+function clearSprintReview() {
+  reviewModel = null;
+  reviewNotesScope = "";
+  reviewNotes.previous.value = "";
+  reviewNotes.reasons.clear();
+  $("#sprint-review-body").replaceChildren();
+  $("#sprint-review-scope").textContent = "";
+  $("#sprint-review-dialog").close();
+}
+$("#sprint-review").onclick = () => void openSprintReview();
+$("#sprint-review-dialog").addEventListener("close", () => {
+  clearTimeout(reviewCopyTimer);
+  $("#sprint-review").setAttribute("aria-expanded", "false");
+});
+$("#sprint-review-copy").onclick = async () => {
+  if (!reviewModule || !reviewModel) return;
+  const model = reviewModel;
+  const notes = {
+    previous: reviewNotes.previous.value,
+    reasons: reviewNotes.reasons,
+  };
+  const markdown = reviewModule.reviewMarkdown(model, notes);
+  const status = $("#sprint-review-status");
+  let copied = false;
+  try {
+    // スライドへ貼ると表になる HTML と、Issue コメントや AI へ渡す Markdown を同時に載せる。
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        "text/html": new Blob([reviewModule.reviewHtml(model, notes)], {
+          type: "text/html",
+        }),
+        "text/plain": new Blob([markdown], { type: "text/plain" }),
+      }),
+    ]);
+    copied = true;
+  } catch {
+    try {
+      await navigator.clipboard.writeText(markdown);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
+  if (model !== reviewModel || !$("#sprint-review-dialog").open) return;
+  status.dataset.state = copied ? "done" : "error";
+  status.textContent = copied
+    ? "コピーしました。スライドには表で、テキスト欄には Markdown で貼れます。"
+    : "コピーできませんでした。ブラウザのクリップボード許可を確かめてください。";
+  clearTimeout(reviewCopyTimer);
+  reviewCopyTimer = setTimeout(() => {
+    status.textContent = "";
+    delete status.dataset.state;
+  }, 4000);
+};
 $("#about").onclick = () => {
   $("#about-mode").hidden = !!adapter;
   $("#about-mode").textContent = "サンプル表示です。GitHubには反映されません。";

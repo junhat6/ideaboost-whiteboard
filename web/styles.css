@@ -2878,6 +2878,170 @@ input[type="checkbox"] {
   font-size: 14px;
 }
 
+/* スプリントレビューのまとめ。ボードを背後に残す中くらいのダイアログで、表と本文を読む。 */
+.sprint-review-dialog {
+  width: min(960px, calc(100vw - 48px));
+  padding: 24px 32px 32px;
+}
+.sprint-review-dialog .dialog-top {
+  align-items: flex-start;
+}
+.sprint-review-dialog h2 {
+  margin: 0;
+  font-size: 22px;
+}
+.sprint-review-dialog .review-scope {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.review-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.review-actions .primary {
+  padding: 6px 16px;
+  font-size: 14px;
+}
+.sprint-review-dialog .review-copy-status {
+  min-height: 1.6em;
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sprint-review-dialog .review-copy-status[data-state="error"] {
+  color: var(--error);
+}
+.sprint-review-dialog h3 {
+  margin: 24px 0 8px;
+  font-size: 16px;
+  color: var(--ink);
+}
+.sprint-review-dialog h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.review-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+.review-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.review-stat-label,
+.review-stat-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+.review-stat strong {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.review-previous-input {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 16px;
+  color: var(--ink);
+}
+.review-previous-input input {
+  width: 6em;
+  font-size: 18px;
+  padding: 2px 6px;
+  border: 1px solid var(--input-border);
+  border-radius: 4px;
+}
+.review-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.review-table th,
+.review-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  color: var(--ink);
+}
+.review-table th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.review-table td:nth-child(1),
+.review-table td:nth-child(3),
+.review-table td:nth-child(5) {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sprint-review-dialog .review-unset {
+  color: var(--muted);
+}
+.review-goals {
+  display: grid;
+  gap: 12px;
+}
+.review-goal {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.sprint-review-dialog .review-goal p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sprint-review-dialog .review-goal p.review-unset {
+  color: var(--muted);
+}
+.review-remaining {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.review-remaining li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 36%);
+  gap: 12px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.review-task {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.review-task-pbi,
+.review-task-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+.review-remaining input {
+  font-size: 14px;
+  padding: 4px 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 4px;
+}
+
 /* 遅延ロードのバーンダウン。元ボードのレイアウトは不変。 */
 .burndown-open {
   position: fixed;
