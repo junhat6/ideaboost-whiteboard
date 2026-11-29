@@ -109,12 +109,15 @@ async function svgToPng(markup, scale = 2) {
     const context = canvas.getContext("2d");
     context.scale(scale, scale);
     context.drawImage(image, 0, 0, 720, 490);
-    return await new Promise((resolve, reject) =>
-      canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject(new Error("png"))),
-        "image/png",
-      ),
-    );
+    // canvas.toBlob（と convertToBlob）は Chromium では idle 時間に符号化するため、ボードの
+    // アニメーションで idle が無いと開始まで 1 秒、遅い端末では完了まで 5 秒以上待つ。
+    // クリック 1 回の処理なので、同期の toDataURL で符号化して待たせない。
+    const png = canvas.toDataURL("image/png");
+    if (!png.startsWith("data:image/png")) throw new Error("png");
+    const bytes = atob(png.slice(png.indexOf(",") + 1));
+    const data = new Uint8Array(bytes.length);
+    for (let i = 0; i < bytes.length; i++) data[i] = bytes.charCodeAt(i);
+    return new Blob([data], { type: "image/png" });
   } finally {
     URL.revokeObjectURL(url);
   }
