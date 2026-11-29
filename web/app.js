@@ -4635,11 +4635,76 @@ document.addEventListener("fullscreenchange", () => {
 });
 // スプリントレビューのまとめ。ボードで表示中の PBI（バーンダウンと同じ集合）を読むだけ。
 // 理由と前回のベロシティは GitHub へ保存せず、このタブの中だけに持つ（スコープごと）。
+// 前回のベロシティはサーバーが終わった Sprint から読み（/api/velocity）、人が書き換えられる。
 let reviewModule = null,
   reviewModel = null,
   reviewNotesScope = "",
-  reviewCopyTimer = null;
-const reviewNotes = { previous: { value: "" }, reasons: new Map() };
+  reviewCopyTimer = null,
+  velocityFlight = null,
+  velocityEpoch = 0;
+const reviewNotes = {
+  previous: { value: "", auto: false, edited: false },
+  reviewing: "",
+  reasons: new Map(),
+  velocity: { state: "unavailable", sprints: [] },
+};
+let velocityLoaded = { adapter: null, scope: "", until: 0 };
+function velocityHistory() {
+  return reviewNotes.velocity.state === "ok"
+    ? reviewNotes.velocity.sprints
+    : [];
+}
+// まとめを開くたびに読む（5 分は使い回す）。失敗は「取得できません」にして手入力を残す。
+async function loadReviewVelocity() {
+  const source = adapter,
+    scope = displayScope();
+  if (!source?.loadVelocity) {
+    reviewNotes.velocity = { state: "unavailable", sprints: [] };
+    return;
+  }
+  if (
+    velocityLoaded.adapter === source &&
+    velocityLoaded.scope === scope &&
+    Date.now() < velocityLoaded.until
+  )
+    return;
+  if (velocityFlight?.source === source && velocityFlight.scope === scope)
+    return velocityFlight.promise;
+  const epoch = ++velocityEpoch;
+  reviewNotes.velocity = { state: "loading", sprints: [] };
+  const promise = (async () => {
+    let next;
+    try {
+      const data = await source.loadVelocity();
+      next = Array.isArray(data?.sprints)
+        ? { state: "ok", sprints: data.sprints }
+        : { state: "unavailable", sprints: [] };
+    } catch (error) {
+      if (source === adapter && error.code === "scope_not_public") {
+        stopPrivateScope(error.message);
+        return;
+      }
+      next = { state: "unavailable", sprints: [] };
+    }
+    if (
+      epoch !== velocityEpoch ||
+      source !== adapter ||
+      scope !== displayScope()
+    )
+      return;
+    reviewNotes.velocity = next;
+    velocityLoaded =
+      next.state === "ok"
+        ? { adapter: source, scope, until: Date.now() + 5 * 60000 }
+        : { adapter: null, scope: "", until: 0 };
+  })();
+  velocityFlight = { source, scope, promise };
+  try {
+    await promise;
+  } finally {
+    if (velocityFlight?.promise === promise) velocityFlight = null;
+  }
+}
 const reviewDateFormat = new Intl.DateTimeFormat("ja-JP", {
   timeZone: "Asia/Tokyo",
   month: "numeric",
@@ -4687,6 +4752,8 @@ async function openSprintReview() {
   if (reviewNotesScope !== displayScope()) {
     reviewNotesScope = displayScope();
     reviewNotes.previous.value = "";
+    reviewNotes.previous.auto = false;
+    reviewNotes.previous.edited = false;
     reviewNotes.reasons.clear();
   }
   const fetched = state.fetchedAt || lastReceivedAt;
@@ -4708,17 +4775,30 @@ async function openSprintReview() {
     .filter(Boolean)
     .join("・");
   $("#sprint-review-status").textContent = "";
+  reviewNotes.reviewing = reviewModel.sprint;
   reviewModule.renderReview($("#sprint-review-body"), reviewModel, reviewNotes);
+  const velocity = loadReviewVelocity();
+  reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
   $("#sprint-review-copy").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
+  const model = reviewModel;
+  await velocity;
+  if (model === reviewModel && $("#sprint-review-dialog").open)
+    reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
 }
 // 公開範囲の失効時は、まとめの表示も書きかけの理由も残さない。
 function clearSprintReview() {
   reviewModel = null;
   reviewNotesScope = "";
   reviewNotes.previous.value = "";
+  reviewNotes.previous.auto = false;
+  reviewNotes.previous.edited = false;
   reviewNotes.reasons.clear();
+  velocityEpoch++;
+  velocityFlight = null;
+  velocityLoaded = { adapter: null, scope: "", until: 0 };
+  reviewNotes.velocity = { state: "unavailable", sprints: [] };
   $("#sprint-review-body").replaceChildren();
   $("#sprint-review-scope").textContent = "";
   $("#sprint-review-dialog").close();
@@ -4734,6 +4814,7 @@ $("#sprint-review-copy").onclick = async () => {
   const notes = {
     previous: reviewNotes.previous.value,
     reasons: reviewNotes.reasons,
+    history: velocityHistory(),
   };
   const markdown = reviewModule.reviewMarkdown(model, notes);
   const status = $("#sprint-review-status");

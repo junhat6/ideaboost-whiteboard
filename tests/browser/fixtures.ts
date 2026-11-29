@@ -73,6 +73,11 @@ export async function setup(
   let posts = 0;
   let reads = 0;
   let sprintReads = 0;
+  // 前回のベロシティ（/api/velocity）。既定は終わった Sprint なし。試験ごとに差し替える。
+  const velocity: { status: number; json: unknown } = {
+    status: 200,
+    json: { ok: true, sprints: [], checkedAt: "2026-10-26T00:00:00Z" },
+  };
   await page.route("**/api/**", async (route) => {
     const p = new URL(route.request().url()).pathname.slice(prefix.length);
     // 付箋の棚は各試験が個別に route する。無ければ静的プレビューの見本（サンプル表示）になる。
@@ -100,6 +105,10 @@ export async function setup(
         },
       });
     }
+    if (p === "/api/velocity" && route.request().method() === "GET")
+      return velocity.status === 200
+        ? route.fulfill({ json: velocity.json })
+        : route.fulfill({ status: velocity.status, json: velocity.json });
     if (p.endsWith("/comments") && route.request().method() === "GET")
       return route.fulfill({ json: { comments: [], nextPage: null } });
     if (p.endsWith("/pull-requests") && route.request().method() === "GET")
@@ -145,6 +154,7 @@ export async function setup(
     posts: () => posts,
     reads: () => reads,
     sprintReads: () => sprintReads,
+    velocity,
   };
 }
 

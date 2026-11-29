@@ -74,3 +74,82 @@ test("review summary reads displayed PBIs, writes nothing to GitHub and copies H
   );
   expect(f.posts()).toBe(before);
 });
+
+// 前回のベロシティ: 終わった Sprint の値で自動入力し、推移も写す。人が書き換えた値は上書きしない。
+// 読めないときは 0 にせず「取得できません」と出し、手入力欄を残す。
+test("previous velocity fills from ended sprints, keeps manual edits and never shows unreadable as zero", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  const sprint = (number: number, velocity: number | null, unpointed = 0) => ({
+    number,
+    title: `Sprint ${number}`,
+    startAt: "2026-10-13T15:00:00.000Z",
+    endAt: "2026-10-20T15:00:00.000Z",
+    ...(velocity === null ? { velocity } : { velocity, pbis: 3, unpointed }),
+  });
+  f.velocity.json = {
+    ok: true,
+    sprints: [sprint(9, 12), sprint(8, null), sprint(7, 10)],
+    checkedAt: "2026-10-26T00:00:00Z",
+  };
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  await expect(dialog.locator("#review-previous")).toHaveValue("12");
+  await expect(dialog.locator("#review-previous-hint")).toHaveText(
+    "Sprint 9 の完了 PBI（自動）",
+  );
+  await expect(dialog.locator("#review-velocity-trend")).toHaveText(
+    "これまでのベロシティ: Sprint 7 10 SP → Sprint 8 取得できません → Sprint 9 12 SP",
+  );
+  await dialog.locator("#sprint-review-copy").click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "コピーしました",
+  );
+  const text = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return (await item.getType("text/plain")).text();
+  });
+  expect(text).toContain("前回のベロシティ: 12 SP");
+  expect(text).toContain(
+    "これまでのベロシティ: Sprint 7 10 SP → Sprint 8 取得できません → Sprint 9 12 SP",
+  );
+  // 人が書き換えた値は、開き直しても自動の値に戻さない。
+  await dialog.locator("#review-previous").fill("11");
+  await page.keyboard.press("Escape");
+  await openReview(page);
+  await expect(dialog.locator("#review-previous")).toHaveValue("11");
+  await page.keyboard.press("Escape");
+
+  // SP 未設定の完了 PBI がある Sprint は、未設定を 0 とした合計を自動で埋めない。
+  f.velocity.json = {
+    ok: true,
+    sprints: [sprint(9, 12, 1)],
+    checkedAt: "2026-10-26T00:00:00Z",
+  };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openReview(page);
+  await expect(dialog.locator("#review-previous-hint")).toHaveText(
+    "Sprint 9 は 12 SP・SP 未設定 1件（手入力）",
+  );
+  await expect(dialog.locator("#review-previous")).toHaveValue("");
+  await page.keyboard.press("Escape");
+
+  // 読めないときは 0 にせず、手入力欄を残す。
+  f.velocity.status = 503;
+  f.velocity.json = { ok: false, error: "story_points_unavailable" };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openReview(page);
+  await expect(dialog.locator("#review-previous-hint")).toHaveText(
+    "取得できません（手入力）",
+  );
+  await expect(dialog.locator("#review-previous")).toHaveValue("");
+  await expect(dialog.locator("#review-previous")).toBeEditable();
+  await expect(dialog.locator("#review-velocity-trend")).toBeHidden();
+  expect(f.posts()).toBe(before);
+});

@@ -140,6 +140,10 @@
         async loadCurrentSprint() {
           return request("/api/current-sprint");
         },
+        // 前回のベロシティ（終わった Sprint の完了 PBI の SP 合計）。読めなければ 503。
+        async loadVelocity() {
+          return request("/api/velocity");
+        },
         ...(health.storyPoints === true
           ? {
               async loadStoryPoints(pbis) {

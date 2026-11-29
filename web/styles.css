@@ -2961,6 +2961,15 @@ input[type="checkbox"] {
   border: 1px solid var(--input-border);
   border-radius: 4px;
 }
+.sprint-review-dialog .review-trend {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.sprint-review-dialog .review-trend[hidden] {
+  display: none;
+}
 .review-table {
   width: 100%;
   border-collapse: collapse;

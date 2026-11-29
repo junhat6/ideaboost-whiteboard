@@ -26,6 +26,7 @@ import {
   sprintAssignmentWindow,
   validCatalogMilestone,
 } from "./sprint-boundary.mjs";
+import { endedSprints, sprintVelocity } from "./velocity.mjs";
 const OWNER = "engineer-first",
   REPO = "idea-boost",
   PROJECT = 3;
@@ -345,6 +346,7 @@ export function createHandler({
   now = () => Date.now(),
 } = {}) {
   const tokenFlights = new Map();
+  const velocityCache = new Map();
   const tokens = new Map(),
     locks = new Set(),
     requests = new Map();
@@ -572,6 +574,50 @@ export function createHandler({
       after = cursor;
     }
     throw new ApiError(503, "observation_incomplete");
+  }
+  // 終わった Sprint の milestone に入った CLOSED の Issue を全ページ読む（読み取りだけ）。
+  async function milestoneClosedIssues(env, number) {
+    const nodes = [],
+      cursors = new Set();
+    let after = null,
+      total = null;
+    for (let page = 0; page < 10; page++) {
+      const repository = (
+        await gql(
+          env,
+          `query SprintVelocity($number:Int!,$after:String) { repository(owner:"${OWNER}",name:"${REPO}") { nameWithOwner isPrivate milestone(number:$number) { number issues(first:50,after:$after,states:[CLOSED]) { totalCount nodes { number state stateReason repository { nameWithOwner } issueType { name } projectItems(first:10,includeArchived:true) { nodes { project { number owner { ... on Organization { login } } } ${POINT_VALUE} } pageInfo { hasNextPage } } } pageInfo { hasNextPage endCursor } } } } }`,
+          { number, after },
+        )
+      )?.repository;
+      if (
+        env.AUTH_MODE === "public-temporary" &&
+        repository?.isPrivate !== false
+      )
+        throw new ApiError(403, "scope_not_public");
+      const c = repository?.milestone?.issues;
+      if (
+        repository?.nameWithOwner !== `${OWNER}/${REPO}` ||
+        repository.milestone?.number !== number ||
+        !Array.isArray(c?.nodes) ||
+        !Number.isSafeInteger(c.totalCount) ||
+        (total !== null && total !== c.totalCount) ||
+        typeof c.pageInfo?.hasNextPage !== "boolean"
+      )
+        throw new ApiError(502, "velocity_incomplete");
+      total = c.totalCount;
+      nodes.push(...c.nodes);
+      if (!c.pageInfo.hasNextPage) {
+        if (nodes.length !== total)
+          throw new ApiError(502, "velocity_incomplete");
+        return nodes;
+      }
+      const cursor = c.pageInfo.endCursor;
+      if (typeof cursor !== "string" || !cursor || cursors.has(cursor))
+        throw new ApiError(502, "velocity_incomplete");
+      cursors.add(cursor);
+      after = cursor;
+    }
+    throw new ApiError(502, "velocity_incomplete");
   }
   async function assertPublic(env, points = false) {
     const includePoints =
@@ -2047,6 +2093,54 @@ export function createHandler({
         return reply({
           ok: true,
           ...currentSprintSelection(milestones, checked),
+          checkedAt: new Date(checked).toISOString(),
+        });
+      }
+      if (url.pathname === "/api/velocity") {
+        if (request.method !== "GET")
+          throw new ApiError(405, "method_not_allowed");
+        if (url.search) throw new ApiError(400, "invalid_query");
+        // SP は Project の公開 Issue field だけから読む（ボードと同じ検証）。読めなければ 0 にしない。
+        if (env.STORY_POINTS_READ_ENABLED !== "true" && !hoursContract(env))
+          throw new ApiError(503, "story_points_unavailable");
+        const meta = await assertPublic(env, true);
+        if (!publicProjectPoints(meta?.pointsField))
+          throw new ApiError(503, "story_points_unavailable");
+        const checked = now();
+        const ended = endedSprints(
+          await observationMilestones(env, { assignmentState: true }),
+          checked,
+        );
+        if (!ended) throw new ApiError(503, "sprint_catalog_unavailable");
+        const sprints = [];
+        for (const sprint of ended) {
+          // 終わった Sprint の値は変わりにくいので 5 分だけ使い回す（公開確認は毎回前後で行う）。
+          // 匿名の 1 リクエストで GitHub を何十回も呼ばせないため。成功した値だけを持つ。
+          const key = `${sprint.number}:${sprint.startAt}:${sprint.endAt}`;
+          const hit = velocityCache.get(key);
+          if (hit && hit.until > checked) {
+            sprints.push({ ...sprint, ...hit.value });
+            continue;
+          }
+          try {
+            const value = sprintVelocity(
+              await milestoneClosedIssues(env, sprint.number),
+              { owner: OWNER, repo: REPO, project: PROJECT },
+            );
+            for (const [k, v] of velocityCache)
+              if (v.until <= checked) velocityCache.delete(k);
+            velocityCache.set(key, { until: checked + 5 * 60000, value });
+            sprints.push({ ...sprint, ...value });
+          } catch (error) {
+            if (error.code === "scope_not_public") throw error;
+            // 1 つの Sprint が読めなくても、他の Sprint の値は返す。この Sprint は null（0 ではない）。
+            sprints.push({ ...sprint, velocity: null });
+          }
+        }
+        await assertPublic(env, true);
+        return reply({
+          ok: true,
+          sprints,
           checkedAt: new Date(checked).toISOString(),
         });
       }
