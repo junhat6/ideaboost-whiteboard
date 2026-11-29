@@ -688,6 +688,42 @@ function laneHours(laneId) {
   }
   return targets ? { total, remaining, unestimated } : null;
 }
+// 担当者ごとの残りの見積時間（#52）。PBI 行と同じ対象・完了の定義で、管理中の PBI
+// （ページ外を含む。担当者の絞り込みと同じ範囲）の作業を数える。複数担当は各人に全量を数える。
+// 対象不明・値の未取得が 1 件でもある人は null（断定しない）。対象が無い人は入れない。
+function assigneeHours() {
+  const result = new Map();
+  if (!adapter || snapshotPending || state.scope?.estimateHoursField !== true)
+    return result;
+  const lanes = new Set(selectedLanes().map((l) => l.id));
+  for (const t of state.tasks) {
+    if (!lanes.has(t.lane) || !Array.isArray(t.assignees)) continue;
+    const target = estimateTarget(t);
+    if (target === false) continue;
+    const valid =
+      target === true &&
+      (t.estimateHours === null ||
+        (typeof t.estimateHours === "number" &&
+          Number.isFinite(t.estimateHours) &&
+          t.estimateHours >= 0 &&
+          t.estimateHours <= 1000));
+    for (const a of t.assignees) {
+      if (!a?.login) continue;
+      if (!result.has(a.login))
+        result.set(a.login, { remaining: 0, unestimated: 0 });
+      const value = result.get(a.login);
+      if (value === null) continue;
+      if (!valid) result.set(a.login, null);
+      else if (t.estimateHours === null) value.unestimated++;
+      else if (!completedTask(t)) value.remaining += t.estimateHours;
+    }
+  }
+  return result;
+}
+function assigneeHoursText(value) {
+  if (!value) return "";
+  return `残り ${hoursText(value.remaining)}h${value.unestimated ? ` · 未見積 ${value.unestimated}件` : ""}`;
+}
 function paintLaneHours() {
   for (const badge of $("#board").querySelectorAll("[data-lane-hours]")) {
     const value = laneHours(badge.dataset.laneHours);
@@ -963,6 +999,10 @@ function paintUnestimatedHighlights() {
   syncUnestimatedToggle();
   paintCardEstimates();
   paintLaneHours();
+  if (adapter) {
+    syncAssigneeFilter();
+    toolbarSelects?.sync();
+  }
   unestimatedObserver?.disconnect();
   const tasks = new Map(state.tasks.map((t) => [t.id, t]));
   for (const card of $("#board").querySelectorAll("[data-task]")) {
@@ -1324,13 +1364,14 @@ function syncAssigneeFilter() {
   );
   if (chosen && !users.has(chosen))
     users.set(chosen, { login: chosen, name: chosen + "（現在の候補外）" });
+  const hours = assigneeHours();
   const html =
     '<option value="">担当者：全員</option>' +
     [...users.values()]
-      .map(
-        (a) =>
-          `<option value="${esc(a.login)}" data-login="${esc(a.login)}" data-avatar="${esc(a.avatarUrl || "")}">${esc(a.name || a.login)}</option>`,
-      )
+      .map((a) => {
+        const h = assigneeHoursText(hours.get(a.login));
+        return `<option value="${esc(a.login)}" data-login="${esc(a.login)}" data-avatar="${esc(a.avatarUrl || "")}"${h ? ` data-hours="${esc(h)}"` : ""}>${esc(a.name || a.login)}</option>`;
+      })
       .join("");
   if (select.innerHTML !== html) {
     select.innerHTML = html;
