@@ -11,6 +11,22 @@ AGENTS.md の境界（GitHub 正本・実 Issue をテストで変更しない�
 - **チームの判断を理由に止めない。** 止まるのは権限が無くて進めないときだけ。その場合は止まった場所を `needs-human` Issue に書いて、他を進める。
 - ログイン必須化（Cloudflare Access、#10）とリモート MCP の本番開放（#8）は、この方針で承認済み。有料契約だけは引き続き人が決める。
 
+### オーナー方針（2026-11-29 追記）
+
+- タスク管理の基盤は GitHub Issues + GitHub Projects のまま。アプリはこの上でスクラムを楽にする道具として良くしていく。
+- **機能の判断でオーナーに確認しない。** アイデア出し・採用・実装・リリースまでループが決めて進め、結果は報告だけする。オーナーは本番を触って改善を返す。
+- オーナーに頼むのは AI にできないことだけ（支払い、AI がログインできない外部サービス、秘密の値の発行や権限付与、物理的な確認、学外への連絡）。`needs-human` に書く。
+- 安全の仕組み（ruleset、branch protection、必須チェック、environment の保護）は緩めない。
+
+#### 何から良くするか（replan が改善案を出すときの物差し）
+
+チーム「エンジニアファースト」は登校 6 日で 1 スプリントのスクラムを回している。
+
+| 価値 | 例 |
+| --- | --- |
+| 高い | PBI とタスクの親子関係、ストーリーポイント（PBI）、見積時間（タスク）、リファインメントでの優先順の並べ替え、デイリースクラムで 1 人の画面を共有して映す 1 画面、AI エージェントからの起票、Issue コメントでの議論、**スプリントレビューのスライド作り**（ボードのスクショ・バーンダウン・前回と今回のベロシティ・PBI 一覧と SP・デモゴールと受け入れ基準・残ったタスクと理由・反省） |
+| 低い | レトロスペクティブ専用の機能 |
+
 ## 取り入れたもの（kobe-student-hub から）
 
 | 取り入れた | 理由 |
@@ -41,9 +57,9 @@ AGENTS.md の境界（GitHub 正本・実 Issue をテストで変更しない�
 | 名前（Orca automation） | 起動 | precheck（`scripts/loop/precheck.mjs`） | 指示書 |
 | --- | --- | --- | --- |
 | `ibw mend` | 毎時 :10 | develop-health の最新が failure | [prompts/mend.md](prompts/mend.md) |
-| `ibw finish` | 30 分ごと | 未着手の `loop:finish` がある・着手中 2 件未満 | [prompts/finish.md](prompts/finish.md) |
+| `ibw finish` | 30 分ごと | 未着手の `loop:finish` がある・3 時間以内に動いた着手中が 2 件未満 | [prompts/finish.md](prompts/finish.md) |
 | `ibw release` | 毎時 :40 | 未リリースの commit か出しきれていない昇格 PR がある・open な P0 なし・develop-health 非赤・main の配信が実行中でない | [prompts/release.md](prompts/release.md) |
-| `ibw replan` | 6 時間ごと | 未着手が 2 件未満、または blocked が 3 件以上 | [prompts/replan.md](prompts/replan.md) |
+| `ibw replan` | 6 時間ごと | 未着手が 2 件未満、または blocked が 3 件以上 | [prompts/replan.md](prompts/replan.md)（ROADMAP の分割に加え、上の物差しで改善案を出す） |
 | `ibw tidy` | 毎時 :50 | 常に見送り（precheck の中で `scripts/loop/prune-worktrees.mjs --apply --precheck` が終わった run の worktree を消す。agent は起きない） | なし |
 
 どれも run ごとに新しい worktree（base `develop`）を作り、指示書を 1 回読んで 1 周だけ回して終わる。指示書を書き換えれば、automation を登録し直さなくても次の周回から反映される。precheck は origin/develop の版を一時ファイルに書き出して実行するので、古い worktree の版に縛られない。
