@@ -1,7 +1,8 @@
 // スプリントレビューのスライド用まとめ（読み取りだけ）。
 // ボードで表示中の PBI と、その下の作業 Issue から、PBI 一覧（#番号と SP）・
 // ベロシティ・デモゴール・残ったタスクをまとめ、スライドと Markdown へ貼れる形でコピーする。
-// GitHub へは何も書かない。理由と前回のベロシティは人が書き、このタブの中だけに残る。
+// GitHub へは何も書かない。理由は人が書き、このタブの中だけに残る。
+// 前回のベロシティはサーバーが終わった Sprint から読んで埋める。読めなければ人が書く。
 
 const canceled = (t) =>
   t.status === "見送り" ||
@@ -101,13 +102,18 @@ const heading = (m) =>
   `${m.sprint || "スプリント"} レビュー${m.period ? `（${m.period}）` : ""}`;
 
 /** @param {ReturnType<typeof reviewModel>} m @param {{previous?: string, reasons?: Map<string,string>}} notes */
-export function reviewMarkdown(m, { previous = "", reasons = new Map() } = {}) {
+export function reviewMarkdown(
+  m,
+  { previous = "", reasons = new Map(), history = [] } = {},
+) {
   const out = [`## ${heading(m)}`, ""];
+  const trend = trendText(history);
   out.push(
     `- PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）`,
     `- 計画: ${m.plannedSp} SP${m.unpointed ? `（SP 未設定 ${m.unpointed}件）` : ""}`,
     `- 今回のベロシティ（完了した PBI の SP）: ${m.completedSp} SP`,
     `- 前回のベロシティ: ${previous.trim() ? `${previous.trim()} SP` : "（記入）"}`,
+    ...(trend ? [`- これまでのベロシティ: ${trend}`] : []),
     "",
     "### PBI 一覧",
     "",
@@ -142,6 +148,21 @@ export function reviewMarkdown(m, { previous = "", reasons = new Map() } = {}) {
   return out.join("\n").trimEnd() + "\n";
 }
 
+/**
+ * 終わった Sprint のベロシティを古い順に「Sprint 7 10 SP → Sprint 8 取得できません」と並べる。
+ * @param {{title: string, velocity: number|null}[]} history 新しい順（サーバーの順）
+ */
+export function trendText(history) {
+  if (!Array.isArray(history) || history.length < 2) return "";
+  return [...history]
+    .reverse()
+    .map(
+      (s) =>
+        `${s.title} ${finite(s.velocity) ? `${s.velocity} SP` : "取得できません"}`,
+    )
+    .join(" → ");
+}
+
 const escHtml = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -153,7 +174,11 @@ const escHtml = (s) =>
 const lines = (s) => escHtml(s).replace(/\n/g, "<br>");
 
 /** スライドに貼ると表になる HTML（クリップボード用。画面には挿入しない）。 */
-export function reviewHtml(m, { previous = "", reasons = new Map() } = {}) {
+export function reviewHtml(
+  m,
+  { previous = "", reasons = new Map(), history = [] } = {},
+) {
+  const trend = trendText(history);
   const rows = m.pbis
     .map(
       (p) =>
@@ -176,7 +201,7 @@ export function reviewHtml(m, { previous = "", reasons = new Map() } = {}) {
         )
         .join("")}</tbody></table>`
     : "<p>なし</p>";
-  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${m.plannedSp} SP${m.unpointed ? `（SP 未設定 ${m.unpointed}件）` : ""}</li><li>今回のベロシティ: ${m.completedSp} SP</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li></ul><h3>PBI 一覧</h3><table border="1"><thead><tr><th>#</th><th>PBI</th><th>SP</th><th>状態</th><th>タスク完了</th></tr></thead><tbody>${rows}</tbody></table><h3>デモゴールと受け入れ基準</h3>${goals}<h3>残ったタスク</h3>${left}`;
+  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${m.plannedSp} SP${m.unpointed ? `（SP 未設定 ${m.unpointed}件）` : ""}</li><li>今回のベロシティ: ${m.completedSp} SP</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr><th>#</th><th>PBI</th><th>SP</th><th>状態</th><th>タスク完了</th></tr></thead><tbody>${rows}</tbody></table><h3>デモゴールと受け入れ基準</h3>${goals}<h3>残ったタスク</h3>${left}`;
 }
 
 const el = (tag, props = {}, ...children) => {
@@ -218,6 +243,9 @@ export function renderReview(root, m, notes) {
   });
   previous.addEventListener("input", () => {
     notes.previous.value = previous.value;
+    // 人が書き換えたら、後から届いた自動の値で上書きしない。
+    notes.previous.auto = false;
+    notes.previous.edited = true;
   });
   const stats = el(
     "div",
@@ -234,6 +262,11 @@ export function renderReview(root, m, notes) {
       { class: "review-stat review-previous" },
       el("span", { class: "review-stat-label" }, "前回のベロシティ"),
       el("span", { class: "review-previous-input" }, previous, " SP"),
+      el("span", {
+        id: "review-previous-hint",
+        class: "review-stat-hint",
+        "aria-live": "polite",
+      }),
     ),
   );
   const table = el(
@@ -322,6 +355,11 @@ export function renderReview(root, m, notes) {
     : el("p", { class: "review-unset" }, "残ったタスクはありません");
   root.replaceChildren(
     stats,
+    el("p", {
+      id: "review-velocity-trend",
+      class: "review-trend",
+      hidden: true,
+    }),
     el("h3", {}, "PBI 一覧"),
     table,
     el("h3", {}, "デモゴールと受け入れ基準"),
@@ -329,4 +367,51 @@ export function renderReview(root, m, notes) {
     el("h3", {}, `残ったタスク（${m.remainingTasks}件）`),
     remaining,
   );
+}
+
+/**
+ * 前回のベロシティの自動入力と、その出どころ・推移を描く。人が書き換えた値は上書きしない。
+ * @param {HTMLElement} root renderReview と同じ root
+ * @param {{previous: {value: string, auto?: boolean, edited?: boolean}, reviewing?: string,
+ *   velocity: {state: "loading"|"ok"|"unavailable", sprints?: any[]}}} notes
+ */
+export function renderVelocity(root, notes) {
+  const input = root.querySelector("#review-previous"),
+    hint = root.querySelector("#review-previous-hint"),
+    trend = root.querySelector("#review-velocity-trend");
+  if (!input || !hint || !trend) return;
+  const { state, sprints = [] } = notes.velocity;
+  // レビュー中の Sprint 自身（期日当日や、終わった Sprint を選んで開いたとき）は「前回」にしない。
+  const reviewing = notes.reviewing || "";
+  const index = sprints.findIndex((s) => reviewing && s.title === reviewing);
+  const last = state === "ok" ? sprints[index + 1] || null : null;
+  let text;
+  if (state === "loading") text = "読み込み中…";
+  else if (state !== "ok") text = "取得できません（手入力）";
+  else if (!last) text = "終わった Sprint がありません";
+  else if (!finite(last.velocity))
+    text = `${last.title} は取得できません（手入力）`;
+  else if (last.unpointed)
+    // SP 未設定の PBI を 0 として足した値を、そのまま前回の値として貼らせない。
+    text = `${last.title} は ${last.velocity} SP・SP 未設定 ${last.unpointed}件（手入力）`;
+  else text = `${last.title} の完了 PBI（自動）`;
+  hint.textContent = text;
+  hint.classList.toggle(
+    "review-unset",
+    state === "unavailable" ||
+      (!!last && (!finite(last.velocity) || !!last.unpointed)),
+  );
+  if (
+    finite(last?.velocity) &&
+    !last.unpointed &&
+    !notes.previous.edited &&
+    (notes.previous.value === "" || notes.previous.auto)
+  ) {
+    notes.previous.value = String(last.velocity);
+    notes.previous.auto = true;
+    input.value = notes.previous.value;
+  }
+  const history = trendText(state === "ok" ? sprints : []);
+  trend.textContent = history ? `これまでのベロシティ: ${history}` : "";
+  trend.hidden = !history;
 }

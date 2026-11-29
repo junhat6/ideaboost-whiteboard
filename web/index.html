@@ -90,6 +90,30 @@
                 stroke-linecap="round"
               />
             </svg></button
+          ><button
+            id="highlight-daily"
+            class="compact-icon daily-toggle"
+            type="button"
+            aria-label="前の学校日からの変化を強調（Y）"
+            aria-pressed="false"
+            aria-keyshortcuts="Y"
+            data-tooltip="前の学校日からの変化を強調（Y）"
+            hidden
+          >
+            <svg
+              viewBox="0 0 20 20"
+              width="18"
+              height="18"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M3.5 10a6.5 6.5 0 1 0 2-4.7M3.5 3v3.5H7" />
+              <path d="M10 6.5V10l2.5 1.5" />
+            </svg></button
           ><button id="refresh">最新を取得</button
           ><button
             id="fullscreen"
@@ -786,6 +810,14 @@
           付箋の「Issue に」（付箋の上で <kbd>I</kbd>）で、必須の欄を書いて Task
           か PBI を作れます。親 PBI と Status
           も選べます。作ると付箋は済みになり、Issue へのリンクが付きます。
+        </p>
+      </section>
+      <section class="help-section">
+        <h3>PBI の優先順を並べ替える</h3>
+        <p>
+          PBI 行の ▲▼（題の上で
+          <kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd>）で隣と入れ替わり、GitHub
+          Project の共有手動順に書き込みます。
         </p>
       </section>
       <section class="help-section">

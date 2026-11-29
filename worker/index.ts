@@ -257,7 +257,7 @@ export function createWorker(auth = authenticate, api = handleApi) {
           );
         }
         const issue = new URL(request.url).pathname.match(
-          /^\/api\/issues\/([1-9]\d{0,8})(?:\/comments)?$/,
+          /^\/api\/issues\/([1-9]\d{0,8})(\/comments|\/position)?$/,
         );
         if (request.method === "POST" && issue) {
           // dev から実チームの Issue へ書かせない。DO の queue・記録にも入れずに止める。
@@ -265,8 +265,12 @@ export function createWorker(auth = authenticate, api = handleApi) {
             throw new AccessError(403, "github_writes_disabled");
           if (!env.MUTATIONS)
             throw new AccessError(503, "mutation_coordinator_not_configured");
+          // PBI の並べ替えは Project の共有手動順という 1 つの資源を書くので、Issue ごとではなく
+          // Project 全体で 1 つの DO に直列化する（ADR 023）。他の書き込みは Issue ごと。
           const coordinator = env.MUTATIONS.getByName(
-            `engineer-first/idea-boost:${issue[1]}`,
+            issue[2] === "/position"
+              ? "engineer-first/idea-boost:project-order"
+              : `engineer-first/idea-boost:${issue[1]}`,
           );
           try {
             return secure(await coordinator.fetch(internal));

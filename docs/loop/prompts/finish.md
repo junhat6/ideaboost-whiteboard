@@ -13,6 +13,7 @@
 
 ## 2. 調べてから作る
 - 「まだ無い」と決めつけず、`rg` で既存の実装・部品を探してから作る
+- 揺らぎ・不具合の Issue は、起票後の `git log -- <file>` と関連 Issue で既に直っていないか先に確かめる。直っていれば修正前後を同じ条件で回した結果を書いて閉じる（CI 相当の Linux は colima の docker。DNS で pull できなければ `colima start --dns 1.1.1.1`）
 - 受け入れ条件を満たす最小で完全な実装。押しても何も起きないボタン・空のハンドラ・TODO を残さない
 - R2 に触れるなら AGENTS.md の境界と該当 ADR を読み直す。外部設定（R3）は権限があれば自分で進める。権限が無いと分かったら `needs-human` を付けて claim を外し、「どこで・何の権限が無いか」を書いて終わる
 
@@ -21,6 +22,7 @@
 - R1: 上記＋`npm run test:e2e`（全体）。1920×1080 と 2560×1440 で実際に操作して確かめる
 - R2: 上記＋同じ周回の中で別 context の agent（subagent か Orca worker）に独立検証させ、指摘を直してから push する。結果を Issue か commit 本文に 1〜3 行残す。人や別の周回を待たない
 - port は worktree ごとに分離済み（`npm run worktree:ports`）。固定 port を書かない
+- typecheck が依存の不在（Cannot find module）で落ちたら worktree の node_modules が古いので `npm ci`。prettier は変更したファイルだけに掛ける（ディレクトリに掛けると無関係な差分が出る）
 - 実 GitHub への書き込み・本番 deploy を手元から行わない
 
 ## 4. 閉じる

@@ -72,6 +72,11 @@ let state = clone(initial),
   snapshotPending = false,
   highlightUnestimated = false,
   unestimatedScope = null,
+  // デイリー用: 前の学校日の最終観測からの変化。切替を押したときだけ読み、初期は OFF。
+  highlightDaily = false,
+  dailyScope = null,
+  dailyData = null,
+  dailyEpoch = 0,
   unestimatedObserver = null;
 function valid(s) {
   return (
@@ -647,6 +652,58 @@ function cardEstimate(t) {
     };
   return { state: "unavailable", text: "—", label: "見積時間を確認できません" };
 }
+// バーンダウンと同じ対象（末端作業・見送り/取消を除く）と完了の定義で、PBI 行の見積を集計する。
+// 対象か不明・値が未取得の作業が 1 件でもあれば、合計を断定せず出さない。
+const completedTask = (t) =>
+  t.status === "完了" ||
+  (t.state === "CLOSED" && t.stateReason === "COMPLETED");
+const hoursText = (value) =>
+  new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 2 }).format(value);
+function laneHours(laneId) {
+  if (!adapter || snapshotPending || state.scope?.estimateHoursField !== true)
+    return null;
+  let total = 0,
+    remaining = 0,
+    unestimated = 0,
+    targets = 0;
+  for (const t of state.tasks) {
+    if (t.lane !== laneId) continue;
+    const target = estimateTarget(t);
+    if (target === null) return null;
+    if (!target) continue;
+    targets++;
+    if (t.estimateHours === null) {
+      unestimated++;
+      continue;
+    }
+    if (
+      typeof t.estimateHours !== "number" ||
+      !Number.isFinite(t.estimateHours) ||
+      t.estimateHours < 0 ||
+      t.estimateHours > 1000
+    )
+      return null;
+    total += t.estimateHours;
+    if (!completedTask(t)) remaining += t.estimateHours;
+  }
+  return targets ? { total, remaining, unestimated } : null;
+}
+function paintLaneHours() {
+  for (const badge of $("#board").querySelectorAll("[data-lane-hours]")) {
+    const value = laneHours(badge.dataset.laneHours);
+    badge.hidden = !value;
+    if (!value) {
+      badge.textContent = "";
+      badge.removeAttribute("aria-label");
+      continue;
+    }
+    // 未見積がある間は件数を添え、見積済みだけの合計であることを示す（断定しない）。
+    badge.textContent = `残り ${hoursText(value.remaining)}h / ${hoursText(value.total)}h${value.unestimated ? ` · 未見積 ${value.unestimated}件` : ""}`;
+    const label = `見積時間: 残り${hoursText(value.remaining)}時間 / 全体${hoursText(value.total)}時間${value.unestimated ? `（未見積 ${value.unestimated}件を含まない）` : ""}`;
+    badge.setAttribute("aria-label", label);
+    badge.title = label;
+  }
+}
 function paintCardEstimates() {
   const tasks = new Map(state.tasks.map((task) => [task.id, task]));
   for (const card of $("#board").querySelectorAll("[data-task]")) {
@@ -901,9 +958,11 @@ function syncUnestimatedToggle() {
     : "未見積を強調（U）";
 }
 function paintUnestimatedHighlights() {
+  paintDailyHighlights();
   $("#board").classList.toggle("unestimated-suspended", document.hidden);
   syncUnestimatedToggle();
   paintCardEstimates();
+  paintLaneHours();
   unestimatedObserver?.disconnect();
   const tasks = new Map(state.tasks.map((t) => [t.id, t]));
   for (const card of $("#board").querySelectorAll("[data-task]")) {
@@ -948,6 +1007,142 @@ function paintUnestimatedHighlights() {
       motion?.remove();
     }
   }
+}
+const dailyKinds = {
+  added: { cue: "追加", label: "前の学校日の後に追加" },
+  completed: { cue: "完了", label: "前の学校日の後に完了" },
+  moved: { cue: "移動", label: "前の学校日から Status が変化" },
+};
+const dailyDay = (day) =>
+  typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)
+    ? `${Number(day.slice(5, 7))}/${Number(day.slice(8))}`
+    : "";
+function dailyAvailable() {
+  return (
+    !!adapter && !snapshotPending && state.scope?.estimateHoursField === true
+  );
+}
+function syncDailyToggle() {
+  const available = !!adapter && state.scope?.estimateHoursField === true;
+  if (
+    !available ||
+    (dailyScope !== null && dailyScope !== unestimatedScopeKey())
+  ) {
+    highlightDaily = false;
+    dailyScope = null;
+    dailyData = null;
+    dailyEpoch++;
+  }
+  const button = $("#highlight-daily");
+  button.hidden = !available;
+  button.disabled = loading || snapshotPending;
+  button.setAttribute("aria-pressed", String(highlightDaily));
+  button.dataset.tooltip = highlightDaily
+    ? "前の学校日からの変化の強調を解除（Y）"
+    : "前の学校日からの変化を強調（Y）";
+}
+function dailySummaryText() {
+  if (!highlightDaily) return "";
+  if (dailyData === null) return "前日の観測を読込中…";
+  if (dailyData.error) return dailyData.error;
+  const day = dailyDay(dailyData.day);
+  if (!day) return "前日の観測なし";
+  if (!dailyData.changes) return `${day} は未観測`;
+  const counts = { moved: 0, completed: 0, added: 0 };
+  const shown = new Set(
+    [...$("#board").querySelectorAll("[data-task]")].map(
+      (card) => card.dataset.task,
+    ),
+  );
+  for (const [id, change] of Object.entries(dailyData.changes))
+    if (shown.has(id) && Object.hasOwn(counts, change.kind))
+      counts[change.kind]++;
+  const parts = [
+    ["移動", counts.moved],
+    ["完了", counts.completed],
+    ["追加", counts.added],
+  ]
+    .filter(([, n]) => n)
+    .map(([word, n]) => `${word}${n}`);
+  return parts.length ? `${day}→ ${parts.join("・")}` : `${day}から変化なし`;
+}
+function paintDailyHighlights() {
+  syncDailyToggle();
+  // 操作バーは折りたためるので、集計は常に見える PBI 列の見出しに出す。
+  const head = $("#board").querySelector(".board-head .cell");
+  let summary = $("#board").querySelector(".daily-summary");
+  const text = dailySummaryText();
+  if (text && head && !summary) {
+    summary = document.createElement("span");
+    summary.className = "daily-summary";
+    summary.setAttribute("role", "status");
+    const count = head.querySelector(":scope > span");
+    if (count) count.before(summary);
+    else head.append(summary);
+  }
+  if (summary) {
+    summary.textContent = text;
+    summary.hidden = !text;
+    summary.title = text;
+  }
+  const changes =
+    highlightDaily && dailyAvailable() && dailyData?.changes
+      ? dailyData.changes
+      : null;
+  const day = dailyDay(dailyData?.day);
+  for (const card of $("#board").querySelectorAll("[data-task]")) {
+    const change =
+      changes && Object.hasOwn(changes, card.dataset.task)
+        ? changes[card.dataset.task]
+        : null;
+    const kind = change && dailyKinds[change.kind];
+    card.classList.toggle("daily-changed", !!kind);
+    let cue = card.querySelector(".daily-cue");
+    if (!kind) {
+      delete card.dataset.dailyKind;
+      cue?.remove();
+      continue;
+    }
+    card.dataset.dailyKind = change.kind;
+    if (!cue) {
+      cue = document.createElement("span");
+      cue.className = "daily-cue";
+      card.querySelector(".task-bottom > .person").after(cue);
+    }
+    const label = `${kind.label}${change.from ? `（${day} は ${change.from}）` : `（${day} の観測に無し）`}`;
+    cue.textContent = kind.cue;
+    cue.setAttribute("aria-label", label);
+    cue.title = label;
+  }
+}
+async function loadDaily() {
+  const epoch = ++dailyEpoch;
+  dailyData = null;
+  paintDailyHighlights();
+  let result;
+  try {
+    // バーンダウンと同じ読み取り（観測の記録と公開確認）。新しい GitHub 読み取り経路は作らない。
+    const response = await fetch("api/burndown", { cache: "no-store" });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401 || response.status === 403)
+      result = { error: "前日の観測を表示できません" };
+    else if (
+      !response.ok ||
+      !data?.ok ||
+      !data.daily ||
+      (data.daily.changes !== null &&
+        (typeof data.daily.changes !== "object" ||
+          Array.isArray(data.daily.changes)))
+    )
+      result = { error: "前日の観測を読めません" };
+    else result = data.daily;
+  } catch {
+    result = { error: "前日の観測を読めません" };
+  }
+  if (epoch !== dailyEpoch || !highlightDaily) return;
+  dailyData = result;
+  paintDailyHighlights();
+  announce(`前の学校日からの変化: ${dailySummaryText()}`);
 }
 function clearUnestimatedHighlights() {
   highlightUnestimated = false;
@@ -1060,6 +1255,8 @@ function focusSelector(element) {
       .dataset.cellKey;
     return `[data-cell-key="${CSS.escape(key)}"] + .cell-navigation [data-cell-step="${element.dataset.cellStep}"]`;
   }
+  if (element?.matches?.("[data-lane-move]"))
+    return `[data-lane-move="${element.dataset.laneMove}"][data-lane-id="${CSS.escape(element.dataset.laneId)}"]`;
   for (const key of ["data-open", "data-pbi", "data-cell-key"]) {
     const value = element?.getAttribute?.(key);
     if (value) return `[${key}="${CSS.escape(value)}"]`;
@@ -1387,7 +1584,7 @@ function render() {
             (t) => t.lane === l.id && t.status !== "見送り",
           ),
           done = all.filter((t) => t.status === "完了").length;
-        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span>${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length)}</div>${columns
+        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -2429,7 +2626,7 @@ function renderDetailChoices() {
   }
   for (const [value, b] of old) if (!names.has(value)) b.remove();
 }
-function progressMarkup(done, total) {
+function progressMarkup(done, total, laneId) {
   const dense = total > 40;
   const explanation = dense
     ? `${done}/${total}件完了（多数のため連続表示）`
@@ -2444,7 +2641,7 @@ function progressMarkup(done, total) {
             (_, i) =>
               `<span class="progress-segment${i < done ? " complete" : ""}"></span>`,
           ).join("");
-  return `<div class="lane-progress"><div class="progress-track${dense ? " dense-progress" : ""}" role="progressbar" aria-label="タスク完了数" aria-valuemin="0" aria-valuemax="${total || 1}" aria-valuenow="${done}" aria-valuetext="${explanation}" title="${explanation}">${marks}</div><span class="progress-count">${done}/${total}</span></div>`;
+  return `<div class="lane-progress"><div class="progress-track${dense ? " dense-progress" : ""}" role="progressbar" aria-label="タスク完了数" aria-valuemin="0" aria-valuemax="${total || 1}" aria-valuenow="${done}" aria-valuetext="${explanation}" title="${explanation}">${marks}</div><span class="progress-count">${done}/${total}</span>${laneId === undefined ? "" : `<span class="lane-hours" data-lane-hours="${esc(laneId)}" hidden></span>`}</div>`;
 }
 
 function fillDetail() {
@@ -3417,6 +3614,15 @@ function renderIssueList() {
 }
 $("#board").addEventListener("click", (e) => {
   dismissControls();
+  // PBI 行の ▲▼ は詳細を開かず、優先順だけを動かす（ADR 023）。
+  const laneMoveButton = e.target.closest("[data-lane-move]");
+  if (laneMoveButton) {
+    void moveLane(
+      laneMoveButton.dataset.laneId,
+      laneMoveButton.dataset.laneMove,
+    );
+    return;
+  }
   // PBI 行の「＋付箋」は詳細を開かず、その PBI を選んだ状態で棚の一言入力へ移る（ADR 020）。
   const noteFor = e.target.closest("[data-note-for-pbi]");
   if (noteFor) {
@@ -3434,6 +3640,143 @@ $("#board").addEventListener("click", (e) => {
     stepCell(port, Number(more.dataset.cellStep));
     if (e.detail === 0) focusCellStart(port);
   }
+});
+// PBI の優先順（Project の共有手動順）の並べ替え（ADR 023）。見えている PBI 行の隣と 1 つずつ
+// 入れ替える。表示中の順を前提として送り、Project の順と違えば GitHub は動かさず競合を返す。
+// 送信中は次の移動を受け付けず、失敗・結果不明でも自動で送り直さない。
+let laneMove = null;
+function laneMoveTarget(id, direction) {
+  // Project 外の親 PBI（projectItemId なし）には共有手動順が無いので、前提にも隣にも使わない。
+  const ordered = selectedLanes().filter(
+    (l) => l.projectItemId && Number.isSafeInteger(l.number) && l.number > 0,
+  );
+  const at = ordered.findIndex((l) => l.id === id);
+  const neighbor = ordered[direction === "up" ? at - 1 : at + 1];
+  if (at < 0 || !neighbor || ordered.length > 200) return null;
+  return {
+    lane: ordered[at],
+    neighbor,
+    expectedOrder: ordered.map((l) => l.id),
+  };
+}
+function canMoveLane(id, direction) {
+  return (
+    typeof adapter?.moveLane === "function" &&
+    !laneMove &&
+    !pending &&
+    !loading &&
+    !editMode &&
+    !pickerDraft &&
+    !!laneMoveTarget(id, direction)
+  );
+}
+function laneMoveButtons(l) {
+  if (typeof adapter?.moveLane !== "function" || !l.projectItemId) return "";
+  const busy = laneMove?.id === l.id;
+  return `<span class="pbi-move" role="group" aria-label="優先順（GitHub Project の共有手動順）"${busy ? ' aria-busy="true"' : ""}>${[
+    ["up", "▲", "優先順を上げる（Alt+↑）"],
+    ["down", "▼", "優先順を下げる（Alt+↓）"],
+  ]
+    .map(
+      ([direction, mark, label]) =>
+        `<button type="button" class="pbi-move-button" data-lane-move="${direction}" data-lane-id="${esc(l.id)}" aria-label="${label}" title="${label}"${canMoveLane(l.id, direction) ? "" : " disabled"}>${mark}</button>`,
+    )
+    .join("")}</span>`;
+}
+function applyLaneOrder(ids) {
+  const wanted = new Set(ids);
+  const slots = [];
+  state.lanes.forEach((l, i) => {
+    if (wanted.has(l.id)) slots.push(i);
+  });
+  if (slots.length !== ids.length) return false;
+  const byId = new Map(state.lanes.map((l) => [l.id, l]));
+  slots.forEach((slot, i) => {
+    state.lanes[slot] = byId.get(ids[i]);
+  });
+  return true;
+}
+async function moveLane(id, direction) {
+  if (!canMoveLane(id, direction)) return;
+  const target = laneMoveTarget(id, direction),
+    source = adapter,
+    word = direction === "up" ? "上げ" : "下げ";
+  const focused =
+    focusSelector(document.activeElement) ||
+    `.pbi-title[data-pbi="${CSS.escape(id)}"]`;
+  const layout = displayLayout();
+  laneMove = { id, direction };
+  // 動かした PBI を表示中のページに残す（ページ境界をまたいでも追いかける）。
+  layout.anchorId = id;
+  render();
+  try {
+    const result = await source.moveLane({
+      number: target.lane.number,
+      direction,
+      expectedOrder: target.expectedOrder,
+      requestId: crypto.randomUUID(),
+    });
+    if (source !== adapter) return;
+    // 返る順はサーバーが GitHub を読み直して確かめたもの。続けて押せるよう、ここでは再取得しない
+    // （他の人の変更は通常の自動更新で入る）。
+    const moved = applyLaneOrder(result.lanes);
+    announce(
+      moved
+        ? `「${target.lane.title}」の優先順を${word}ました（GitHub Project に反映済み）`
+        : "優先順は GitHub Project に反映しました。「最新を取得」で表示を確認してください。",
+    );
+  } catch (e) {
+    if (source !== adapter) return;
+    if (e.code === "scope_not_public") stopPrivateScope(e.message);
+    announce(`優先順を${word}られませんでした：${e.message}`);
+  } finally {
+    // 接続し直した後も ▲▼ が押せないまま残らないよう、自分の移動の印は必ず外す。
+    if (laneMove?.id === id) laneMove = null;
+    if (source === adapter) {
+      // 送信中に N/P やページ送りで動いていなければ、動かした PBI のページを保つ。
+      const stayed = layout === displayLayout() && layout.anchorId === id;
+      render();
+      // 押した場所（題・▲▼）に焦点を戻す。端に着いて押せなくなった ▲▼ からは題へ。
+      // 送信中に検索欄や付箋へ移っていたら、その焦点を奪わない。
+      const active = document.activeElement;
+      const focus =
+        stayed &&
+        (!active || active === document.body || $("#board").contains(active))
+          ? document.querySelector(focused)
+          : null;
+      if (focus)
+        (!focus.disabled
+          ? focus
+          : document.querySelector(`.pbi-title[data-pbi="${CSS.escape(id)}"]`)
+        )?.focus({ preventScroll: false });
+    }
+  }
+}
+// PBI 行（題・▲▼）で Alt+↑/↓。付箋のセルや入力欄では何もしない。
+$("#board").addEventListener("keydown", (e) => {
+  if (
+    !e.altKey ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.shiftKey ||
+    e.isComposing ||
+    !["ArrowUp", "ArrowDown"].includes(e.key)
+  )
+    return;
+  const row = e.target.closest?.("[data-pbi-row]");
+  if (!row) return;
+  e.preventDefault();
+  const direction = e.key === "ArrowUp" ? "up" : "down";
+  if (!canMoveLane(row.dataset.pbiRow, direction)) {
+    if (!laneMove && typeof adapter?.moveLane === "function")
+      announce(
+        laneMoveTarget(row.dataset.pbiRow, direction)
+          ? "いまは並べ替えできません。読み込みや編集が終わってから操作してください。"
+          : `表示中の PBI で${direction === "up" ? "いちばん上" : "いちばん下"}です。`,
+      );
+    return;
+  }
+  void moveLane(row.dataset.pbiRow, direction);
 });
 $("#board").addEventListener("keydown", (e) => {
   const port = e.target.closest(".task-cell")?.querySelector(".cell-viewport");
@@ -4576,6 +4919,43 @@ $("#highlight-unestimated").onclick = () => {
   if (highlightUnestimated && confirmedNoUnestimated())
     announce("未見積もりのタスクは0件です");
 };
+$("#highlight-daily").onclick = () => {
+  const button = $("#highlight-daily");
+  if (button.hidden || button.disabled || dragged) return;
+  highlightDaily = !highlightDaily;
+  dailyScope = highlightDaily ? unestimatedScopeKey() : null;
+  if (highlightDaily) void loadDaily();
+  else {
+    dailyEpoch++;
+    dailyData = null;
+    paintDailyHighlights();
+  }
+};
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key.toLowerCase() !== "y" ||
+    e.repeat ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey ||
+    e.isComposing ||
+    composing ||
+    commentComposing ||
+    dragged ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  const writing = (node) =>
+    node?.closest?.(
+      "input,textarea,select,[role=combobox],[contenteditable],.cm-editor",
+    );
+  if (writing(e.target) || writing(document.activeElement)) return;
+  const button = $("#highlight-daily");
+  if (button.hidden || button.disabled) return;
+  e.preventDefault();
+  button.click();
+});
 document.addEventListener("keydown", (e) => {
   if (
     e.key.toLowerCase() !== "u" ||
@@ -4635,11 +5015,76 @@ document.addEventListener("fullscreenchange", () => {
 });
 // スプリントレビューのまとめ。ボードで表示中の PBI（バーンダウンと同じ集合）を読むだけ。
 // 理由と前回のベロシティは GitHub へ保存せず、このタブの中だけに持つ（スコープごと）。
+// 前回のベロシティはサーバーが終わった Sprint から読み（/api/velocity）、人が書き換えられる。
 let reviewModule = null,
   reviewModel = null,
   reviewNotesScope = "",
-  reviewCopyTimer = null;
-const reviewNotes = { previous: { value: "" }, reasons: new Map() };
+  reviewCopyTimer = null,
+  velocityFlight = null,
+  velocityEpoch = 0;
+const reviewNotes = {
+  previous: { value: "", auto: false, edited: false },
+  reviewing: "",
+  reasons: new Map(),
+  velocity: { state: "unavailable", sprints: [] },
+};
+let velocityLoaded = { adapter: null, scope: "", until: 0 };
+function velocityHistory() {
+  return reviewNotes.velocity.state === "ok"
+    ? reviewNotes.velocity.sprints
+    : [];
+}
+// まとめを開くたびに読む（5 分は使い回す）。失敗は「取得できません」にして手入力を残す。
+async function loadReviewVelocity() {
+  const source = adapter,
+    scope = displayScope();
+  if (!source?.loadVelocity) {
+    reviewNotes.velocity = { state: "unavailable", sprints: [] };
+    return;
+  }
+  if (
+    velocityLoaded.adapter === source &&
+    velocityLoaded.scope === scope &&
+    Date.now() < velocityLoaded.until
+  )
+    return;
+  if (velocityFlight?.source === source && velocityFlight.scope === scope)
+    return velocityFlight.promise;
+  const epoch = ++velocityEpoch;
+  reviewNotes.velocity = { state: "loading", sprints: [] };
+  const promise = (async () => {
+    let next;
+    try {
+      const data = await source.loadVelocity();
+      next = Array.isArray(data?.sprints)
+        ? { state: "ok", sprints: data.sprints }
+        : { state: "unavailable", sprints: [] };
+    } catch (error) {
+      if (source === adapter && error.code === "scope_not_public") {
+        stopPrivateScope(error.message);
+        return;
+      }
+      next = { state: "unavailable", sprints: [] };
+    }
+    if (
+      epoch !== velocityEpoch ||
+      source !== adapter ||
+      scope !== displayScope()
+    )
+      return;
+    reviewNotes.velocity = next;
+    velocityLoaded =
+      next.state === "ok"
+        ? { adapter: source, scope, until: Date.now() + 5 * 60000 }
+        : { adapter: null, scope: "", until: 0 };
+  })();
+  velocityFlight = { source, scope, promise };
+  try {
+    await promise;
+  } finally {
+    if (velocityFlight?.promise === promise) velocityFlight = null;
+  }
+}
 const reviewDateFormat = new Intl.DateTimeFormat("ja-JP", {
   timeZone: "Asia/Tokyo",
   month: "numeric",
@@ -4687,6 +5132,8 @@ async function openSprintReview() {
   if (reviewNotesScope !== displayScope()) {
     reviewNotesScope = displayScope();
     reviewNotes.previous.value = "";
+    reviewNotes.previous.auto = false;
+    reviewNotes.previous.edited = false;
     reviewNotes.reasons.clear();
   }
   const fetched = state.fetchedAt || lastReceivedAt;
@@ -4708,17 +5155,30 @@ async function openSprintReview() {
     .filter(Boolean)
     .join("・");
   $("#sprint-review-status").textContent = "";
+  reviewNotes.reviewing = reviewModel.sprint;
   reviewModule.renderReview($("#sprint-review-body"), reviewModel, reviewNotes);
+  const velocity = loadReviewVelocity();
+  reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
   $("#sprint-review-copy").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
+  const model = reviewModel;
+  await velocity;
+  if (model === reviewModel && $("#sprint-review-dialog").open)
+    reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
 }
 // 公開範囲の失効時は、まとめの表示も書きかけの理由も残さない。
 function clearSprintReview() {
   reviewModel = null;
   reviewNotesScope = "";
   reviewNotes.previous.value = "";
+  reviewNotes.previous.auto = false;
+  reviewNotes.previous.edited = false;
   reviewNotes.reasons.clear();
+  velocityEpoch++;
+  velocityFlight = null;
+  velocityLoaded = { adapter: null, scope: "", until: 0 };
+  reviewNotes.velocity = { state: "unavailable", sprints: [] };
   $("#sprint-review-body").replaceChildren();
   $("#sprint-review-scope").textContent = "";
   $("#sprint-review-dialog").close();
@@ -4734,6 +5194,7 @@ $("#sprint-review-copy").onclick = async () => {
   const notes = {
     previous: reviewNotes.previous.value,
     reasons: reviewNotes.reasons,
+    history: velocityHistory(),
   };
   const markdown = reviewModule.reviewMarkdown(model, notes);
   const status = $("#sprint-review-status");

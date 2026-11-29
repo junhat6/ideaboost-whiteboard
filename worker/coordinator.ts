@@ -1,6 +1,7 @@
 import { validateComment } from "../server/comments.mjs";
 import { validateMutation } from "../server/github.mjs";
 import { validateNoteIssue } from "../server/note-issue.mjs";
+import { validateLaneMove } from "../server/lane-order.mjs";
 /** 付箋の Issue 化（ADR 019）。この DO は付箋ごとに 1 つ（名前に付箋 ID を含む）。 */
 const NOTE_ISSUE_PATH = /^\/api\/team-notes\/(n_[a-z0-9]{8,32})\/issue$/;
 interface IssueReceipt {
@@ -95,7 +96,8 @@ export class MutationCoordinator {
     if (
       new URL(request.url).search ||
       request.method !== "POST" ||
-      (!noteIssue && !/^\/api\/issues\/[1-9]\d{0,8}(?:\/comments)?$/.test(path))
+      (!noteIssue &&
+        !/^\/api\/issues\/[1-9]\d{0,8}(?:\/comments|\/position)?$/.test(path))
     )
       return json("not_found", 404);
     if (request.headers.get("origin") !== new URL(request.url).origin)
@@ -121,6 +123,7 @@ export class MutationCoordinator {
         if (validateNoteIssue(data).noteId !== noteIssue[1])
           throw new Error("invalid_note");
       } else if (path.endsWith("/comments")) validateComment(data);
+      else if (path.endsWith("/position")) validateLaneMove(data);
       else validateMutation(data);
     } catch (error) {
       return json(

@@ -316,6 +316,47 @@ export function burnByPbi<T>(
   );
 }
 
+// デイリースクラム用: 前の学校日の最終観測と現在の対象を比べ、Status が変わった・
+// 完了した・追加された末端作業だけを返す。観測が無い日は changes を null にし、
+// 「変化なし」と断定しない。GitHub は読まず、保存済みの観測と現在の source だけを使う。
+export type DailyChange = {
+  kind: "added" | "completed" | "moved";
+  from: string | null;
+};
+export function dailyChanges(
+  current: BurnTask[],
+  previous: BurnTask[] | null,
+): Record<string, DailyChange> | null {
+  if (previous === null) return null;
+  const byId = new Map(previous.map((task) => [task.id, task]));
+  const changes: Record<string, DailyChange> = {};
+  for (const task of current) {
+    if (cancelledBurnTask(task)) continue;
+    const before = byId.get(task.id);
+    if (!before) changes[task.id] = { kind: "added", from: null };
+    else if (task.complete && !before.complete)
+      changes[task.id] = { kind: "completed", from: before.status };
+    else if (task.status !== before.status)
+      changes[task.id] = { kind: "moved", from: before.status };
+  }
+  return changes;
+}
+// 前の学校日（設定が無ければ今日より前で最後に観測した日）を選ぶ。
+export function previousSchoolDay(
+  today: string,
+  schoolDays: string[],
+  observedDays: string[],
+): { day: string | null; basis: "school-days" | "observed" } {
+  const pick = (days: string[]) =>
+    days
+      .filter((day) => day < today)
+      .sort()
+      .at(-1) ?? null;
+  return schoolDays.length
+    ? { day: pick(schoolDays), basis: "school-days" }
+    : { day: pick(observedDays), basis: "observed" };
+}
+
 export class BurnHistory {
   private tail: Promise<unknown> = Promise.resolve();
   private flight: Promise<{
@@ -762,6 +803,24 @@ export class BurnHistory {
             ),
           );
       }
+      const schedule = await this.schedule(milestone),
+        sameScope = records.filter((record) => record.scope === source.scope),
+        previous = previousSchoolDay(
+          jstDay(this.now()),
+          schedule.schoolDays,
+          sameScope.map((record) => record.day),
+        ),
+        previousRecord =
+          previous.day === null
+            ? undefined
+            : sameScope.find((record) => record.day === previous.day);
+      // 前日の観測は全 milestone の snapshot。保存 summary と照合できないものは使わない。
+      const previousTasks = previousRecord
+        ? observationTasks(
+            await this.storage.get(previousRecord.snapshotKey),
+            previousRecord,
+          )
+        : null;
       const rebasedObservations = visibleRecords.map((record) => ({
         at: record.observedAt,
         day: record.day,
@@ -806,7 +865,13 @@ export class BurnHistory {
           observations: rebasedObservations,
         },
         scope: source.scope,
-        schedule: await this.schedule(milestone),
+        schedule,
+        daily: {
+          day: previous.day,
+          basis: previous.basis,
+          observedAt: previousTasks ? previousRecord!.observedAt : null,
+          changes: dailyChanges(source.tasks, previousTasks),
+        },
         timezone: "Asia/Tokyo",
         retentionDays: 180,
         recordingLimited,
