@@ -840,8 +840,17 @@ function paintCardEstimates() {
     if (!estimate) continue;
     const value = cardEstimate(tasks.get(card.dataset.task));
     estimate.dataset.state = value.state;
+    const task = tasks.get(card.dataset.task);
     estimate.removeAttribute("title");
-    estimate.setAttribute("aria-label", value.label);
+    estimate.setAttribute("aria-label", estimateButtonLabel(task, value));
+    // disabled にすると押しても付箋の詳細が開かなくなるため、aria-disabled と tabindex で止める。
+    if (boardEstimateEditable("Task", task)) {
+      estimate.removeAttribute("aria-disabled");
+      estimate.removeAttribute("tabindex");
+    } else {
+      estimate.setAttribute("aria-disabled", "true");
+      estimate.tabIndex = -1;
+    }
     estimate.querySelector(".estimate-value").textContent = value.text;
   }
 }
@@ -1290,7 +1299,7 @@ function card(t) {
     job = issueSaves.get(t.id),
     saving = job?.phase === "posting",
     saveMessage = saving ? "保存中…" : job ? "保存結果の確認が必要です" : "";
-  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${saveMessage ? ` / ${esc(saveMessage)}` : ""}" aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span><span class="task-estimate" data-state="${estimate.state}" aria-label="${esc(estimate.label)}"><span class="estimate-value">${esc(estimate.text)}</span></span></div></article>`;
+  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${saveMessage ? ` / ${esc(saveMessage)}` : ""}" aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span><button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
 }
 // Fit only the presentation, never the Issue title. If the available area is
 // genuinely too small at 11px, expose whole scrollable lines (and the drawer).
@@ -1391,7 +1400,13 @@ function focusSelector(element) {
   }
   if (element?.matches?.("[data-lane-move]"))
     return `[data-lane-move="${element.dataset.laneMove}"][data-lane-id="${CSS.escape(element.dataset.laneId)}"]`;
-  for (const key of ["data-open", "data-pbi", "data-cell-key"]) {
+  for (const key of [
+    "data-open",
+    "data-pbi",
+    "data-cell-key",
+    "data-edit-hours",
+    "data-edit-points",
+  ]) {
     const value = element?.getAttribute?.(key);
     if (value) return `[${key}="${CSS.escape(value)}"]`;
   }
@@ -1609,6 +1624,7 @@ function renderAfterAsyncChange() {
 }
 function render() {
   boardRenderQueued = false;
+  if (estimateEditor) queueMicrotask(placeEstimateEditor);
   // 付箋の棚が PBI の題を引き直せるよう知らせる（棚は題が変わったときだけ描き直す）。
   queueMicrotask(() => window.TeamNotes?.boardChanged?.());
   if (dragged) clearDrag();
@@ -1719,7 +1735,7 @@ function render() {
             (t) => t.lane === l.id && t.status !== "見送り",
           ),
           done = all.filter((t) => t.status === "完了").length;
-        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
+        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -1806,6 +1822,231 @@ async function move(id, column) {
     true,
   );
 }
+// ボード上の数値入力（#64）。PBI 行の Story points と作業付箋の見積時間を、詳細を開かずに書く。
+// 保存は詳細と同じ Issue 別の保存 job（startIssueSave）を通す。サーバーは Issue ごとの Durable
+// Object の queue と request 記録を経由し、revision・Status・値の前提で競合を検出する。
+// 結果不明・部分保存・競合は自動再送せず、ボード外の「保存を確認」から詳細で判断してもらう。
+let estimateEditor = null,
+  estimateInputModule = null;
+const estimateFieldNames = {
+  storyPoints: "Story points",
+  estimateHours: "見積時間",
+};
+function boardEstimateEditable(kind, item) {
+  if (
+    !adapter ||
+    typeof adapter.saveIssue !== "function" ||
+    !item ||
+    pending ||
+    scopeSwitchPending ||
+    snapshotPending ||
+    saveBlocked ||
+    issueSaves.has(item.id) ||
+    !Number.isSafeInteger(item.number) ||
+    item.number < 1
+  )
+    return false;
+  if (kind === "PBI") {
+    const value = pointsValues[item.number];
+    return (
+      item.type === "PBI" &&
+      pointsSnapshot === state &&
+      Object.hasOwn(pointsValues, item.number) &&
+      (value === null || (typeof value === "number" && Number.isFinite(value)))
+    );
+  }
+  return (
+    kind === "Task" &&
+    state.scope?.estimateHoursField === true &&
+    estimateTarget(item) === true &&
+    Object.hasOwn(item, "estimateHours") &&
+    cardEstimate(item).state !== "unavailable"
+  );
+}
+function estimateButtonLabel(t, estimate) {
+  return boardEstimateEditable("Task", t)
+    ? `${estimate.label}。押すと見積時間を書けます`
+    : estimate.label;
+}
+function boardEstimateValue(field, item) {
+  return field === "storyPoints"
+    ? pointsValues[item.number]
+    : item.estimateHours;
+}
+function estimateAnchor(editor) {
+  return editor.field === "storyPoints"
+    ? document.querySelector(
+        `#board [data-edit-points="${CSS.escape(editor.id)}"]:not([hidden])`,
+      ) ||
+        document.querySelector(
+          `#board .pbi-context [data-story-points="${CSS.escape(editor.id)}"]`,
+        )
+    : document.querySelector(
+        `#board [data-edit-hours="${CSS.escape(editor.id)}"]`,
+      );
+}
+function placeEstimateEditor() {
+  const root = $("#estimate-popover");
+  if (!estimateEditor || root.hidden) return;
+  const anchor = estimateAnchor(estimateEditor);
+  if (!anchor) {
+    // ページ送り・公開失効・接続切替で入力元が消えた。打ちかけの値は保存しない。
+    closeEstimateEditor();
+    return;
+  }
+  const rect = anchor.getClientRects().length
+    ? anchor.getBoundingClientRect()
+    : estimateEditor.rect;
+  if (!rect) return;
+  estimateEditor.rect = rect;
+  const width = root.offsetWidth,
+    height = root.offsetHeight;
+  const below = rect.bottom + 4 + height <= window.innerHeight - 8;
+  root.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
+  root.style.top = `${Math.max(8, below ? rect.bottom + 4 : rect.top - height - 4)}px`;
+}
+function showEstimateError(message) {
+  const error = $("#estimate-popover-error");
+  error.textContent = message;
+  error.hidden = !message;
+  $("#estimate-popover-input").setAttribute(
+    "aria-invalid",
+    message ? "true" : "false",
+  );
+}
+function openEstimateEditor(field, kind, id) {
+  const item = issue(kind, id);
+  if (!boardEstimateEditable(kind, item)) return;
+  closeEstimateEditor();
+  const base = boardEstimateValue(field, item);
+  estimateEditor = { field, kind, id, base, number: item.number, rect: null };
+  estimateInputModule ||= import("./estimate-input.js");
+  const root = $("#estimate-popover"),
+    input = $("#estimate-popover-input");
+  $("#estimate-popover-label").textContent =
+    `${issueLabel(item)} の${estimateFieldNames[field]}`;
+  $("#estimate-popover-hint").textContent =
+    field === "storyPoints"
+      ? "0.1・1・2・3・5・8・13。Enter で保存、Esc で取消、空欄で未設定"
+      : "時間（0〜1000）。Enter で保存、Esc で取消、空欄で未設定";
+  input.value = base === null || base === undefined ? "" : String(base);
+  showEstimateError("");
+  root.hidden = false;
+  placeEstimateEditor();
+  input.focus();
+  input.select();
+}
+function closeEstimateEditor(focusAnchor = false) {
+  const editor = estimateEditor;
+  if (!editor) return;
+  estimateEditor = null;
+  $("#estimate-popover").hidden = true;
+  showEstimateError("");
+  if (focusAnchor) estimateAnchor(editor)?.focus({ preventScroll: true });
+}
+async function commitEstimateEditor() {
+  const editor = estimateEditor;
+  if (!editor || editor.busy) return;
+  editor.busy = true;
+  let module;
+  try {
+    module = await estimateInputModule;
+  } catch {
+    module = null;
+  }
+  editor.busy = false;
+  if (estimateEditor !== editor) return;
+  if (!module) {
+    showEstimateError("入力の確認を読み込めません。再読み込みしてください。");
+    return;
+  }
+  const parsed = module.parseEstimateInput(
+    $("#estimate-popover-input").value,
+    editor.field,
+  );
+  if (!parsed.ok) {
+    showEstimateError(parsed.message);
+    return;
+  }
+  const item = issue(editor.kind, editor.id);
+  if (!boardEstimateEditable(editor.kind, item)) {
+    showEstimateError(
+      "いまは保存できません。読み込みや保存が終わってからやり直してください。",
+    );
+    return;
+  }
+  const current = boardEstimateValue(editor.field, item);
+  if (current !== editor.base) {
+    // 開いている間に GitHub 側の値が変わった。打った値で黙って上書きしない。
+    editor.base = current;
+    showEstimateError(
+      `開いている間に値が変わりました（いまは ${current ?? "未設定"}）。確かめてからもう一度 Enter を押してください。`,
+    );
+    return;
+  }
+  if (parsed.value === current) {
+    closeEstimateEditor(true);
+    return;
+  }
+  const { field, kind, id } = editor,
+    label = `${issueLabel(item)} の${estimateFieldNames[field]}`,
+    shown =
+      parsed.value === null
+        ? "未設定"
+        : `${parsed.value}${field === "estimateHours" ? "h" : ""}`;
+  closeEstimateEditor(true);
+  const baseline = clone(item);
+  if (field === "storyPoints") baseline.storyPoints = current;
+  const draft = Object.fromEntries(
+    editorFields.map((key) => [key, fieldValue(baseline, key)]),
+  );
+  draft[field] = parsed.value;
+  announce(`${label}を保存しています`);
+  const confirmed = await startIssueSave(
+    { kind, id },
+    baseline,
+    draft,
+    { [field]: parsed.value },
+    adapter,
+  );
+  announce(
+    confirmed
+      ? `${label}を${shown}にしました`
+      : `${label}の保存結果を確認してください。自動再送はしません。`,
+  );
+  if (!document.activeElement || document.activeElement === document.body)
+    estimateAnchor({ field, kind, id })?.focus({ preventScroll: true });
+}
+$("#estimate-popover-input").addEventListener("keydown", (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    event.stopPropagation();
+    void commitEstimateEditor();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeEstimateEditor(true);
+  }
+});
+$("#estimate-popover-input").addEventListener("input", () =>
+  showEstimateError(""),
+);
+$("#estimate-popover").addEventListener("focusout", (event) => {
+  // 外へ移ったら取り消す。打ちかけの値を黙って保存しない。
+  if (!$("#estimate-popover").contains(event.relatedTarget))
+    closeEstimateEditor();
+});
+// ラベルや余白を押しても入力欄からフォーカスを外さない（外れると取消になるため）。
+$("#estimate-popover").addEventListener("mousedown", (event) => {
+  if (event.target !== $("#estimate-popover-input")) event.preventDefault();
+});
+window.addEventListener("resize", placeEstimateEditor);
+// ボードやセルのスクロール・再描画の後も、入力元の付箋・PBI 行の隣に置き直す。
+document.addEventListener("scroll", () => placeEstimateEditor(), {
+  capture: true,
+  passive: true,
+});
 let composer = null,
   composerModule = null,
   composerPromise = null;
@@ -2311,6 +2552,16 @@ function paintStoryPoints() {
       : "";
     if (available) badge.setAttribute("aria-label", `Story points ${value}`);
     else badge.removeAttribute("aria-label");
+  }
+  for (const button of document.querySelectorAll("[data-edit-points]")) {
+    const lane = state.lanes.find((l) => l.id === button.dataset.editPoints);
+    const editable = boardEstimateEditable("PBI", lane);
+    button.hidden = !editable;
+    if (editable)
+      button.setAttribute(
+        "aria-label",
+        `${issueLabel(lane)} の Story points を書く（いまは ${pointsValues[lane.number] ?? "未設定"}）`,
+      );
   }
   reconcilePointValue();
   paintBoardTotals();
@@ -3765,6 +4016,25 @@ $("#board").addEventListener("click", (e) => {
     );
     return;
   }
+  // ボード上の数値入力（#64）。詳細を開かず、その場の入力欄で SP・見積時間を書く。
+  const pointsEdit =
+    e.target.closest("[data-edit-points]") ||
+    e.target.closest(".pbi-context [data-story-points]");
+  if (pointsEdit && !document.fullscreenElement) {
+    const id = pointsEdit.dataset.editPoints || pointsEdit.dataset.storyPoints;
+    if (boardEstimateEditable("PBI", issue("PBI", id))) {
+      openEstimateEditor("storyPoints", "PBI", id);
+      return;
+    }
+  }
+  const hoursEdit = e.target.closest("[data-edit-hours]");
+  if (
+    hoursEdit &&
+    boardEstimateEditable("Task", issue("Task", hoursEdit.dataset.editHours))
+  ) {
+    openEstimateEditor("estimateHours", "Task", hoursEdit.dataset.editHours);
+    return;
+  }
   // PBI 行の「＋付箋」は詳細を開かず、その PBI を選んだ状態で棚の一言入力へ移る（ADR 020）。
   const noteFor = e.target.closest("[data-note-for-pbi]");
   if (noteFor) {
@@ -4361,6 +4631,8 @@ async function startIssueSave(
     closeIntent: patch.status === "完了" || patch.close === true,
     requestId: crypto.randomUUID(),
   };
+  // 呼び出し側（ボード上の数値入力）が、正規の保存結果を確かめたときだけ成功を知らせるため。
+  let confirmed = false;
   mutationEpoch++;
   issueSaves.set(target.id, job);
   if (dragOrigin) {
@@ -4430,6 +4702,7 @@ async function startIssueSave(
         ambiguous: true,
       });
     confirmedSaveEpoch++;
+    confirmed = true;
     if (hourReadEpoch !== hoursEpoch) delete result.estimateHours;
     if (Object.hasOwn(result, "storyPoints"))
       pointsGenerations.set(
@@ -4576,6 +4849,7 @@ async function startIssueSave(
       resumeAutoRefresh();
     }
   }
+  return confirmed;
 }
 $("#search").oninput = () => {
   resetBoardPage();

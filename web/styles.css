@@ -4994,3 +4994,110 @@ main > #board-scroll {
 .board-head .cell > .board-totals[hidden] {
   display: none;
 }
+/* ボード上の数値入力（#64）。PBI 行の「SP」は ＋付箋・▲▼ と同じく hover・focus のときだけ幅を取り、
+   未設定の SP に常設の placeholder を置かない（DESIGN.md「Story points」）。 */
+.pbi-points-edit {
+  flex: none;
+  width: 0;
+  height: 18px;
+  margin-left: -6px;
+  padding: 0;
+  overflow: hidden;
+  border: 0 solid var(--input-border, #7d8da8);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+}
+.pbi-points-edit[hidden] {
+  display: none;
+}
+.pbi-cell:hover .pbi-points-edit,
+.pbi-cell:focus-within .pbi-points-edit {
+  width: auto;
+  margin-left: 0;
+  padding: 0 5px;
+  border-width: 1px;
+  opacity: 1;
+}
+.pbi-points-edit:focus-visible,
+button.task-estimate:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:root:fullscreen .pbi-points-edit {
+  display: none;
+}
+.pbi-context .story-points:has(+ .pbi-points-edit:not([hidden])) {
+  cursor: pointer;
+}
+/* 付箋の見積 h は見た目を変えずに押せる。書けない付箋では押すと従来どおり詳細が開く。 */
+button.task-estimate {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+button.task-estimate[aria-disabled="true"] {
+  cursor: inherit;
+}
+button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.estimate-popover {
+  position: fixed;
+  z-index: 40;
+  display: grid;
+  gap: 4px;
+  width: 240px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 4px 16px rgb(15 23 42 / 18%);
+  font-size: 12px;
+}
+.estimate-popover[hidden] {
+  display: none;
+}
+.estimate-popover label {
+  font-weight: 600;
+}
+.estimate-popover input {
+  width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--input-border, #7d8da8);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.estimate-popover input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.estimate-popover input[aria-invalid="true"] {
+  border-color: var(--error);
+}
+.estimate-popover-hint,
+.estimate-popover-error {
+  margin: 0;
+  line-height: 1.4;
+}
+.estimate-popover-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+.estimate-popover-error {
+  color: var(--error);
+}
