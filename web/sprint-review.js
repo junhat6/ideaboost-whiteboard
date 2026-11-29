@@ -3,6 +3,7 @@
 // ベロシティ・デモゴール・残ったタスクをまとめ、スライドと Markdown へ貼れる形でコピーする。
 // GitHub へは何も書かない。理由は人が書き、このタブの中だけに残る。
 // 前回のベロシティはサーバーが終わった Sprint から読んで埋める。読めなければ人が書く。
+// 残りの見積時間（PBI ごと・担当者別）はボードの PBI 行・担当者候補と同じ値を受け取って写すだけ。
 
 const canceled = (t) =>
   t.status === "見送り" ||
@@ -21,8 +22,11 @@ const people = (t) =>
   (t.assignees || []).map((a) => a.name || a.login).filter(Boolean);
 
 /**
+ * hours を渡さないとき（見積フィールドが無い・サンプル表示）は残り h の列も担当者別も出さない。
  * @param {{lanes: any[], tasks: any[], points: (lane: any) => number|null|undefined,
- *   goal: (body: string) => string, sprint?: string, period?: string, at?: string}} input
+ *   goal: (body: string) => string, sprint?: string, period?: string, at?: string,
+ *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
+ *     people: {login: string, name: string, value: {remaining: number, unestimated: number}|null}[]}}} input
  */
 export function reviewModel({
   lanes,
@@ -32,6 +36,7 @@ export function reviewModel({
   sprint,
   period,
   at,
+  hours,
 }) {
   const pbis = lanes.map((lane) => {
     const sp = points(lane);
@@ -47,6 +52,7 @@ export function reviewModel({
       closed: lane.state === "CLOSED",
       sp: finite(sp) ? sp : null,
       goal: goal(lane.body || ""),
+      hours: hours ? hours.lane(lane) || null : null,
       taskTotal: children.length,
       taskDone: children.filter(complete).length,
       remaining: children
@@ -75,6 +81,16 @@ export function reviewModel({
     unpointed: planned.length - pointed.length,
     donePbis: pbis.filter((p) => p.done).length,
     remainingTasks: pbis.reduce((n, p) => n + p.remaining.length, 0),
+    hoursAvailable: !!hours,
+    // 残りの多い順。確認できない人は値で並べられないので最後に名前順で置く。
+    people: hours
+      ? [...hours.people].sort(
+          (a, b) =>
+            (b.value ? b.value.remaining : -1) -
+              (a.value ? a.value.remaining : -1) ||
+            a.name.localeCompare(b.name, "ja"),
+        )
+      : [],
   };
 }
 
@@ -94,6 +110,26 @@ const taskMeta = (t) =>
   ]
     .filter(Boolean)
     .join("・");
+const hoursNumber = (n) =>
+  new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 2 }).format(n);
+// PBI 行の残り h と同じ「残り / 全体」。対象が無い・断定できない PBI は「—」。
+const laneHoursText = (h) =>
+  h
+    ? `${hoursNumber(h.remaining)} / ${hoursNumber(h.total)}h${h.unestimated ? `（未見積 ${h.unestimated}件）` : ""}`
+    : "—";
+const personHoursText = (v) =>
+  v
+    ? `残り ${hoursNumber(v.remaining)}h${v.unestimated ? `（未見積 ${v.unestimated}件）` : ""}`
+    : "確認できません";
+const PEOPLE_NOTE = "複数担当の作業は各人に全量を数える";
+const tableHeads = (m) => [
+  "#",
+  "PBI",
+  "SP",
+  "状態",
+  "タスク完了",
+  ...(m.hoursAvailable ? ["残り h"] : []),
+];
 const cell = (s) =>
   String(s ?? "")
     .replace(/\s*\n\s*/g, " ")
@@ -117,12 +153,14 @@ export function reviewMarkdown(
     "",
     "### PBI 一覧",
     "",
-    "| # | PBI | SP | 状態 | タスク完了 |",
-    "| --- | --- | --- | --- | --- |",
+    `| ${tableHeads(m).join(" | ")} |`,
+    `| ${tableHeads(m)
+      .map(() => "---")
+      .join(" | ")} |`,
   );
   for (const p of m.pbis)
     out.push(
-      `| ${ref(p.number)} | ${cell(p.title)} | ${spText(p.sp)} | ${statusText(p)} | ${p.taskDone}/${p.taskTotal} |`,
+      `| ${ref(p.number)} | ${cell(p.title)} | ${spText(p.sp)} | ${statusText(p)} | ${p.taskDone}/${p.taskTotal} |${m.hoursAvailable ? ` ${laneHoursText(p.hours)} |` : ""}`,
     );
   out.push("", "### デモゴールと受け入れ基準", "");
   for (const p of m.pbis) {
@@ -144,6 +182,15 @@ export function reviewMarkdown(
       );
     }
     out.push("");
+  }
+  if (m.hoursAvailable) {
+    out.push("### 担当者別の残り（見積）", "");
+    if (!m.people.length) out.push("なし", "");
+    else {
+      for (const person of m.people)
+        out.push(`- ${cell(person.name)}: ${personHoursText(person.value)}`);
+      out.push("", `（${PEOPLE_NOTE}）`, "");
+    }
   }
   return out.join("\n").trimEnd() + "\n";
 }
@@ -182,7 +229,7 @@ export function reviewHtml(
   const rows = m.pbis
     .map(
       (p) =>
-        `<tr><td>${escHtml(ref(p.number))}</td><td>${escHtml(p.title)}</td><td>${escHtml(spText(p.sp))}</td><td>${escHtml(statusText(p))}</td><td>${p.taskDone}/${p.taskTotal}</td></tr>`,
+        `<tr><td>${escHtml(ref(p.number))}</td><td>${escHtml(p.title)}</td><td>${escHtml(spText(p.sp))}</td><td>${escHtml(statusText(p))}</td><td>${p.taskDone}/${p.taskTotal}</td>${m.hoursAvailable ? `<td>${escHtml(laneHoursText(p.hours))}</td>` : ""}</tr>`,
     )
     .join("");
   const goals = m.pbis
@@ -201,7 +248,23 @@ export function reviewHtml(
         )
         .join("")}</tbody></table>`
     : "<p>なし</p>";
-  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${m.plannedSp} SP${m.unpointed ? `（SP 未設定 ${m.unpointed}件）` : ""}</li><li>今回のベロシティ: ${m.completedSp} SP</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr><th>#</th><th>PBI</th><th>SP</th><th>状態</th><th>タスク完了</th></tr></thead><tbody>${rows}</tbody></table><h3>デモゴールと受け入れ基準</h3>${goals}<h3>残ったタスク</h3>${left}`;
+  const people = !m.hoursAvailable
+    ? ""
+    : `<h3>担当者別の残り（見積）</h3>${
+        m.people.length
+          ? `<table border="1"><thead><tr><th>担当者</th><th>残り</th></tr></thead><tbody>${m.people
+              .map(
+                (person) =>
+                  `<tr><td>${escHtml(person.name)}</td><td>${escHtml(personHoursText(person.value))}</td></tr>`,
+              )
+              .join("")}</tbody></table><p>（${PEOPLE_NOTE}）</p>`
+          : "<p>なし</p>"
+      }`;
+  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${m.plannedSp} SP${m.unpointed ? `（SP 未設定 ${m.unpointed}件）` : ""}</li><li>今回のベロシティ: ${m.completedSp} SP</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(m)
+    .map((h) => `<th>${escHtml(h)}</th>`)
+    .join(
+      "",
+    )}</tr></thead><tbody>${rows}</tbody></table><h3>デモゴールと受け入れ基準</h3>${goals}<h3>残ったタスク</h3>${left}${people}`;
 }
 
 const el = (tag, props = {}, ...children) => {
@@ -278,7 +341,7 @@ export function renderReview(root, m, notes) {
       el(
         "tr",
         {},
-        ...["#", "PBI", "SP", "状態", "タスク完了"].map((h) =>
+        ...tableHeads(m).map((h) =>
           el("th", { scope: "col" }, h),
         ),
       ),
@@ -299,6 +362,16 @@ export function renderReview(root, m, notes) {
           ),
           el("td", {}, statusText(p)),
           el("td", {}, `${p.taskDone}/${p.taskTotal}`),
+          m.hoursAvailable
+            ? el(
+                "td",
+                {
+                  class: p.hours ? "" : "review-unset",
+                  "data-review-hours": p.id,
+                },
+                laneHoursText(p.hours),
+              )
+            : null,
         ),
       ),
     ),
@@ -366,6 +439,34 @@ export function renderReview(root, m, notes) {
     goals,
     el("h3", {}, `残ったタスク（${m.remainingTasks}件）`),
     remaining,
+    ...(m.hoursAvailable
+      ? [
+          el("h3", {}, "担当者別の残り（見積）"),
+          m.people.length
+            ? el(
+                "ul",
+                { class: "review-people" },
+                ...m.people.map((person) =>
+                  el(
+                    "li",
+                    { "data-review-person": person.login },
+                    el("span", {}, person.name),
+                    el(
+                      "span",
+                      {
+                        class: `review-people-hours${person.value ? "" : " review-unset"}`,
+                      },
+                      personHoursText(person.value),
+                    ),
+                  ),
+                ),
+              )
+            : el("p", { class: "review-unset" }, "担当の付いた作業はありません"),
+          m.people.length
+            ? el("p", { class: "review-people-note" }, `${PEOPLE_NOTE}。`)
+            : null,
+        ].filter(Boolean)
+      : []),
   );
 }
 

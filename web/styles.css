@@ -3009,7 +3009,8 @@ input[type="checkbox"] {
 }
 .review-table td:nth-child(1),
 .review-table td:nth-child(3),
-.review-table td:nth-child(5) {
+.review-table td:nth-child(5),
+.review-table td:nth-child(6) {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -3068,6 +3069,33 @@ input[type="checkbox"] {
   padding: 4px 8px;
   border: 1px solid var(--input-border);
   border-radius: 4px;
+}
+
+/* 担当者別の残り（見積）。名前と値の 2 列で、値は等幅数字で右へ揃える。 */
+.review-people {
+  display: grid;
+  gap: 4px;
+  max-width: 480px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  color: var(--ink);
+}
+.review-people li {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+.review-people-hours {
+  font-variant-numeric: tabular-nums;
+}
+.sprint-review-dialog .review-people-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 /* 遅延ロードのバーンダウン。元ボードのレイアウトは不変。 */

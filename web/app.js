@@ -5160,6 +5160,26 @@ function reviewSprint() {
   }
   return { sprint: chosen, period: "" };
 }
+// まとめに写す残りの見積時間。ボードの PBI 行（laneHours）と担当者候補（assigneeHours）と
+// 同じ値を渡し、数え方を二重に持たない。見積が使えない間は渡さず、まとめに列も節も出さない。
+function reviewHours() {
+  if (!adapter || snapshotPending || state.scope?.estimateHoursField !== true)
+    return undefined;
+  const values = assigneeHours(),
+    names = new Map();
+  for (const t of state.tasks)
+    for (const a of t.assignees || [])
+      if (a?.login && values.has(a.login) && !names.has(a.login))
+        names.set(a.login, a.name || a.login);
+  return {
+    lane: (lane) => laneHours(lane.id),
+    people: [...values].map(([login, value]) => ({
+      login,
+      name: names.get(login) || login,
+      value,
+    })),
+  };
+}
 async function openSprintReview() {
   if (document.querySelector("dialog[open]") || dragged) return;
   const button = $("#sprint-review");
@@ -5185,6 +5205,7 @@ async function openSprintReview() {
     goal,
     ...reviewSprint(),
     at: fetched || "",
+    hours: reviewHours(),
   });
   const lanes = reviewModel.pbis.length;
   $("#sprint-review-scope").textContent = [
