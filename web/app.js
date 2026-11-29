@@ -5430,7 +5430,7 @@ document.addEventListener("fullscreenchange", () => {
   render();
 });
 // スプリントレビューのまとめ。ボードで表示中の PBI（バーンダウンと同じ集合）を読むだけ。
-// 理由と前回のベロシティは GitHub へ保存せず、このタブの中だけに持つ（スコープごと）。
+// 理由・前回のベロシティ・反省は GitHub へ保存せず、このタブの中だけに持つ（スコープごと）。
 // 前回のベロシティはサーバーが終わった Sprint から読み（/api/velocity）、人が書き換えられる。
 let reviewModule = null,
   reviewModel = null,
@@ -5442,6 +5442,7 @@ const reviewNotes = {
   previous: { value: "", auto: false, edited: false },
   reviewing: "",
   reasons: new Map(),
+  reflection: { good: "", change: "" },
   velocity: { state: "unavailable", sprints: [] },
 };
 let velocityLoaded = { adapter: null, scope: "", until: 0 };
@@ -5577,6 +5578,7 @@ async function openSprintReview() {
     reviewNotes.previous.auto = false;
     reviewNotes.previous.edited = false;
     reviewNotes.reasons.clear();
+    reviewNotes.reflection = { good: "", change: "" };
   }
   const fetched = state.fetchedAt || lastReceivedAt;
   reviewModel = reviewModule.reviewModel({
@@ -5610,7 +5612,7 @@ async function openSprintReview() {
   if (model === reviewModel && $("#sprint-review-dialog").open)
     reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
 }
-// 公開範囲の失効時は、まとめの表示も書きかけの理由も残さない。
+// 公開範囲の失効時は、まとめの表示も書きかけの理由・反省も残さない。
 function clearSprintReview() {
   reviewModel = null;
   reviewNotesScope = "";
@@ -5618,6 +5620,7 @@ function clearSprintReview() {
   reviewNotes.previous.auto = false;
   reviewNotes.previous.edited = false;
   reviewNotes.reasons.clear();
+  reviewNotes.reflection = { good: "", change: "" };
   velocityEpoch++;
   velocityFlight = null;
   velocityLoaded = { adapter: null, scope: "", until: 0 };
@@ -5637,6 +5640,7 @@ $("#sprint-review-copy").onclick = async () => {
   const notes = {
     previous: reviewNotes.previous.value,
     reasons: reviewNotes.reasons,
+    reflection: reviewNotes.reflection,
     history: velocityHistory(),
   };
   const markdown = reviewModule.reviewMarkdown(model, notes);
