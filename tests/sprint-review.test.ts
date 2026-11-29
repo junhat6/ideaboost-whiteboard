@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  SAVED_NOTES_LIMIT,
+  restoreNotes,
   reviewHtml,
   reviewMarkdown,
   reviewModel,
+  savedNotesKey,
+  storeNotes,
 } from "../web/sprint-review.js";
 
 // スプリントレビューで読み上げる数字（ベロシティ・残タスク）の数え方を固定する。
@@ -214,4 +218,82 @@ test("remaining hours per PBI and per person appear only when estimates are avai
   const html = reviewHtml(m);
   assert.match(html, /<th>残り h<\/th>/);
   assert.match(html, /<td>担当B<\/td><td>残り 6\.25h（未見積 2件）<\/td>/);
+});
+
+// 人が書く欄の端末内保存: 表示範囲 × Sprint ごとに分け、空にしたら消え、直近だけ残す。
+const notes = (extra: any = {}) => ({
+  previous: { value: "", edited: false },
+  reasons: new Map<string, string>(),
+  reflection: { good: "", change: "" },
+  ...extra,
+});
+
+test("saved review notes are separated by display scope and sprint", () => {
+  const a = savedNotesKey("scope-a", "Sprint 9");
+  const b = savedNotesKey("scope-b", "Sprint 9");
+  const c = savedNotesKey("scope-a", "Sprint 10");
+  assert.equal(new Set([a, b, c]).size, 3);
+  // Sprint が分からないときは保存しない（来週の Sprint に今週の反省が出ないように）。
+  assert.equal(savedNotesKey("scope-a", ""), "");
+  assert.deepEqual(
+    storeNotes(null, "", notes({ reflection: { good: "x", change: "" } }), 1),
+    { entries: [] },
+  );
+  const saved = storeNotes(
+    null,
+    a,
+    notes({
+      previous: { value: "12", edited: true },
+      reasons: new Map([["t1", "レビュー待ち"]]),
+      reflection: { good: "毎日デモ", change: "" },
+    }),
+    1,
+  );
+  const back = restoreNotes(JSON.parse(JSON.stringify(saved)), a);
+  assert.deepEqual(back.previous, { value: "12", auto: false, edited: true });
+  assert.deepEqual([...back.reasons], [["t1", "レビュー待ち"]]);
+  assert.deepEqual(back.reflection, { good: "毎日デモ", change: "" });
+  for (const other of [b, c]) {
+    const empty = restoreNotes(saved, other);
+    assert.equal(empty.previous.value, "");
+    assert.equal(empty.reasons.size, 0);
+    assert.deepEqual(empty.reflection, { good: "", change: "" });
+  }
+});
+
+test("saved review notes keep only manual previous velocity, drop emptied fields and old sprints", () => {
+  const key = (n: number) => savedNotesKey("scope", `Sprint ${n}`);
+  // 自動で入った前回のベロシティは残さない（次に開いたとき読み直す）。
+  const auto = storeNotes(
+    null,
+    key(1),
+    notes({ previous: { value: "8", edited: false } }),
+    1,
+  );
+  assert.deepEqual(auto, { entries: [] });
+  let saved = storeNotes(
+    null,
+    key(1),
+    notes({ reflection: { good: "a", change: "" } }),
+    1,
+  );
+  saved = storeNotes(saved, key(1), notes(), 2);
+  assert.deepEqual(saved, { entries: [] });
+  for (let n = 1; n <= SAVED_NOTES_LIMIT + 2; n++)
+    saved = storeNotes(
+      saved,
+      key(n),
+      notes({ reasons: new Map([["t", `理由 ${n}`]]) }),
+      n,
+    );
+  assert.equal(saved.entries.length, SAVED_NOTES_LIMIT);
+  assert.equal(restoreNotes(saved, key(1)).reasons.size, 0);
+  assert.equal(restoreNotes(saved, key(2)).reasons.size, 0);
+  assert.equal(
+    restoreNotes(saved, key(SAVED_NOTES_LIMIT + 2)).reasons.get("t"),
+    `理由 ${SAVED_NOTES_LIMIT + 2}`,
+  );
+  // 壊れた保存は空として扱う。
+  for (const broken of [null, "x", { entries: "x" }, { entries: [null, 1] }])
+    assert.equal(restoreNotes(broken, key(1)).reasons.size, 0);
 });

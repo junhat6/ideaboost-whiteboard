@@ -5581,11 +5581,13 @@ document.addEventListener("fullscreenchange", () => {
   render();
 });
 // スプリントレビューのまとめ。ボードで表示中の PBI（バーンダウンと同じ集合）を読むだけ。
-// 理由・前回のベロシティ・反省は GitHub へ保存せず、このタブの中だけに持つ（スコープごと）。
+// 理由・前回のベロシティ・反省は GitHub へ保存しない。表示範囲 × Sprint ごとに、この端末の
+// localStorage にだけ直近数件を残し、再読み込み後に戻す（公開範囲の失効で全部消す）。
 // 前回のベロシティはサーバーが終わった Sprint から読み（/api/velocity）、人が書き換えられる。
 let reviewModule = null,
   reviewModel = null,
-  reviewNotesScope = "",
+  reviewNotesKey = "",
+  reviewSavedKey = "",
   reviewCopyTimer = null,
   velocityFlight = null,
   velocityEpoch = 0;
@@ -5597,6 +5599,32 @@ const reviewNotes = {
   velocity: { state: "unavailable", sprints: [] },
 };
 let velocityLoaded = { adapter: null, scope: "", until: 0 };
+const REVIEW_NOTES_KEY = "ideaboost-review-notes";
+// localStorage が使えない・壊れているときは、今までどおりタブの中だけで動く。
+function readSavedReviewNotes() {
+  try {
+    return JSON.parse(localStorage.getItem(REVIEW_NOTES_KEY) || "null");
+  } catch {
+    return null;
+  }
+}
+function saveReviewNotes() {
+  const key = reviewSavedKey;
+  if (!reviewModule || !reviewModel || !key) return;
+  try {
+    const next = reviewModule.storeNotes(
+      readSavedReviewNotes(),
+      key,
+      reviewNotes,
+      Date.now(),
+    );
+    if (next.entries.length)
+      localStorage.setItem(REVIEW_NOTES_KEY, JSON.stringify(next));
+    else localStorage.removeItem(REVIEW_NOTES_KEY);
+  } catch {
+    // 保存できなくても、タブの中の欄はそのまま使える。
+  }
+}
 function velocityHistory() {
   return reviewNotes.velocity.state === "ok"
     ? reviewNotes.velocity.sprints
@@ -5723,13 +5751,15 @@ async function openSprintReview() {
     return;
   }
   if (document.querySelector("dialog[open]") || dragged) return;
-  if (reviewNotesScope !== displayScope()) {
-    reviewNotesScope = displayScope();
-    reviewNotes.previous.value = "";
-    reviewNotes.previous.auto = false;
-    reviewNotes.previous.edited = false;
-    reviewNotes.reasons.clear();
-    reviewNotes.reflection = { good: "", change: "" };
+  const sprint = reviewSprint();
+  const notesKey = JSON.stringify([displayScope(), sprint.sprint]);
+  if (reviewNotesKey !== notesKey) {
+    reviewNotesKey = notesKey;
+    reviewSavedKey = reviewModule.savedNotesKey(displayScope(), sprint.sprint);
+    Object.assign(
+      reviewNotes,
+      reviewModule.restoreNotes(readSavedReviewNotes(), reviewSavedKey),
+    );
   }
   const fetched = state.fetchedAt || lastReceivedAt;
   reviewModel = reviewModule.reviewModel({
@@ -5737,7 +5767,7 @@ async function openSprintReview() {
     tasks: state.tasks,
     points: reviewStoryPoints,
     goal,
-    ...reviewSprint(),
+    ...sprint,
     at: fetched || "",
     hours: reviewHours(),
   });
@@ -5766,7 +5796,13 @@ async function openSprintReview() {
 // 公開範囲の失効時は、まとめの表示も書きかけの理由・反省も残さない。
 function clearSprintReview() {
   reviewModel = null;
-  reviewNotesScope = "";
+  reviewNotesKey = "";
+  reviewSavedKey = "";
+  try {
+    localStorage.removeItem(REVIEW_NOTES_KEY);
+  } catch {
+    // 保存が使えない環境では、消すものも無い。
+  }
   reviewNotes.previous.value = "";
   reviewNotes.previous.auto = false;
   reviewNotes.previous.edited = false;
@@ -5781,6 +5817,8 @@ function clearSprintReview() {
   $("#sprint-review-dialog").close();
 }
 $("#sprint-review").onclick = () => void openSprintReview();
+// 欄の input は renderReview が notes を書き換えた後にここへ届く。
+$("#sprint-review-body").addEventListener("input", saveReviewNotes);
 $("#sprint-review-dialog").addEventListener("close", () => {
   clearTimeout(reviewCopyTimer);
   $("#sprint-review").setAttribute("aria-expanded", "false");
