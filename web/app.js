@@ -660,6 +660,9 @@ const completedTask = (t) =>
 const hoursText = (value) =>
   new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 2 }).format(value);
 function laneHours(laneId) {
+  return hoursOf(new Set([laneId]));
+}
+function hoursOf(laneIds) {
   if (!adapter || snapshotPending || state.scope?.estimateHoursField !== true)
     return null;
   let total = 0,
@@ -667,7 +670,7 @@ function laneHours(laneId) {
     unestimated = 0,
     targets = 0;
   for (const t of state.tasks) {
-    if (t.lane !== laneId) continue;
+    if (!laneIds.has(t.lane)) continue;
     const target = estimateTarget(t);
     if (target === null) return null;
     if (!target) continue;
@@ -739,6 +742,96 @@ function paintLaneHours() {
     badge.setAttribute("aria-label", label);
     badge.title = label;
   }
+  paintBoardTotals();
+}
+// ボード全体（管理中の PBI。ページ外を含み、バーンダウン・担当者の絞り込みと同じ範囲）の
+// 計画 SP と残りの見積時間（#61）。デイリーやリファインメントで、PBI 行の SP と h を
+// 足さずに「今の Sprint にどれだけ載っていて、あとどれだけ残るか」を見るため。
+// SP はまとめの「計画」と同じく見送り・取消の PBI を数えない。値を確かめられない PBI が
+// 1 件でもあれば SP の合計は断定せず出さない。未設定（公開確認済みの null）は件数で添える。
+const canceledLane = (l) =>
+  l.status === "見送り" ||
+  (l.state === "CLOSED" &&
+    ["NOT_PLANNED", "DUPLICATE"].includes(l.stateReason));
+function boardPoints() {
+  if (!adapter || snapshotPending || pointsSnapshot !== state) return null;
+  let total = 0,
+    unset = 0,
+    counted = 0;
+  for (const lane of selectedLanes()) {
+    if (lane.type !== "PBI" || canceledLane(lane)) continue;
+    if (!Object.hasOwn(pointsValues, lane.number)) return null;
+    const value = pointsValues[lane.number];
+    if (value === null) unset++;
+    else if (typeof value === "number" && Number.isFinite(value))
+      total += value;
+    else return null;
+    counted++;
+  }
+  return counted && counted > unset
+    ? { total: Math.round(total * 1000) / 1000, unset }
+    : null;
+}
+function boardTotals() {
+  const parts = [],
+    labels = [];
+  const points = boardPoints();
+  if (points) {
+    parts.push(
+      `計 ${hoursText(points.total)} SP${points.unset ? `（未設定 ${points.unset}件）` : ""}`,
+    );
+    labels.push(
+      `計画 ${hoursText(points.total)} Story points${points.unset ? `（未設定 ${points.unset}件を含まない）` : ""}`,
+    );
+  }
+  const hours = hoursOf(new Set(selectedLanes().map((l) => l.id)));
+  if (hours) {
+    // 見出しは付箋の棚を開いた 1920 で幅 約 145px しかないため、見えるのは残りだけにし、
+    // 全体は aria-label / title に残す（PBI 行には「残り / 全体」がある）。
+    parts.push(
+      `残り ${hoursText(hours.remaining)}h${hours.unestimated ? `（未見積 ${hours.unestimated}件）` : ""}`,
+    );
+    labels.push(
+      `見積時間: 残り${hoursText(hours.remaining)}時間 / 全体${hoursText(hours.total)}時間${hours.unestimated ? `（未見積 ${hours.unestimated}件を含まない）` : ""}`,
+    );
+  }
+  return parts.length
+    ? {
+        parts,
+        label: `表示中の PBI 全体: ${labels.join("、")}`,
+      }
+    : null;
+}
+// PBI 列の見出しに置く。デイリーの集計を出している間は同じ場所をそちらへ譲る
+// （見出しは 44px で 2 つを並べると切れる。デイリーは明示的に ON にしたときだけ）。
+function paintBoardTotals() {
+  const head = $("#board").querySelector(".board-head .cell");
+  if (!head) return;
+  let badge = head.querySelector(".board-totals");
+  const daily = head.querySelector(".daily-summary:not([hidden])");
+  const value = daily ? null : boardTotals();
+  if (!value) {
+    if (badge) badge.hidden = true;
+    return;
+  }
+  if (!badge) {
+    badge = document.createElement("span");
+    badge.className = "board-totals";
+    const count = head.querySelector(":scope > span:not([class])");
+    if (count) count.before(badge);
+    else head.append(badge);
+  }
+  badge.hidden = false;
+  // SP と残り h の間でだけ折り返し、数字と注記を行の途中で割らない。
+  badge.replaceChildren(
+    ...value.parts.flatMap((text, i) => {
+      const part = document.createElement("span");
+      part.textContent = text;
+      return i ? [" · ", part] : [part];
+    }),
+  );
+  badge.setAttribute("aria-label", value.label);
+  badge.title = value.label;
 }
 function paintCardEstimates() {
   const tasks = new Map(state.tasks.map((task) => [task.id, task]));
@@ -1116,7 +1209,7 @@ function paintDailyHighlights() {
     summary = document.createElement("span");
     summary.className = "daily-summary";
     summary.setAttribute("role", "status");
-    const count = head.querySelector(":scope > span");
+    const count = head.querySelector(":scope > span:not([class])");
     if (count) count.before(summary);
     else head.append(summary);
   }
@@ -1125,6 +1218,7 @@ function paintDailyHighlights() {
     summary.hidden = !text;
     summary.title = text;
   }
+  paintBoardTotals();
   const changes =
     highlightDaily && dailyAvailable() && dailyData?.changes
       ? dailyData.changes
@@ -2213,6 +2307,7 @@ function paintStoryPoints() {
     else badge.removeAttribute("aria-label");
   }
   reconcilePointValue();
+  paintBoardTotals();
 }
 function hoursAvailable() {
   return (
