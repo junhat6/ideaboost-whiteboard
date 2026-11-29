@@ -12,6 +12,7 @@ const assets = [
   "app.js",
   "api-adapter.js",
   "burndown.js",
+  "sprint-review.js",
   "school-calendar.js",
   "toolbar-select.js",
   "page-navigation.js",
