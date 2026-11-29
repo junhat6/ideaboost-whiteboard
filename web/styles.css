@@ -4965,3 +4965,32 @@ main > #board-scroll {
   line-height: 16px;
   white-space: nowrap;
 }
+
+/* ボード全体の計画 SP と残りの見積時間（#61）。PBI 列の見出しで、件数の左に 1 行で置く。 */
+.board-head .cell > .board-totals {
+  margin-left: auto;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  min-width: 0;
+  /* 見出しは 44px。幅が足りないとき（付箋の棚を開いた 1920 など）は数字を省略せず 2 行に折る。 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 12px;
+  text-align: right;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.board-totals > span {
+  white-space: nowrap;
+}
+.board-head .cell > .board-totals + span {
+  margin-left: 0;
+}
+.board-head .cell > .board-totals[hidden] {
+  display: none;
+}
