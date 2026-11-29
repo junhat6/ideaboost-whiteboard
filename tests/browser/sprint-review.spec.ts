@@ -64,6 +64,9 @@ test("review summary reads displayed PBIs, writes nothing to GitHub and copies H
   expect(copied.text).toContain("— 理由: 仕様の確認待ち");
   expect(copied.html).toContain("<table");
   expect(copied.html).toContain("仕様の確認待ち");
+  // 見積フィールドが無い間は、残り h の列も担当者別も出さない（0h と断定しない）。
+  await expect(dialog.locator("[data-review-hours]")).toHaveCount(0);
+  expect(copied.text).not.toContain("担当者別の残り");
   // 閉じて開き直しても、書きかけの理由はこのタブの中に残る。
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
@@ -151,5 +154,68 @@ test("previous velocity fills from ended sprints, keeps manual edits and never s
   await expect(dialog.locator("#review-previous")).toHaveValue("");
   await expect(dialog.locator("#review-previous")).toBeEditable();
   await expect(dialog.locator("#review-velocity-trend")).toBeHidden();
+  expect(f.posts()).toBe(before);
+});
+
+// 残りの見積時間: ボードの PBI 行・担当者候補と同じ値を、まとめの表・担当者別・コピーへ写す。
+test("review summary copies remaining hours per PBI and per person matching the board", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  await page.route(/\/api\/burndown(?:\?.*)?$/, (route) =>
+    route.fulfill({ status: 404, json: { error: "sprint_unavailable" } }),
+  );
+  (f.board.scope as any).estimateHoursField = true;
+  const other = { login: "other", name: "別の担当者" };
+  f.board.assigneeOptions = [...f.board.assigneeOptions, other as any];
+  for (const task of f.board.tasks as any[])
+    Object.assign(task, {
+      subIssueCount: 0,
+      parentId: task.lane,
+      estimateHours: 1,
+    });
+  const p0 = (f.board.tasks as any[]).filter((t) => t.lane === "p0");
+  p0[0].assignees = [other];
+  p0[0].estimateHours = null;
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await expect(page.locator('[data-lane-hours="p0"]')).toHaveText(
+    "残り 12h / 16h · 未見積 1件",
+  );
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  await expect(dialog.locator('[data-review-hours="p0"]')).toHaveText(
+    "12 / 16h（未見積 1件）",
+  );
+  await expect(dialog.locator('[data-review-hours="p1"]')).toHaveText(
+    "13 / 17h",
+  );
+  // 残りの多い順。tester は 6 PBI の残り 13 件ずつから other へ移した 1 件を除く 77 件。
+  const people = dialog.locator("[data-review-person]");
+  await expect(people).toHaveCount(2);
+  await expect(people.nth(0)).toContainText("残り 77h");
+  await expect(people.nth(1)).toHaveText(/別の担当者\s*残り 0h（未見積 1件）/);
+  await people.nth(1).scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: `test-results/review-hours-${page.viewportSize()!.width}.png`,
+  });
+  await dialog.locator("#sprint-review-copy").click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "コピーしました",
+  );
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return {
+      text: await (await item.getType("text/plain")).text(),
+      html: await (await item.getType("text/html")).text(),
+    };
+  });
+  expect(copied.text).toContain("| 4/17 | 13 / 17h |");
+  expect(copied.text).toContain("- 別の担当者: 残り 0h（未見積 1件）");
+  expect(copied.html).toContain("<th>残り h</th>");
+  expect(copied.html).toContain("担当者別の残り（見積）");
   expect(f.posts()).toBe(before);
 });
