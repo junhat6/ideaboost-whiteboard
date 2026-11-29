@@ -6,6 +6,7 @@ const allowed = new Map([
   ["/", "index.html"],
   ["/app.js", "app.js"],
   ["/burndown.js", "burndown.js"],
+  ["/sprint-review.js", "sprint-review.js"],
   ["/school-calendar.js", "school-calendar.js"],
   ["/toolbar-select.js", "toolbar-select.js"],
   ["/page-navigation.js", "page-navigation.js"],
