@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 const names = [
   "sync",
   "calendar",
+  "copy",
   "screen-full",
   "moon",
   "question",

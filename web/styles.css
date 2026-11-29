@@ -4796,3 +4796,20 @@ main > #board-scroll {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Burndown: copy the visible chart as a PNG for review slides (#41). */
+.burn-top:has(.burn-copy-status:not(:empty)) {
+  flex-wrap: wrap;
+}
+.burn-copy-status {
+  flex-basis: 100%;
+  text-align: right;
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.burn-copy-status:empty {
+  display: none;
+}
+.burn-copy-status[data-state="error"] {
+  color: var(--error);
+}

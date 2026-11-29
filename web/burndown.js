@@ -28,6 +28,97 @@ const observedLabel = (display) =>
   display.observedAt
     ? `${display.mode === "historical" ? "最終記録" : "観測"}: ${new Date(display.observedAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })} JST`
     : "記録なし";
+
+// 画像は貼り先（スライドの白地）で読めるよう、テーマに関係なく明るい配色で描く。
+const imagePalette = {
+  background: "#ffffff",
+  ink: "#182b49",
+  muted: "#475569",
+  line: "#c9d5e7",
+  ideal: "#3159c9",
+  actual: "#b42337",
+};
+const imageStyles = {
+  "burn-grid": { stroke: imagePalette.line, "stroke-width": 1 },
+  "burn-axis": {
+    fill: imagePalette.muted,
+    "font-size": 14,
+    "font-family": "sans-serif",
+  },
+  "burn-ideal": { stroke: imagePalette.ideal, "stroke-width": 3 },
+  "burn-actual": { stroke: imagePalette.actual, "stroke-width": 3 },
+  "burn-point": { fill: imagePalette.actual },
+  "burn-baseline": {
+    fill: imagePalette.background,
+    stroke: imagePalette.actual,
+    "stroke-width": 2,
+  },
+};
+const escapeXml = (text) =>
+  String(text).replace(
+    /[<>&"]/g,
+    (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c],
+  );
+// 表示中の図（SVG）を、外部の CSS・フォントに頼らない 1 枚の SVG 文字列にする。
+// 見出し（スプリント名と残り）と凡例も図の中へ描き、スライドに貼っただけで読めるようにする。
+export function chartImageSvg(svg, { title, remaining, legend }) {
+  const copy = svg.cloneNode(true);
+  for (const el of copy.querySelectorAll("[class]")) {
+    const style = imageStyles[el.getAttribute("class")];
+    if (style)
+      for (const [key, value] of Object.entries(style))
+        el.setAttribute(key, String(value));
+    el.removeAttribute("class");
+  }
+  for (const el of copy.querySelectorAll("title")) el.remove();
+  copy.removeAttribute("role");
+  copy.removeAttribute("aria-label");
+  copy.setAttribute("x", "0");
+  copy.setAttribute("y", "64");
+  copy.setAttribute("width", "720");
+  copy.setAttribute("height", "380");
+  const chartMarkup = new XMLSerializer().serializeToString(copy);
+  const text = (x, y, size, weight, fill, value) =>
+    `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}" font-family="sans-serif">${escapeXml(value)}</text>`;
+  let legendX = 60;
+  const legendMarkup = legend
+    .map(({ label, color }) => {
+      const part = `<line x1="${legendX}" x2="${legendX + 22}" y1="466" y2="466" stroke="${color}" stroke-width="3"/>${text(legendX + 30, 471, 14, 600, imagePalette.ink, label)}`;
+      legendX += 30 + label.length * 15 + 24;
+      return part;
+    })
+    .join("");
+  return `<svg xmlns="${ns}" viewBox="0 0 720 490" width="720" height="490"><rect width="720" height="490" fill="${imagePalette.background}"/>${text(24, 34, 20, 700, imagePalette.ink, title)}${text(696, 34, 20, 700, imagePalette.ink, remaining).replace("<text ", '<text text-anchor="end" ')}${chartMarkup}${legendMarkup}</svg>`;
+}
+// SVG 文字列を PNG にする。blob: の画像を canvas へ描くだけで、通信はしない。
+async function svgToPng(markup, scale = 2) {
+  const url = URL.createObjectURL(
+    new Blob([markup], { type: "image/svg+xml;charset=utf-8" }),
+  );
+  try {
+    const image = new Image();
+    image.decoding = "sync";
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("image"));
+      image.src = url;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = 720 * scale;
+    canvas.height = 490 * scale;
+    const context = canvas.getContext("2d");
+    context.scale(scale, scale);
+    context.drawImage(image, 0, 0, 720, 490);
+    return await new Promise((resolve, reject) =>
+      canvas.toBlob(
+        (blob) => (blob ? resolve(blob) : reject(new Error("png"))),
+        "image/png",
+      ),
+    );
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 const summaryFields = [
   "remainingHours",
   "estimatedHours",
@@ -329,7 +420,13 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
   if (window.BoardIcons?.calendar)
     settingsToggle.innerHTML = window.BoardIcons.calendar;
   settingsToggle.append(node("span", "学校日程"));
-  actions.append(settingsToggle, close);
+  const copyImage = node("button", undefined, "burn-settings-toggle");
+  copyImage.id = "burn-copy-image";
+  copyImage.type = "button";
+  copyImage.hidden = true;
+  if (window.BoardIcons?.copy) copyImage.innerHTML = window.BoardIcons.copy;
+  copyImage.append(node("span", "画像をコピー"));
+  actions.append(copyImage, settingsToggle, close);
   top.append(heading, actions);
   const select = node("select");
   select.setAttribute("aria-label", "バーンダウンのスプリント");
@@ -337,6 +434,20 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
     notice = node("p", undefined, "burn-notice");
   notice.setAttribute("role", "status");
   notice.hidden = true;
+  const copyStatus = node("p", undefined, "burn-copy-status");
+  copyStatus.id = "burn-copy-status";
+  copyStatus.setAttribute("role", "status");
+  copyStatus.setAttribute("aria-live", "polite");
+  let copyTimer;
+  const showCopyStatus = (state, text) => {
+    clearTimeout(copyTimer);
+    copyStatus.dataset.state = state;
+    copyStatus.textContent = text;
+    copyTimer = setTimeout(() => {
+      copyStatus.textContent = "";
+      delete copyStatus.dataset.state;
+    }, 4000);
+  };
   const settings = node("section", undefined, "burn-settings"),
     settingsTop = node("div", undefined, "burn-settings-top"),
     settingsLabel = node("h3", "学校日程"),
@@ -370,6 +481,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
   form.append(calendar.element, proposal, save, error);
   settings.append(settingsTop, form);
   top.append(settings);
+  top.append(copyStatus);
   dialog.append(top, select, content, notice);
   document.body.append(dialog);
   const cache = new Map(),
@@ -403,6 +515,10 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
     refreshQueued = false;
     dialog.close();
     content.replaceChildren();
+    copyImage.hidden = true;
+    clearTimeout(copyTimer);
+    copyStatus.textContent = "";
+    delete copyStatus.dataset.state;
     notice.hidden = true;
     origin?.focus?.({ preventScroll: true });
     onClose();
@@ -522,6 +638,56 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
       error.append(reset);
     }
   }
+  copyImage.onclick = () => {
+    const svg = content.querySelector(".burn-chart svg");
+    if (!svg) return;
+    const data = currentData,
+      shown = displayFor(focusOnPbis(data, pbis)).summary;
+    const title =
+      data.milestones.find((m) => m.number === data.milestone)?.title ||
+      "バーンダウン";
+    const legend = [...content.querySelectorAll(".burn-legend span")].map(
+      (span) => ({
+        label: span.textContent,
+        color: span.classList.contains("burn-ideal-label")
+          ? imagePalette.ideal
+          : imagePalette.actual,
+      }),
+    );
+    const markup = chartImageSvg(svg, {
+      title: `${title} バーンダウン`,
+      remaining: shown?.estimated
+        ? `残り：${hours(shown.remainingHours)}h`
+        : "残り：—",
+      legend,
+    });
+    const viewed = data;
+    // ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。
+    let written;
+    try {
+      written = navigator.clipboard.write([
+        new ClipboardItem({ "image/png": svgToPng(markup) }),
+      ]);
+    } catch (error) {
+      written = Promise.reject(error);
+    }
+    written.then(
+      () => {
+        if (currentData !== viewed || !dialog.open) return;
+        showCopyStatus(
+          "done",
+          "図を画像でコピーしました。スライドに貼り付けられます。",
+        );
+      },
+      () => {
+        if (!dialog.open) return;
+        showCopyStatus(
+          "error",
+          "画像をコピーできませんでした。ブラウザのクリップボード許可を確かめてください。",
+        );
+      },
+    );
+  };
   settingsToggle.onclick = () => {
     if (!settings.hidden) {
       closeSettings(true);
@@ -645,6 +811,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
       content.querySelector(".burn-observed").textContent =
         observedLabel(display);
     }
+    copyImage.hidden = !content.querySelector(".burn-chart svg");
     renderSettings(data);
   }
   function showPrevious() {
@@ -655,6 +822,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
     }
     currentData = null;
     settingsToggle.hidden = true;
+    copyImage.hidden = true;
     closeSettings();
     content.replaceChildren(node("p", "記録を読み込んでいます…", "burn-empty"));
     return false;
@@ -714,6 +882,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
         currentData = null;
         content.replaceChildren();
         settingsToggle.hidden = true;
+        copyImage.hidden = true;
         closeSettings();
         throw new Error("このスプリントは現在の対象にありません。");
       }
@@ -753,6 +922,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
       if (!currentData) {
         content.replaceChildren();
         settingsToggle.hidden = true;
+        copyImage.hidden = true;
         closeSettings();
       }
     } finally {
