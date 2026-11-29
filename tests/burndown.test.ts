@@ -9,6 +9,7 @@ import {
   nextJstDay,
   validSchoolDays,
   completedBurnTask,
+  previousSchoolDay,
 } from "../worker/burndown.ts";
 function fixture(sourceOverride?: () => Promise<Response>) {
   let now = Date.parse("2026-10-27T14:00:00Z"),
@@ -627,4 +628,92 @@ test("有効snapshotに不在の現在Issueは未完了として加算するが�
     null,
     "矛盾した不完全snapshotを不在扱いしない",
   );
+});
+
+test("デイリー差分は前の学校日の最終観測と比べ、観測が無い日は断定しない", async () => {
+  const f = fixture();
+  // JST 10/27 の観測。前の学校日 10/26 は未観測なので changes は null。
+  let result: any = await (await f.read()).json();
+  assert.deepEqual(result.daily, {
+    day: "2026-10-26",
+    basis: "school-days",
+    observedAt: null,
+    changes: null,
+  });
+  // 同じ日のうちに動いた分も「前日の最終観測」に含める（10/27 の最終は完了前の a）。
+  f.advance(60000);
+  f.data.tasks[1].status = "作業中";
+  await f.read();
+  const lastOfDay = f.data.observedAt;
+  // JST 10/28 へ。a は完了、b はそのまま、c は追加、見送りの d は印を付けない。
+  f.advance(86400000);
+  f.data.tasks[0].status = "完了";
+  f.data.tasks[0].complete = true;
+  f.data.tasks.push(
+    {
+      id: "c",
+      parent: "p",
+      estimate: 1,
+      status: "未整理",
+      complete: false,
+      milestone: 9,
+    },
+    {
+      id: "d",
+      parent: "p",
+      estimate: 1,
+      status: "見送り",
+      complete: false,
+      milestone: 9,
+    },
+  );
+  result = await (await f.read()).json();
+  assert.equal(result.daily.day, "2026-10-27");
+  assert.equal(result.daily.observedAt, lastOfDay);
+  assert.deepEqual(result.daily.changes, {
+    a: { kind: "completed", from: "作業中" },
+    c: { kind: "added", from: null },
+  });
+  // Status だけの移動。
+  f.advance(86400000);
+  f.data.tasks[1].status = "レビュー中";
+  result = await (await f.read()).json();
+  assert.equal(result.daily.day, "2026-10-28");
+  assert.deepEqual(result.daily.changes, {
+    b: { kind: "moved", from: "作業中" },
+  });
+  // 保存 summary と合わない snapshot（切り詰め）は使わない。
+  const key = [...f.map.keys()].find((k) =>
+    k.startsWith("tasks:observation:2026-10-28:"),
+  )!;
+  f.map.set(key, f.map.get(key).slice(1));
+  f.advance(60000);
+  result = await (await f.read()).json();
+  assert.equal(result.daily.changes, null);
+  assert.equal(result.daily.observedAt, null);
+});
+
+test("学校日程が無いときは今日より前で最後に観測した日を前日とする", () => {
+  assert.deepEqual(
+    previousSchoolDay("2026-11-30", [], ["2026-11-26", "2026-11-27"]),
+    {
+      day: "2026-11-27",
+      basis: "observed",
+    },
+  );
+  assert.deepEqual(
+    previousSchoolDay(
+      "2026-11-30",
+      ["2026-11-25", "2026-11-30"],
+      ["2026-11-27"],
+    ),
+    {
+      day: "2026-11-25",
+      basis: "school-days",
+    },
+  );
+  assert.deepEqual(previousSchoolDay("2026-11-30", [], []), {
+    day: null,
+    basis: "observed",
+  });
 });

@@ -1,0 +1,127 @@
+import { test, expect, type Page } from "@playwright/test";
+import { setup } from "./fixtures";
+
+// 契約: 操作バーの切替（初期 OFF・Y キー）で、前の学校日の最終観測から
+// 動いた・完了した・追加された付箋に印を付ける。観測が無い日は「未観測」と出して
+// 印を付けない。切替を押すまで観測を読まない（ボードの読み込みを増やさない）。
+const toggle = (page: Page) => page.locator("#highlight-daily");
+const card = (page: Page, id: string) => page.locator(`[data-task="${id}"]`);
+
+async function ready(page: Page, daily: unknown, status = 200) {
+  const f = await setup(page);
+  let reads = 0;
+  await page.route(/\/api\/burndown(?:\?.*)?$/, (route) => {
+    expect(route.request().method()).toBe("GET");
+    reads++;
+    return route.fulfill({
+      status,
+      json:
+        status === 200
+          ? { ok: true, daily }
+          : { error: status === 403 ? "scope_not_public" : "unavailable" },
+    });
+  });
+  (f.board.scope as any).estimateHoursField = true;
+  for (const task of f.board.tasks)
+    Object.assign(task, { subIssueCount: 0, estimateHours: 1 });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await expect(toggle(page)).toBeAttached();
+  await expect(toggle(page)).not.toHaveAttribute("hidden", "");
+  return { ...f, dailyReads: () => reads };
+}
+async function shortcut(page: Page) {
+  await page.locator("#operations").focus();
+  await page.keyboard.press("y");
+}
+
+test("Y で前の学校日から動いた・完了・追加の付箋に印を付け、もう一度で消す", async ({
+  page,
+}) => {
+  const f = await ready(page, {
+    day: "2026-11-27",
+    basis: "school-days",
+    observedAt: "2026-11-27T09:00:00Z",
+    changes: {
+      "t0-1-0": { kind: "moved", from: "未整理" },
+      "t0-3-0": { kind: "completed", from: "レビュー中" },
+      "t1-0-0": { kind: "added", from: null },
+      // 表示していない PBI（7 件目）の付箋は数えない。
+      "t6-0-0": { kind: "moved", from: "未整理" },
+    },
+  });
+  await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".daily-changed")).toHaveCount(0);
+  expect(f.dailyReads()).toBe(0);
+  const reads = f.reads();
+  await shortcut(page);
+  await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".daily-changed")).toHaveCount(3);
+  await expect(card(page, "t0-1-0").locator(".daily-cue")).toHaveText("移動");
+  await expect(card(page, "t0-1-0").locator(".daily-cue")).toHaveAttribute(
+    "aria-label",
+    "前の学校日から Status が変化（11/27 は 未整理）",
+  );
+  await expect(card(page, "t0-3-0").locator(".daily-cue")).toHaveText("完了");
+  await expect(card(page, "t1-0-0").locator(".daily-cue")).toHaveText("追加");
+  await expect(page.locator(".board-head .daily-summary")).toHaveText(
+    "11/27→ 移動1・完了1・追加1",
+  );
+  // 印は付箋の中に収まり、見積の表示を隠さない。
+  const box = (await card(page, "t0-1-0").boundingBox())!,
+    cue = (await card(page, "t0-1-0").locator(".daily-cue").boundingBox())!;
+  expect(cue.x + cue.width).toBeLessThanOrEqual(box.x + box.width);
+  // 見出しの集計は省略記号で切らない。
+  expect(
+    await page
+      .locator(".board-head .daily-summary")
+      .evaluate((n) => n.scrollWidth <= n.clientWidth),
+  ).toBe(true);
+  await expect(card(page, "t0-1-0").locator(".estimate-value")).toHaveText(
+    "1h",
+  );
+  // ボードの再取得をしても印は付け直される。
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  await expect(page.locator(".daily-changed")).toHaveCount(3);
+  expect(f.dailyReads()).toBe(1);
+  expect(f.reads()).toBeGreaterThan(reads);
+  await shortcut(page);
+  await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".daily-changed, .daily-cue")).toHaveCount(0);
+  await expect(page.locator(".board-head .daily-summary")).toBeHidden();
+});
+
+test("前の学校日が未観測なら断定せず、印を付けない", async ({ page }) => {
+  await ready(page, {
+    day: "2026-11-27",
+    basis: "school-days",
+    observedAt: null,
+    changes: null,
+  });
+  await shortcut(page);
+  await expect(page.locator(".board-head .daily-summary")).toHaveText(
+    "11/27 は未観測",
+  );
+  await expect(page.locator(".daily-changed")).toHaveCount(0);
+});
+
+test("観測を読めないときは理由を出し、印を付けない", async ({ page }) => {
+  await ready(page, null, 403);
+  await shortcut(page);
+  await expect(page.locator(".board-head .daily-summary")).toHaveText(
+    "前日の観測を表示できません",
+  );
+  await expect(page.locator(".daily-changed")).toHaveCount(0);
+});
+
+test("見積時間の field を読めない構成では切替を出さない", async ({ page }) => {
+  const f = await setup(page);
+  (f.board.scope as any).estimateHoursField = false;
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await expect(toggle(page)).toHaveAttribute("hidden", "");
+  await page.locator("#operations").focus();
+  await page.keyboard.press("y");
+  await expect(page.locator(".daily-changed")).toHaveCount(0);
+});

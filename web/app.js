@@ -72,6 +72,11 @@ let state = clone(initial),
   snapshotPending = false,
   highlightUnestimated = false,
   unestimatedScope = null,
+  // デイリー用: 前の学校日の最終観測からの変化。切替を押したときだけ読み、初期は OFF。
+  highlightDaily = false,
+  dailyScope = null,
+  dailyData = null,
+  dailyEpoch = 0,
   unestimatedObserver = null;
 function valid(s) {
   return (
@@ -953,6 +958,7 @@ function syncUnestimatedToggle() {
     : "未見積を強調（U）";
 }
 function paintUnestimatedHighlights() {
+  paintDailyHighlights();
   $("#board").classList.toggle("unestimated-suspended", document.hidden);
   syncUnestimatedToggle();
   paintCardEstimates();
@@ -1001,6 +1007,142 @@ function paintUnestimatedHighlights() {
       motion?.remove();
     }
   }
+}
+const dailyKinds = {
+  added: { cue: "追加", label: "前の学校日の後に追加" },
+  completed: { cue: "完了", label: "前の学校日の後に完了" },
+  moved: { cue: "移動", label: "前の学校日から Status が変化" },
+};
+const dailyDay = (day) =>
+  typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)
+    ? `${Number(day.slice(5, 7))}/${Number(day.slice(8))}`
+    : "";
+function dailyAvailable() {
+  return (
+    !!adapter && !snapshotPending && state.scope?.estimateHoursField === true
+  );
+}
+function syncDailyToggle() {
+  const available = !!adapter && state.scope?.estimateHoursField === true;
+  if (
+    !available ||
+    (dailyScope !== null && dailyScope !== unestimatedScopeKey())
+  ) {
+    highlightDaily = false;
+    dailyScope = null;
+    dailyData = null;
+    dailyEpoch++;
+  }
+  const button = $("#highlight-daily");
+  button.hidden = !available;
+  button.disabled = loading || snapshotPending;
+  button.setAttribute("aria-pressed", String(highlightDaily));
+  button.dataset.tooltip = highlightDaily
+    ? "前の学校日からの変化の強調を解除（Y）"
+    : "前の学校日からの変化を強調（Y）";
+}
+function dailySummaryText() {
+  if (!highlightDaily) return "";
+  if (dailyData === null) return "前日の観測を読込中…";
+  if (dailyData.error) return dailyData.error;
+  const day = dailyDay(dailyData.day);
+  if (!day) return "前日の観測なし";
+  if (!dailyData.changes) return `${day} は未観測`;
+  const counts = { moved: 0, completed: 0, added: 0 };
+  const shown = new Set(
+    [...$("#board").querySelectorAll("[data-task]")].map(
+      (card) => card.dataset.task,
+    ),
+  );
+  for (const [id, change] of Object.entries(dailyData.changes))
+    if (shown.has(id) && Object.hasOwn(counts, change.kind))
+      counts[change.kind]++;
+  const parts = [
+    ["移動", counts.moved],
+    ["完了", counts.completed],
+    ["追加", counts.added],
+  ]
+    .filter(([, n]) => n)
+    .map(([word, n]) => `${word}${n}`);
+  return parts.length ? `${day}→ ${parts.join("・")}` : `${day}から変化なし`;
+}
+function paintDailyHighlights() {
+  syncDailyToggle();
+  // 操作バーは折りたためるので、集計は常に見える PBI 列の見出しに出す。
+  const head = $("#board").querySelector(".board-head .cell");
+  let summary = $("#board").querySelector(".daily-summary");
+  const text = dailySummaryText();
+  if (text && head && !summary) {
+    summary = document.createElement("span");
+    summary.className = "daily-summary";
+    summary.setAttribute("role", "status");
+    const count = head.querySelector(":scope > span");
+    if (count) count.before(summary);
+    else head.append(summary);
+  }
+  if (summary) {
+    summary.textContent = text;
+    summary.hidden = !text;
+    summary.title = text;
+  }
+  const changes =
+    highlightDaily && dailyAvailable() && dailyData?.changes
+      ? dailyData.changes
+      : null;
+  const day = dailyDay(dailyData?.day);
+  for (const card of $("#board").querySelectorAll("[data-task]")) {
+    const change =
+      changes && Object.hasOwn(changes, card.dataset.task)
+        ? changes[card.dataset.task]
+        : null;
+    const kind = change && dailyKinds[change.kind];
+    card.classList.toggle("daily-changed", !!kind);
+    let cue = card.querySelector(".daily-cue");
+    if (!kind) {
+      delete card.dataset.dailyKind;
+      cue?.remove();
+      continue;
+    }
+    card.dataset.dailyKind = change.kind;
+    if (!cue) {
+      cue = document.createElement("span");
+      cue.className = "daily-cue";
+      card.querySelector(".task-bottom > .person").after(cue);
+    }
+    const label = `${kind.label}${change.from ? `（${day} は ${change.from}）` : `（${day} の観測に無し）`}`;
+    cue.textContent = kind.cue;
+    cue.setAttribute("aria-label", label);
+    cue.title = label;
+  }
+}
+async function loadDaily() {
+  const epoch = ++dailyEpoch;
+  dailyData = null;
+  paintDailyHighlights();
+  let result;
+  try {
+    // バーンダウンと同じ読み取り（観測の記録と公開確認）。新しい GitHub 読み取り経路は作らない。
+    const response = await fetch("api/burndown", { cache: "no-store" });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401 || response.status === 403)
+      result = { error: "前日の観測を表示できません" };
+    else if (
+      !response.ok ||
+      !data?.ok ||
+      !data.daily ||
+      (data.daily.changes !== null &&
+        (typeof data.daily.changes !== "object" ||
+          Array.isArray(data.daily.changes)))
+    )
+      result = { error: "前日の観測を読めません" };
+    else result = data.daily;
+  } catch {
+    result = { error: "前日の観測を読めません" };
+  }
+  if (epoch !== dailyEpoch || !highlightDaily) return;
+  dailyData = result;
+  paintDailyHighlights();
+  announce(`前の学校日からの変化: ${dailySummaryText()}`);
 }
 function clearUnestimatedHighlights() {
   highlightUnestimated = false;
@@ -4777,6 +4919,43 @@ $("#highlight-unestimated").onclick = () => {
   if (highlightUnestimated && confirmedNoUnestimated())
     announce("未見積もりのタスクは0件です");
 };
+$("#highlight-daily").onclick = () => {
+  const button = $("#highlight-daily");
+  if (button.hidden || button.disabled || dragged) return;
+  highlightDaily = !highlightDaily;
+  dailyScope = highlightDaily ? unestimatedScopeKey() : null;
+  if (highlightDaily) void loadDaily();
+  else {
+    dailyEpoch++;
+    dailyData = null;
+    paintDailyHighlights();
+  }
+};
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key.toLowerCase() !== "y" ||
+    e.repeat ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey ||
+    e.isComposing ||
+    composing ||
+    commentComposing ||
+    dragged ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  const writing = (node) =>
+    node?.closest?.(
+      "input,textarea,select,[role=combobox],[contenteditable],.cm-editor",
+    );
+  if (writing(e.target) || writing(document.activeElement)) return;
+  const button = $("#highlight-daily");
+  if (button.hidden || button.disabled) return;
+  e.preventDefault();
+  button.click();
+});
 document.addEventListener("keydown", (e) => {
   if (
     e.key.toLowerCase() !== "u" ||
