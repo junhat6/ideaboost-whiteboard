@@ -110,6 +110,11 @@ test("trackpad-style real horizontal wheel uses threshold and one page for a lon
 }) => {
   const f = await pages(page);
   await taskPointer(page);
+  // 慣性の途中でボタンを押す操作は quietMs（280ms）より短く終わる必要がある。
+  // locator.click/hover は可動性確認の往復で負荷時にこれを超えるため、座標を先に取り
+  // 生の mouse 操作だけで行う。
+  const prev = (await page.locator("#prev-page").boundingBox())!;
+  const task = (await page.locator(".task-title").first().boundingBox())!;
   await page.mouse.wheel(30, 0);
   await firstPage(page);
   await page.mouse.wheel(30, 0);
@@ -122,8 +127,10 @@ test("trackpad-style real horizontal wheel uses threshold and one page for a lon
   }
   await secondPage(page);
   // The previous button remains usable, but a remaining tail must not page again.
-  await page.locator("#prev-page").click();
-  await taskPointer(page);
+  await expect(page.locator("#prev-page")).toBeEnabled();
+  await page.mouse.wheel(-28, 1);
+  await page.mouse.click(prev.x + prev.width / 2, prev.y + prev.height / 2);
+  await page.mouse.move(task.x + 4, task.y + task.height / 2);
   await page.mouse.wheel(120, 0);
   await firstPage(page);
   await quiet(page);

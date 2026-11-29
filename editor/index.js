@@ -5,6 +5,7 @@ import { observeThumbnails, releaseThumbnails } from "./thumbnail-loader.js";
 import { observeImages, releaseImages } from "./media-loader.js";
 import { patchRaw } from "./raw.js";
 import { livePreview, sourceMode } from "./live.js";
+import { boundedHtmlLanguage } from "./bounded-html.js";
 import { GFM } from "@lezer/markdown";
 import { EditorState, Compartment, StateEffect } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
@@ -402,7 +403,11 @@ export function createEditor(parent, initial, onChange, onComposition, onSave) {
   const extensions = [
     history(),
     invertedEffects.of((tr) => (tr.docChanged ? [restoreRaw.of(raw)] : [])),
-    markdown({ base: markdownLanguage, extensions: [GFM] }),
+    markdown({
+      base: markdownLanguage,
+      extensions: [GFM],
+      htmlTagLanguage: boundedHtmlLanguage,
+    }),
     livePreview(preview, clearPreview),
     keymap.of([
       {
