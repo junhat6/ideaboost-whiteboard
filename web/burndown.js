@@ -661,7 +661,8 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
         : "残り：—",
       legend,
     });
-    const viewed = data;
+    // 同じ Sprint の再読み込み（ボードの同期など）では結果を出す。別の Sprint に切り替えた後だけ黙る。
+    const viewed = data.milestone;
     // ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。
     let written;
     try {
@@ -673,7 +674,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
     }
     written.then(
       () => {
-        if (currentData !== viewed || !dialog.open) return;
+        if (currentData?.milestone !== viewed || !dialog.open) return;
         showCopyStatus(
           "done",
           "図を画像でコピーしました。スライドに貼り付けられます。",

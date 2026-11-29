@@ -1728,6 +1728,23 @@ test("表示中の図を画像でコピーし、通信を増やさず、失敗�
   expect(image.red).toBeGreaterThan(200);
   expect(requests).toEqual([]);
   expect(f.posts()).toBe(posts);
+  // コピーの途中で同じ Sprint を読み直しても（ボードの同期など）、結果を黙らせない。
+  await page.evaluate(() => {
+    // 1 回目の結果の文が残っていると素通りするため、消してから確かめる。
+    document.querySelector("#burn-copy-status")!.textContent = "";
+    const write = navigator.clipboard.write.bind(navigator.clipboard);
+    navigator.clipboard.write = (items) =>
+      new Promise((resolve) => setTimeout(resolve, 300)).then(() =>
+        write(items),
+      );
+  });
+  await copy.click();
+  await panel
+    .getByRole("combobox", { name: "バーンダウンのスプリント" })
+    .dispatchEvent("change");
+  await expect(panel.locator("#burn-copy-status")).toContainText(
+    "図を画像でコピーしました",
+  );
   // クリップボードが拒否されたら、パネル内に理由を文で出す。
   await page.evaluate(() => {
     navigator.clipboard.write = () =>
