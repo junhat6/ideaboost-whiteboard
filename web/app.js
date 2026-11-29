@@ -647,6 +647,58 @@ function cardEstimate(t) {
     };
   return { state: "unavailable", text: "—", label: "見積時間を確認できません" };
 }
+// バーンダウンと同じ対象（末端作業・見送り/取消を除く）と完了の定義で、PBI 行の見積を集計する。
+// 対象か不明・値が未取得の作業が 1 件でもあれば、合計を断定せず出さない。
+const completedTask = (t) =>
+  t.status === "完了" ||
+  (t.state === "CLOSED" && t.stateReason === "COMPLETED");
+const hoursText = (value) =>
+  new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 2 }).format(value);
+function laneHours(laneId) {
+  if (!adapter || snapshotPending || state.scope?.estimateHoursField !== true)
+    return null;
+  let total = 0,
+    remaining = 0,
+    unestimated = 0,
+    targets = 0;
+  for (const t of state.tasks) {
+    if (t.lane !== laneId) continue;
+    const target = estimateTarget(t);
+    if (target === null) return null;
+    if (!target) continue;
+    targets++;
+    if (t.estimateHours === null) {
+      unestimated++;
+      continue;
+    }
+    if (
+      typeof t.estimateHours !== "number" ||
+      !Number.isFinite(t.estimateHours) ||
+      t.estimateHours < 0 ||
+      t.estimateHours > 1000
+    )
+      return null;
+    total += t.estimateHours;
+    if (!completedTask(t)) remaining += t.estimateHours;
+  }
+  return targets ? { total, remaining, unestimated } : null;
+}
+function paintLaneHours() {
+  for (const badge of $("#board").querySelectorAll("[data-lane-hours]")) {
+    const value = laneHours(badge.dataset.laneHours);
+    badge.hidden = !value;
+    if (!value) {
+      badge.textContent = "";
+      badge.removeAttribute("aria-label");
+      continue;
+    }
+    // 未見積がある間は件数を添え、見積済みだけの合計であることを示す（断定しない）。
+    badge.textContent = `残り ${hoursText(value.remaining)}h / ${hoursText(value.total)}h${value.unestimated ? ` · 未見積 ${value.unestimated}件` : ""}`;
+    const label = `見積時間: 残り${hoursText(value.remaining)}時間 / 全体${hoursText(value.total)}時間${value.unestimated ? `（未見積 ${value.unestimated}件を含まない）` : ""}`;
+    badge.setAttribute("aria-label", label);
+    badge.title = label;
+  }
+}
 function paintCardEstimates() {
   const tasks = new Map(state.tasks.map((task) => [task.id, task]));
   for (const card of $("#board").querySelectorAll("[data-task]")) {
@@ -904,6 +956,7 @@ function paintUnestimatedHighlights() {
   $("#board").classList.toggle("unestimated-suspended", document.hidden);
   syncUnestimatedToggle();
   paintCardEstimates();
+  paintLaneHours();
   unestimatedObserver?.disconnect();
   const tasks = new Map(state.tasks.map((t) => [t.id, t]));
   for (const card of $("#board").querySelectorAll("[data-task]")) {
@@ -1389,7 +1442,7 @@ function render() {
             (t) => t.lane === l.id && t.status !== "見送り",
           ),
           done = all.filter((t) => t.status === "完了").length;
-        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length)}</div>${columns
+        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -2431,7 +2484,7 @@ function renderDetailChoices() {
   }
   for (const [value, b] of old) if (!names.has(value)) b.remove();
 }
-function progressMarkup(done, total) {
+function progressMarkup(done, total, laneId) {
   const dense = total > 40;
   const explanation = dense
     ? `${done}/${total}件完了（多数のため連続表示）`
@@ -2446,7 +2499,7 @@ function progressMarkup(done, total) {
             (_, i) =>
               `<span class="progress-segment${i < done ? " complete" : ""}"></span>`,
           ).join("");
-  return `<div class="lane-progress"><div class="progress-track${dense ? " dense-progress" : ""}" role="progressbar" aria-label="タスク完了数" aria-valuemin="0" aria-valuemax="${total || 1}" aria-valuenow="${done}" aria-valuetext="${explanation}" title="${explanation}">${marks}</div><span class="progress-count">${done}/${total}</span></div>`;
+  return `<div class="lane-progress"><div class="progress-track${dense ? " dense-progress" : ""}" role="progressbar" aria-label="タスク完了数" aria-valuemin="0" aria-valuemax="${total || 1}" aria-valuenow="${done}" aria-valuetext="${explanation}" title="${explanation}">${marks}</div><span class="progress-count">${done}/${total}</span>${laneId === undefined ? "" : `<span class="lane-hours" data-lane-hours="${esc(laneId)}" hidden></span>`}</div>`;
 }
 
 function fillDetail() {

@@ -2762,6 +2762,25 @@ input[type="checkbox"] {
 .story-points[hidden] {
   display: none;
 }
+/* PBI 行の見積時間（残り / 全体）。入る幅では進捗と同じ行に置き、行の高さを増やさない。 */
+#board .pbi-cell .lane-progress:has(.lane-hours:not([hidden])) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+#board .pbi-cell .lane-progress:has(.lane-hours:not([hidden])) .progress-track {
+  min-width: 64px;
+}
+/* 入らない幅（付箋の棚を開いた 1920 など）では進捗を潰さず、次の行の右端へ回す。 */
+.lane-hours {
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.lane-hours[hidden] {
+  display: none;
+}
 
 #save-problems {
   position: fixed;
