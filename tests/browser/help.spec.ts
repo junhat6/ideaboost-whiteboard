@@ -12,6 +12,7 @@ test("help concentrates on non-obvious editing and status behavior", async ({
     "選ぶ変更と、書く変更",
     "列とステータス",
     "チームの付箋を Issue にする",
+    "PBI の優先順を並べ替える",
     "Demo goalを直したいとき",
   ]);
   await expect(dialog).not.toContainText(/最大6|Fで|Escape/);

@@ -27,6 +27,12 @@ import {
   validCatalogMilestone,
 } from "./sprint-boundary.mjs";
 import { endedSprints, sprintVelocity } from "./velocity.mjs";
+import {
+  LaneOrderError,
+  laneMoveApplied,
+  planLaneMove,
+  validateLaneMove,
+} from "./lane-order.mjs";
 const OWNER = "engineer-first",
   REPO = "idea-boost",
   PROJECT = 3;
@@ -1769,6 +1775,138 @@ export function createHandler({
     return { status: 200, data: { ok: true, issue: actual, board: null } };
   }
   /**
+   * PBI の優先順（Project の共有手動順）を 1 つ動かす（ADR 023）。必ず Project 全体で 1 つの
+   * MutationCoordinator を経由して呼ばれる。表示中の順が Project と違えば動かさず競合を返し、
+   * 送った後は読み直して確かめる。読み直しで確かめられなければ結果不明として扱う。
+   */
+  async function readLaneOrder(env) {
+    const items = [],
+      validatePage = projectPages();
+    let after = null,
+      projectId = null;
+    for (let page = 0; page < 100; page++) {
+      const data = await gql(
+        env,
+        `query LaneOrder($after:String) { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate } organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { id public items(first:100,after:$after,${PROJECT_ORDER}) { nodes { id isArchived content { ... on Issue { id number issueType { name } repository { nameWithOwner } } } } pageInfo { hasNextPage endCursor } } } } }`,
+        { after },
+      );
+      const project = data?.organization?.projectV2;
+      if (
+        env.AUTH_MODE === "public-temporary" &&
+        (data?.repository?.isPrivate !== false || project?.public !== true)
+      )
+        throw new ApiError(403, "scope_not_public");
+      if (!project?.id || (projectId && projectId !== project.id))
+        throw new ApiError(502, "project_unavailable");
+      projectId = project.id;
+      const c = project.items;
+      validatePage(c);
+      for (const item of c.nodes) {
+        if (typeof item?.id !== "string")
+          throw new ApiError(502, "project_order_unavailable");
+        const own =
+          item.content?.repository?.nameWithOwner === `${OWNER}/${REPO}`;
+        items.push({
+          itemId: item.id,
+          contentId: own ? (item.content.id ?? null) : null,
+          number: own ? (item.content.number ?? null) : null,
+          archived: !!item.isArchived,
+          pbi: own && item.content.issueType?.name === "PBI",
+        });
+      }
+      if (!c.pageInfo.hasNextPage) return { projectId, items };
+      if (c.pageInfo.endCursor === after)
+        throw new ApiError(502, "pagination_error");
+      after = c.pageInfo.endCursor;
+    }
+    throw new ApiError(502, "project_too_large");
+  }
+  async function moveLane(env, number, v) {
+    const before = await readLaneOrder(env);
+    const moving = before.items.find((i) => i.number === number && !i.archived);
+    if (!moving?.contentId) throw new ApiError(404, "issue_not_in_project");
+    if (!moving.pbi) throw new ApiError(400, "lane_move_pbi_only");
+    let plan;
+    try {
+      plan = planLaneMove(
+        before.items,
+        v.expectedOrder,
+        moving.contentId,
+        v.direction,
+      );
+    } catch (e) {
+      if (e instanceof LaneOrderError) throw new ApiError(e.status, e.code);
+      throw e;
+    }
+    let failure = null;
+    try {
+      await gql(
+        env,
+        "mutation MoveLane($input:UpdateProjectV2ItemPositionInput!) { updateProjectV2ItemPosition(input:$input) { clientMutationId } }",
+        {
+          input: {
+            projectId: before.projectId,
+            itemId: plan.itemId,
+            ...(plan.afterId ? { afterId: plan.afterId } : {}),
+          },
+        },
+      );
+    } catch (e) {
+      // 送る前に止まったもの（書き込み停止・token 取得失敗）は確実に未反映。
+      if (!e.extra?.uncertain && e.code !== "github_request_failed") throw e;
+      failure = e;
+    }
+    let after;
+    try {
+      after = await readLaneOrder(env);
+    } catch (e) {
+      return {
+        status: e.code === "scope_not_public" ? 403 : 502,
+        data: {
+          ok: false,
+          error: e.code === "scope_not_public" ? e.code : "readback_failed",
+          ambiguous: !failure || !!failure.extra?.uncertain,
+        },
+      };
+    }
+    // 画面へ返す順。アーカイブ済みで比較から外した PBI は、元の位置のまま残す。
+    const active = after.items
+      .filter((i) => !i.archived && v.expectedOrder.includes(i.contentId))
+      .map((i) => i.contentId);
+    const activeIds = new Set(active);
+    const lanes = v.expectedOrder.map((id) =>
+      activeIds.has(id) ? active.shift() : id,
+    );
+    if (
+      laneMoveApplied(
+        after.items,
+        v.expectedOrder,
+        moving.contentId,
+        v.direction,
+      )
+    )
+      return { status: 200, data: { ok: true, lanes } };
+    // GitHub が受け付けたのに順が違う: 同じ間に誰かが別の PBI を動かした。結果は確定している。
+    if (!failure)
+      return {
+        status: 409,
+        data: {
+          ok: false,
+          error: "lane_order_changed",
+          ambiguous: false,
+          lanes,
+        },
+      };
+    return {
+      status: 502,
+      data: {
+        ok: false,
+        error: failure.code ?? "github_unavailable",
+        ambiguous: !!failure.extra?.uncertain,
+      },
+    };
+  }
+  /**
    * 付箋から Issue を作る（ADR 019）。必ず付箋ごとの MutationCoordinator を経由して呼ばれる。
    * 作成（種類・親 PBI を同時に指定）→ Project へ追加 → Status の順。作成より後の失敗は
    * 「Issue はできた・一部未完了」として番号を返し、自動でやり直さない（部分保存）。
@@ -2496,6 +2634,31 @@ export function createHandler({
         if (input.noteId !== noteIssue[1])
           throw new ApiError(400, "invalid_note");
         const result = await createFromNote(env, input);
+        return reply(result.data, result.status);
+      }
+      const laneMove = url.pathname.match(
+        /^\/api\/issues\/([1-9]\d{0,8})\/position$/,
+      );
+      if (laneMove) {
+        if (request.method !== "POST" || url.search)
+          throw new ApiError(404, "not_found");
+        // 優先順の並べ替えも GitHub への書き込み。停止中（dev）は GitHub を読む前に止める。
+        assertGithubWritable(env);
+        if (
+          !/^application\/json(?:;|$)/i.test(
+            request.headers.get("content-type") ?? "",
+          )
+        )
+          throw new ApiError(415, "json_required");
+        const raw = await request.text();
+        if (raw.length > 70000) throw new ApiError(413, "body_too_large");
+        let input;
+        try {
+          input = validateLaneMove(JSON.parse(raw));
+        } catch (e) {
+          throw new ApiError(400, e.code ?? "invalid_json");
+        }
+        const result = await moveLane(env, Number(laneMove[1]), input);
         return reply(result.data, result.status);
       }
       const commentMatch = url.pathname.match(

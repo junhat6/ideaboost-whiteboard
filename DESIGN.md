@@ -291,7 +291,6 @@ PBI配下の非PBI Issueに任意の見積時間（h）を持つ。種類名を�
 
 未見積motionの性能検証は同じfixture/DOMのOFFとONを6・24・94枚で比較し、実timelineの振幅、紙面pixel不変、resize、drag/画面外/非表示pauseとともにCIへ記録する。94枚はstress条件であり実利用件数の測定ではない。旧周回方式のoffset-distance/transform数値はdocs/UI-MOTION-REGRESSION.mdに履歴として残し、A方式の性能と混同しない。全端末60fps・一律高速化・実GPU合成を主張せず、確認できた環境と絶対負荷を分けて報告する。恣意的な対象間引きで強調を途切れさせない。
 
-
 ## 操作選択・Issue state（2026-10-28）
 
 操作バーの担当者・Sprint・表示密度は、同じ36pxのtriggerとsurface/line/accent/softを使うselect-only comboboxへ段階的に強化する。既存selectを値とchangeの正本として残し、初回boardを追加APIやmodule完了で待たせない。候補はavatar・名前/login・checkで識別し、全担当者の選択と未割当を含む既存filter意味を変えない。閉じた候補のavatarは初回openまで読み込まない。Arrow/Home/End/typeaheadは候補だけ移動し、Enter/Spaceで確定、Escapeは取消、Tabは閉じて次へ進む。disabled候補を飛ばし、open中に候補集合が変われば閉じて誤選択を避ける。公開失効では非表示だけでなく旧候補DOMを消す。[WAI-ARIA APG select-only combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-select-only/)を参照しつつ、assistive technologyの実機全組合せを検証済みとはしない。
@@ -322,7 +321,13 @@ headerの13px Issue state文字・icon・輪郭はdark専用の局所tokenを使
   残った PBI の相対順を変更しない。top N はその後の先頭 N 件。
 - 手選択の保存順は優先順ではなく選択対象の記録。画面内の密度・選択・スクロールや
   付箋の移動から共有手動順は更新しない。ドラッグによる既存の Status 変更は
-  引き続き Status のみを更新する。位置更新 mutation や旧フィールドへの同期はない。
+  引き続き Status のみを更新する。旧フィールドへの同期はない。
+- 共有手動順を書き換える入口は、PBI 行の ▲▼ と Alt+↑/↓ だけ（2026-11-29、ADR 023）。
+  リファインメントで Project 画面へ移らずに済ませるため。表示中の隣の PBI と 1 つずつ入れ替え、
+  `updateProjectV2ItemPosition` を Project 全体で 1 つの Durable Object 経由で送る。
+  表示中の順を前提として送り、Project の順と違えば動かさず競合を返す。結果不明は自動再送しない。
+  ▲▼ は＋付箋と同じく hover・focus のときだけ幅を取り、全画面表示では出さない。
+  ドラッグでの並べ替えは付箋の Status ドラッグと取り違えやすいため設けない。
 - フィルターを適用できない既存の全体取得経路では、正式な子Issueをまとめるための
   Project 外の親 PBI が末尾に補助表示されることがある。その親には Project の順位は
   存在しない（`projectItemId:null`）。Issue 番号などによる代替順位ではない。
@@ -336,7 +341,6 @@ headerの13px Issue state文字・icon・輪郭はdark専用の局所tokenを使
 - 本体の変更は PR #884 でマージ済み（`500cd7aa7f9ba4f8d769d64c44c07097f0e3df85`）。
   [ADR 0024](https://github.com/engineer-first/idea-boost/blob/develop/docs/adr/0024-pbi-shared-manual-order.md)、
   [GitHub公式 ProjectV2.items / ProjectV2ItemOrder](https://docs.github.com/en/graphql/reference/projects#projectv2) を参照。
-
 
 ### Close理由の分割ボタン
 

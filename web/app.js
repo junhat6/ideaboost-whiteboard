@@ -1060,6 +1060,8 @@ function focusSelector(element) {
       .dataset.cellKey;
     return `[data-cell-key="${CSS.escape(key)}"] + .cell-navigation [data-cell-step="${element.dataset.cellStep}"]`;
   }
+  if (element?.matches?.("[data-lane-move]"))
+    return `[data-lane-move="${element.dataset.laneMove}"][data-lane-id="${CSS.escape(element.dataset.laneId)}"]`;
   for (const key of ["data-open", "data-pbi", "data-cell-key"]) {
     const value = element?.getAttribute?.(key);
     if (value) return `[${key}="${CSS.escape(value)}"]`;
@@ -1387,7 +1389,7 @@ function render() {
             (t) => t.lane === l.id && t.status !== "見送り",
           ),
           done = all.filter((t) => t.status === "完了").length;
-        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span>${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length)}</div>${columns
+        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length)}</div>${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -3417,6 +3419,15 @@ function renderIssueList() {
 }
 $("#board").addEventListener("click", (e) => {
   dismissControls();
+  // PBI 行の ▲▼ は詳細を開かず、優先順だけを動かす（ADR 023）。
+  const laneMoveButton = e.target.closest("[data-lane-move]");
+  if (laneMoveButton) {
+    void moveLane(
+      laneMoveButton.dataset.laneId,
+      laneMoveButton.dataset.laneMove,
+    );
+    return;
+  }
   // PBI 行の「＋付箋」は詳細を開かず、その PBI を選んだ状態で棚の一言入力へ移る（ADR 020）。
   const noteFor = e.target.closest("[data-note-for-pbi]");
   if (noteFor) {
@@ -3434,6 +3445,143 @@ $("#board").addEventListener("click", (e) => {
     stepCell(port, Number(more.dataset.cellStep));
     if (e.detail === 0) focusCellStart(port);
   }
+});
+// PBI の優先順（Project の共有手動順）の並べ替え（ADR 023）。見えている PBI 行の隣と 1 つずつ
+// 入れ替える。表示中の順を前提として送り、Project の順と違えば GitHub は動かさず競合を返す。
+// 送信中は次の移動を受け付けず、失敗・結果不明でも自動で送り直さない。
+let laneMove = null;
+function laneMoveTarget(id, direction) {
+  // Project 外の親 PBI（projectItemId なし）には共有手動順が無いので、前提にも隣にも使わない。
+  const ordered = selectedLanes().filter(
+    (l) => l.projectItemId && Number.isSafeInteger(l.number) && l.number > 0,
+  );
+  const at = ordered.findIndex((l) => l.id === id);
+  const neighbor = ordered[direction === "up" ? at - 1 : at + 1];
+  if (at < 0 || !neighbor || ordered.length > 200) return null;
+  return {
+    lane: ordered[at],
+    neighbor,
+    expectedOrder: ordered.map((l) => l.id),
+  };
+}
+function canMoveLane(id, direction) {
+  return (
+    typeof adapter?.moveLane === "function" &&
+    !laneMove &&
+    !pending &&
+    !loading &&
+    !editMode &&
+    !pickerDraft &&
+    !!laneMoveTarget(id, direction)
+  );
+}
+function laneMoveButtons(l) {
+  if (typeof adapter?.moveLane !== "function" || !l.projectItemId) return "";
+  const busy = laneMove?.id === l.id;
+  return `<span class="pbi-move" role="group" aria-label="優先順（GitHub Project の共有手動順）"${busy ? ' aria-busy="true"' : ""}>${[
+    ["up", "▲", "優先順を上げる（Alt+↑）"],
+    ["down", "▼", "優先順を下げる（Alt+↓）"],
+  ]
+    .map(
+      ([direction, mark, label]) =>
+        `<button type="button" class="pbi-move-button" data-lane-move="${direction}" data-lane-id="${esc(l.id)}" aria-label="${label}" title="${label}"${canMoveLane(l.id, direction) ? "" : " disabled"}>${mark}</button>`,
+    )
+    .join("")}</span>`;
+}
+function applyLaneOrder(ids) {
+  const wanted = new Set(ids);
+  const slots = [];
+  state.lanes.forEach((l, i) => {
+    if (wanted.has(l.id)) slots.push(i);
+  });
+  if (slots.length !== ids.length) return false;
+  const byId = new Map(state.lanes.map((l) => [l.id, l]));
+  slots.forEach((slot, i) => {
+    state.lanes[slot] = byId.get(ids[i]);
+  });
+  return true;
+}
+async function moveLane(id, direction) {
+  if (!canMoveLane(id, direction)) return;
+  const target = laneMoveTarget(id, direction),
+    source = adapter,
+    word = direction === "up" ? "上げ" : "下げ";
+  const focused =
+    focusSelector(document.activeElement) ||
+    `.pbi-title[data-pbi="${CSS.escape(id)}"]`;
+  const layout = displayLayout();
+  laneMove = { id, direction };
+  // 動かした PBI を表示中のページに残す（ページ境界をまたいでも追いかける）。
+  layout.anchorId = id;
+  render();
+  try {
+    const result = await source.moveLane({
+      number: target.lane.number,
+      direction,
+      expectedOrder: target.expectedOrder,
+      requestId: crypto.randomUUID(),
+    });
+    if (source !== adapter) return;
+    // 返る順はサーバーが GitHub を読み直して確かめたもの。続けて押せるよう、ここでは再取得しない
+    // （他の人の変更は通常の自動更新で入る）。
+    const moved = applyLaneOrder(result.lanes);
+    announce(
+      moved
+        ? `「${target.lane.title}」の優先順を${word}ました（GitHub Project に反映済み）`
+        : "優先順は GitHub Project に反映しました。「最新を取得」で表示を確認してください。",
+    );
+  } catch (e) {
+    if (source !== adapter) return;
+    if (e.code === "scope_not_public") stopPrivateScope(e.message);
+    announce(`優先順を${word}られませんでした：${e.message}`);
+  } finally {
+    // 接続し直した後も ▲▼ が押せないまま残らないよう、自分の移動の印は必ず外す。
+    if (laneMove?.id === id) laneMove = null;
+    if (source === adapter) {
+      // 送信中に N/P やページ送りで動いていなければ、動かした PBI のページを保つ。
+      const stayed = layout === displayLayout() && layout.anchorId === id;
+      render();
+      // 押した場所（題・▲▼）に焦点を戻す。端に着いて押せなくなった ▲▼ からは題へ。
+      // 送信中に検索欄や付箋へ移っていたら、その焦点を奪わない。
+      const active = document.activeElement;
+      const focus =
+        stayed &&
+        (!active || active === document.body || $("#board").contains(active))
+          ? document.querySelector(focused)
+          : null;
+      if (focus)
+        (!focus.disabled
+          ? focus
+          : document.querySelector(`.pbi-title[data-pbi="${CSS.escape(id)}"]`)
+        )?.focus({ preventScroll: false });
+    }
+  }
+}
+// PBI 行（題・▲▼）で Alt+↑/↓。付箋のセルや入力欄では何もしない。
+$("#board").addEventListener("keydown", (e) => {
+  if (
+    !e.altKey ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.shiftKey ||
+    e.isComposing ||
+    !["ArrowUp", "ArrowDown"].includes(e.key)
+  )
+    return;
+  const row = e.target.closest?.("[data-pbi-row]");
+  if (!row) return;
+  e.preventDefault();
+  const direction = e.key === "ArrowUp" ? "up" : "down";
+  if (!canMoveLane(row.dataset.pbiRow, direction)) {
+    if (!laneMove && typeof adapter?.moveLane === "function")
+      announce(
+        laneMoveTarget(row.dataset.pbiRow, direction)
+          ? "いまは並べ替えできません。読み込みや編集が終わってから操作してください。"
+          : `表示中の PBI で${direction === "up" ? "いちばん上" : "いちばん下"}です。`,
+      );
+    return;
+  }
+  void moveLane(row.dataset.pbiRow, direction);
 });
 $("#board").addEventListener("keydown", (e) => {
   const port = e.target.closest(".task-cell")?.querySelector(".cell-viewport");

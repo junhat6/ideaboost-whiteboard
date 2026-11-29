@@ -21,6 +21,14 @@
     mutation_ledger_capacity:
       "保存履歴が上限に達しました。管理者に確認してください。",
     conflict: "他の更新と競合しました。最新を取得してから編集してください。",
+    lane_order_changed:
+      "同じ間に別の並べ替えがあり、優先順が想定と違います。「最新を取得」で確認してください。",
+    lane_at_edge: "表示中の PBI の端です。これ以上は動かせません。",
+    lane_move_pbi_only: "優先順を動かせるのは PBI だけです。",
+    lane_archived:
+      "Project でアーカイブ済みの PBI とは入れ替えられません。GitHub Project で確認してください。",
+    issue_not_in_project:
+      "この PBI は GitHub Project に無いため、優先順を動かせません。",
     issue_not_in_project_status:
       "Project外の親PBIのStatusはここでは変更できません。",
     assignee_not_assignable:
@@ -170,6 +178,27 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ body, requestId }),
           });
+        },
+        // PBI の優先順を 1 つ動かす（ADR 023）。expectedOrder は表示中の PBI の順（Project 内のものだけ）。
+        async moveLane({ number, direction, expectedOrder, requestId }) {
+          if (!Number.isSafeInteger(number) || number < 1)
+            throw new Error("PBIを確認できません。最新を取得してください。");
+          const data = await request(`/api/issues/${number}/position`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ direction, expectedOrder, requestId }),
+          });
+          if (
+            !Array.isArray(data.lanes) ||
+            data.lanes.length !== expectedOrder.length
+          ) {
+            const e = new Error(
+              "並べ替えの結果を確認できません。再送せず、最新を取得してください。",
+            );
+            e.ambiguous = true;
+            throw e;
+          }
+          return data;
         },
         async saveIssue({
           kind,
