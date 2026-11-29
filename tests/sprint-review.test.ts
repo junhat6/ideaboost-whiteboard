@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { reviewHtml, reviewMarkdown, reviewModel } from "../web/sprint-review.js";
+import {
+  reviewHtml,
+  reviewMarkdown,
+  reviewModel,
+} from "../web/sprint-review.js";
 
 // スプリントレビューで読み上げる数字（ベロシティ・残タスク）の数え方を固定する。
 // バーンダウンと同じ完了・取消の定義を使い、取消を完了にも残りにも数えない。
@@ -29,7 +33,13 @@ const goal = (body: string) =>
   body.split("## ユーザーに提供する体験\n")[1]?.split("\n\n")[0] ?? "";
 
 test("velocity sums SP of completed PBIs only and never counts unset SP as zero", () => {
-  const points: Record<number, number | null> = { 1: 3, 2: 0.1, 3: 2, 5: 8 };
+  const points: Record<number, number | null> = {
+    1: 3,
+    2: 0.1,
+    3: 2,
+    4: null,
+    5: 8,
+  };
   const m = reviewModel({
     lanes: [
       lane("p1", 1, { status: "完了" }),
@@ -50,7 +60,32 @@ test("velocity sums SP of completed PBIs only and never counts unset SP as zero"
   assert.equal(m.completedSp, 3.1);
   assert.equal(m.donePbis, 2);
   assert.equal(m.unpointed, 1);
+  assert.equal(m.unknownSp, 0);
+  assert.equal(m.spKnown, true);
   assert.equal(m.pbis[4].done, false);
+});
+
+// 読めていない SP（undefined）は未設定（null）と分け、計画とベロシティを数字で断定しない（#68）。
+test("unreadable SP is not counted as unset and keeps totals unasserted", () => {
+  const points: Record<number, number | null> = { 1: 3, 2: null };
+  const m = reviewModel({
+    lanes: [lane("p1", 1, { status: "完了" }), lane("p2", 2), lane("p3", 3)],
+    tasks: [],
+    points: (l: any) => points[l.number],
+    goal,
+  });
+  assert.equal(m.unpointed, 1);
+  assert.equal(m.unknownSp, 1);
+  assert.equal(m.spKnown, false);
+  const md = reviewMarkdown(m);
+  assert.match(
+    md,
+    /- 計画: 確認できません（SP を確認できない PBI 1件・SP 未設定 1件）/,
+  );
+  assert.match(md, /- 今回のベロシティ（完了した PBI の SP）: 確認できません/);
+  assert.match(md, /\| #3 \| PBI 3 \| — \|/);
+  assert.match(md, /#### #3 PBI 3（SP 確認できません）/);
+  assert.doesNotMatch(reviewHtml(m), /計画: 3 SP/);
 });
 
 test("remaining tasks exclude completed and cancelled work under the listed PBIs", () => {
@@ -125,7 +160,11 @@ test("remaining hours per PBI and per person appear only when estimates are avai
       people: [
         { login: "c", name: "担当C", value: null },
         { login: "a", name: "担当A", value: { remaining: 2, unestimated: 0 } },
-        { login: "b", name: "担当B", value: { remaining: 6.25, unestimated: 2 } },
+        {
+          login: "b",
+          name: "担当B",
+          value: { remaining: 6.25, unestimated: 2 },
+        },
       ],
     },
   });
@@ -135,7 +174,10 @@ test("remaining hours per PBI and per person appear only when estimates are avai
   );
   const md = reviewMarkdown(m);
   assert.match(md, /\| # \| PBI \| SP \| 状態 \| タスク完了 \| 残り h \|/);
-  assert.match(md, /\| #1 \| PBI 1 \| 3 \| 作業中 \| 0\/1 \| 4 \/ 10\.5h（未見積 1件） \|/);
+  assert.match(
+    md,
+    /\| #1 \| PBI 1 \| 3 \| 作業中 \| 0\/1 \| 4 \/ 10\.5h（未見積 1件） \|/,
+  );
   assert.match(md, /\| #2 \| PBI 2 \| 3 \| 作業中 \| 0\/0 \| — \|/);
   assert.match(
     md,
