@@ -5163,3 +5163,39 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .estimate-popover-error {
   color: var(--error);
 }
+
+/* 付箋のコメント数（#72）。コメントがある作業だけ、見積 h の左に吹き出しと件数を 11px muted で置く。 */
+.task-comments {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: auto;
+  color: #756f5d;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.task-comments .octicon {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+/* 吹き出しがある付箋では見積の最小幅を詰め、担当者の avatar と人数（+1）を削らない。 */
+.task-comments + .task-estimate {
+  margin-left: 0;
+  min-width: 24px;
+}
+[data-theme="dark"] .task .task-comments {
+  color: #f3f4f6;
+}
+/* 全体一覧の小型付箋（2 枚横並び）は avatar・見積 h・最低 1 行の title を優先し、吹き出しを出さない。 */
+#board.overview .task-comments {
+  display: none;
+}
+#board.overview .task-comments + .task-estimate {
+  margin-left: auto;
+  min-width: 44px;
+}

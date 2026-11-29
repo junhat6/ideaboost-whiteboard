@@ -46,7 +46,7 @@ const STATUSES = [
   "見送り",
 ];
 const BASE = "https://api.github.com";
-const CORE = `id number url title body updatedAt state stateReason author { login avatarUrl url __typename ... on User { name } } repository { nameWithOwner } issueType { name } milestone { number title state dueOn } assignees(first:10) { nodes { login name avatarUrl } pageInfo { hasNextPage } }`;
+const CORE = `id number url title body updatedAt state stateReason author { login avatarUrl url __typename ... on User { name } } repository { nameWithOwner } issueType { name } milestone { number title state dueOn } assignees(first:10) { nodes { login name avatarUrl } pageInfo { hasNextPage } } comments { totalCount }`;
 const ISSUE = `id repository { nameWithOwner } issueType { name } milestone { number title state dueOn } parent { id repository { nameWithOwner } }`;
 const VISIBILITY = `query PublicScope { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate } organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { public } } }`;
 // Project-wide shared manual order, not a view sort or a legacy priority field.
@@ -711,6 +711,11 @@ export function createHandler({
       parentId: i.parent?.id ?? null,
       ...(Number.isSafeInteger(i.subIssuesSummary?.total)
         ? { subIssueCount: i.subIssuesSummary.total }
+        : {}),
+      // 付箋の吹き出しの件数（#72）。読めた非負の整数だけ写し、読めないときは 0 と断定しない。
+      ...(Number.isSafeInteger(i.comments?.totalCount) &&
+      i.comments.totalCount >= 0
+        ? { commentCount: i.comments.totalCount }
         : {}),
       milestone: i.milestone ?? null,
       state: i.state,

@@ -78,6 +78,27 @@ test("paginates, preserves null status and formal parent outside project; filter
   );
   assert.equal(JSON.stringify(b).includes("SECRET"), false);
 });
+test("board copies only readable comment totals for the card bubble (#72)", async () => {
+  const f = fixture({ commentTotals: [0, 3] });
+  const b = await (await f.handler(req(), env)).json();
+  assert.equal(b.lanes[0].commentCount, 0);
+  assert.equal(b.tasks[0].commentCount, 3);
+  assert.ok(
+    f.calls
+      .filter((c) =>
+        /query (ParentDetails|IssueDetails)/.test(c.parsed?.query ?? ""),
+      )
+      .every((c) => c.parsed.query.includes("comments { totalCount }")),
+  );
+  for (const bad of [-1, 1.5, "3", null]) {
+    const g = fixture({ commentTotals: [bad, bad] });
+    const d = await (await g.handler(req(), env)).json();
+    assert.equal("commentCount" in d.tasks[0], false);
+    assert.equal("commentCount" in d.lanes[0], false);
+  }
+  const none = await (await fixture().handler(req(), env)).json();
+  assert.equal("commentCount" in none.tasks[0], false);
+});
 test("rejects revision/status conflict without mutation", async () => {
   for (const change of [
     { expectedRevision: "2020-01-01T00:00:00Z" },

@@ -18,6 +18,7 @@ const names = [
   "issue-opened",
   "issue-closed",
   "skip",
+  "comment",
 ];
 const selected = Object.fromEntries(
   names.map((name) => [

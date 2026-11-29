@@ -375,3 +375,59 @@ test("avatar画像失敗でもfallbackと時間footerを2x2に残す", async ({ 
   expect(box!.x + box!.width).toBeLessThanOrEqual(value!.x);
   expect(f.posts()).toBe(0);
 });
+
+test("コメントがある付箋だけ吹き出しと件数を出し、担当者と見積に重ねない（#72）", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  const people = ["first", "second", "third"].map((login) => ({
+    login,
+    name: login,
+    avatarUrl: "",
+  }));
+  [3, 0, undefined, 120, -1].forEach((value, i) => {
+    Object.assign(f.board.tasks[i], { commentCount: value, assignees: people });
+  });
+  // 最も狭い組み合わせ: 3 人担当・99+・見積「未設定」。
+  (f.board.tasks[3] as any).estimateHours = null;
+  await page.reload();
+  const bubble = (id: string) => card(page, id).locator(".task-comments");
+  await expect(bubble("t0-0-0")).toHaveAttribute("aria-label", "コメント 3件");
+  await expect(bubble("t0-0-0")).toHaveText("3");
+  await expect(bubble("t0-0-3")).toHaveText("99+");
+  await expect(bubble("t0-0-3")).toHaveAttribute(
+    "aria-label",
+    "コメント 120件",
+  );
+  for (const id of ["t0-0-1", "t0-0-2", "t0-0-4"])
+    await expect(bubble(id)).toHaveCount(0);
+  for (const id of ["t0-0-0", "t0-0-3"]) {
+    const box = await card(page, id).evaluate((task) => {
+      const r = (s: string) => task.querySelector(s)!.getBoundingClientRect();
+      const [b, p, c, v] = [
+        task.getBoundingClientRect(),
+        r(".person"),
+        r(".task-comments"),
+        r(".task-estimate"),
+      ];
+      const person = task.querySelector(".person")!;
+      return (
+        person.scrollWidth <= person.clientWidth &&
+        p.right <= c.left &&
+        c.right <= v.left &&
+        v.right <= b.right &&
+        c.bottom <= b.bottom &&
+        c.height >= 12
+      );
+    });
+    expect(box).toBe(true);
+  }
+  // 45 秒の同期と同じ再取得で件数が更新され、0 件になれば消える。
+  f.board.tasks[0].commentCount = 4;
+  f.board.tasks[3].commentCount = 0;
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  await expect(bubble("t0-0-0")).toHaveText("4");
+  await expect(bubble("t0-0-3")).toHaveCount(0);
+  expect(f.posts()).toBe(0);
+});
