@@ -3732,6 +3732,9 @@ input[type="checkbox"] {
   color: var(--muted);
   font-size: 11px;
 }
+.toolbar-select-option-text .toolbar-select-hours {
+  font-variant-numeric: tabular-nums;
+}
 .toolbar-select-avatar,
 .toolbar-select-symbol {
   display: inline-grid;

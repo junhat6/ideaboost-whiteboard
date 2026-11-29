@@ -205,6 +205,10 @@ export function enhanceToolbarSelects(selects) {
             login.textContent = "@" + option.dataset.login;
             text.append(login);
           }
+          // 担当者の残り見積（#52）。値だけの変化で一覧を作り直さないよう、下で毎回書き換える。
+          const hours = document.createElement("small");
+          hours.className = "toolbar-select-hours";
+          text.append(hours);
           const check = document.createElement("span");
           check.className = "toolbar-select-check";
           check.textContent = "✓";
@@ -215,12 +219,17 @@ export function enhanceToolbarSelects(selects) {
           list.append(row);
         });
       }
-      [...list.children].forEach((row, index) =>
+      [...list.children].forEach((row, index) => {
         row.setAttribute(
           "aria-selected",
           String(index === select.selectedIndex),
-        ),
-      );
+        );
+        const option = select.options[index];
+        const hours = row.querySelector(".toolbar-select-hours");
+        if (!hours || !option) return;
+        hours.hidden = !option.dataset.hours;
+        hours.textContent = option.dataset.hours || "";
+      });
       if (opened === entry) {
         list.querySelectorAll(".toolbar-select-avatar").forEach(hydrateAvatar);
         markActive(Math.min(entry.active, select.options.length - 1));
