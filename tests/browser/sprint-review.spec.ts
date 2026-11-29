@@ -339,3 +339,83 @@ test("reflection is typed by keyboard, copied at the end and cleared when the sp
   await expect(change).toHaveValue("");
   expect(f.posts()).toBe(before);
 });
+
+// 人が書く欄は、同じ表示範囲・同じ Sprint ならこの端末で再読み込み後も戻る。範囲を変えれば出ず、
+// 空にすれば保存からも消え、公開範囲が失効したら保存ごと消す。GitHub へは何も書かない。
+test("review notes survive reload per sprint, stay apart across scopes and vanish when the scope stops being public", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  Object.assign(f.board.scope, {
+    milestones: [
+      { number: 9, title: "Sprint 9" },
+      { number: 10, title: "Sprint 10" },
+    ],
+    selectedMilestone: "9",
+  });
+  await page.route("**/api/board?milestone=10", (r) => {
+    Object.assign(f.board.scope, { selectedMilestone: "10" });
+    return r.fulfill({ json: f.board });
+  });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const before = f.posts();
+  const dialog = page.locator("#sprint-review-dialog");
+  const good = dialog.locator('[data-review-reflection="good"]');
+  const previous = dialog.locator("#review-previous");
+  const saved = () =>
+    page.evaluate(() => localStorage.getItem("ideaboost-review-notes"));
+  await openReview(page);
+  await good.focus();
+  await page.keyboard.type("毎日デモできた");
+  await previous.focus();
+  await page.keyboard.type("7");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openReview(page);
+  await expect(good).toHaveValue("毎日デモできた");
+  await expect(previous).toHaveValue("7");
+  await page.keyboard.press("Escape");
+
+  if (
+    (await page.locator("#operations").getAttribute("aria-expanded")) !== "true"
+  )
+    await page.locator("#operations").click();
+  await chooseToolbarOption(page, "milestone-filter", "10");
+  await expect(page.locator("#milestone-filter")).toHaveValue("10");
+  await openReview(page);
+  await expect(good).toHaveValue("");
+  await expect(previous).toHaveValue("");
+  await page.keyboard.press("Escape");
+
+  // 欄を空にしたら、その Sprint の保存も消える。
+  f.board.scope.selectedMilestone = "9";
+  await page.reload();
+  await expect(page.locator("#milestone-filter")).toHaveValue("9");
+  await openReview(page);
+  await expect(good).toHaveValue("毎日デモできた");
+  await good.fill("");
+  await previous.fill("");
+  await page.keyboard.press("Escape");
+  expect(await saved()).toBeNull();
+  await page.reload();
+  await openReview(page);
+  await expect(good).toHaveValue("");
+  await good.fill("見積を先に書く");
+  await page.keyboard.press("Escape");
+  expect(await saved()).toContain("見積を先に書く");
+
+  // 公開範囲の失効を受けたら、書きかけと一緒に保存も消す。
+  f.velocity.status = 403;
+  f.velocity.json = { error: "scope_not_public" };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openReview(page);
+  await expect(page.locator("#empty")).toContainText("公開範囲");
+  await expect(dialog).toBeHidden();
+  expect(await saved()).toBeNull();
+  expect(f.posts()).toBe(before);
+});

@@ -47,9 +47,14 @@ export function fixture({
   closeUncertain = false,
   closeReadbackReason = null,
   milestones = null,
+  commentTotals = null,
 } = {}) {
   const parent = makeIssue(1, "PBI");
   const issue = makeIssue(2, "Task", parent);
+  if (commentTotals) {
+    parent.comments = { totalCount: commentTotals[0] };
+    issue.comments = { totalCount: commentTotals[1] };
+  }
   let status = initialStatus,
     parentStatus = "レビュー中";
   const calls = [];

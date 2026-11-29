@@ -1292,6 +1292,12 @@ function clearUnestimatedHighlights() {
   unestimatedScope = null;
   paintUnestimatedHighlights();
 }
+// コメントがある作業だけ吹き出しと件数を出す（#72）。0 件・読めていないときは何も置かない。
+function commentBubble(t) {
+  const n = t.commentCount;
+  if (!Number.isSafeInteger(n) || n < 1) return "";
+  return `<span class="task-comments" role="img" aria-label="コメント ${n}件">${iconMarkup("comment")}<span aria-hidden="true">${n > 99 ? "99+" : n}</span></span>`;
+}
 function card(t) {
   const { kind } = issueTypeStyle(t.type);
   const label = typeof t.type === "string" && t.type ? t.type : "未設定";
@@ -1299,7 +1305,7 @@ function card(t) {
     job = issueSaves.get(t.id),
     saving = job?.phase === "posting",
     saveMessage = saving ? "保存中…" : job ? "保存結果の確認が必要です" : "";
-  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${saveMessage ? ` / ${esc(saveMessage)}` : ""}" aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span><button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
+  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${saveMessage ? ` / ${esc(saveMessage)}` : ""}" aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
 }
 // Fit only the presentation, never the Issue title. If the available area is
 // genuinely too small at 11px, expose whole scrollable lines (and the drawer).
@@ -2275,8 +2281,159 @@ function syncEditorControls() {
   renderDetailChoices();
   renderPointsChoices();
   renderHoursInput();
+  renderParentEditor();
   renderIssueState();
 }
+// 親 PBI の付け替え（#65）。タスクの詳細で、表示中の Sprint の PBI から親を選び直す。
+// 正本は GitHub の sub-issue。前提は画面で見ていた直接の親（番号）で、サーバーが送る直前にも
+// 照合する。保存は他の項目と同じ Issue 別の保存 job（DO 経由・自動再送なし）を通す。
+// 直接の親が表示中の PBI でない（サブタスクの下など）ときは、階層を崩さないよう付け替えさせない。
+function parentChoices() {
+  return (state.lanes || []).filter(
+    (lane) =>
+      lane.type === "PBI" &&
+      lane.state !== "CLOSED" &&
+      // Project 外の PBI 親も行に出るが、付け替え先にはできない（サーバーが断る）。
+      !!lane.projectItemId &&
+      Number.isSafeInteger(lane.number) &&
+      lane.number > 0,
+  );
+}
+function parentEditorState() {
+  if (
+    editing?.kind !== "Task" ||
+    !adapter ||
+    typeof adapter.saveIssue !== "function"
+  )
+    return null;
+  const t = issue(editing.kind, editing.id);
+  if (!t || !Number.isSafeInteger(t.number)) return null;
+  const lanes = state.lanes || [];
+  const current = t.parentId
+    ? lanes.find((lane) => lane.id === t.parentId) || null
+    : null;
+  return {
+    task: t,
+    current,
+    // 直接の親がある（未取得を含む）のに表示中の PBI ではない。
+    foreign: t.parentId !== undefined && !!t.parentId && !current,
+    unknown: t.parentId === undefined,
+  };
+}
+function parentMoveBlocked(view) {
+  return (
+    !view ||
+    view.foreign ||
+    view.unknown ||
+    pending ||
+    scopeSwitchPending ||
+    snapshotPending ||
+    saveBlocked ||
+    issueSaves.has(view.task.id) ||
+    editMode ||
+    composing ||
+    editorBusy ||
+    !!editorOutcome ||
+    detailUnavailable
+  );
+}
+function renderParentEditor() {
+  const view = parentEditorState();
+  const root = $("#parent-editor");
+  root.hidden = !view;
+  if (!view) return;
+  const select = $("#parent-select"),
+    note = $("#parent-note");
+  const choices = parentChoices();
+  const currentValue = view.current ? String(view.current.number) : "";
+  const key = JSON.stringify([
+    view.task.id,
+    currentValue,
+    choices.map((lane) => [lane.number, lane.title]),
+  ]);
+  if (select.dataset.key !== key) {
+    // 候補か今の親が変わったときだけ作り直す（選びかけの値を描き直しで消さない）。
+    const chosen = select.dataset.key ? select.value : currentValue;
+    select.dataset.key = key;
+    const options = choices.map(
+      (lane) =>
+        new Option(
+          `${issueLabel(lane)} ${lane.title}${lane.number === view.current?.number ? "（いまの親）" : ""}`,
+          String(lane.number),
+        ),
+    );
+    if (!view.current) {
+      const none = new Option(
+        view.foreign ? "表示中にない Issue（変更不可）" : "親 PBI なし",
+        "",
+      );
+      none.disabled = true;
+      options.unshift(none);
+    }
+    select.replaceChildren(...options);
+    select.value = [...select.options].some(
+      (o) => o.value === chosen && !o.disabled,
+    )
+      ? chosen
+      : currentValue;
+  }
+  const blocked = parentMoveBlocked(view);
+  // 欄の幅で切れた PBI の題を、hover で全文確かめられるようにする。
+  select.title = select.selectedOptions[0]?.textContent || "";
+  select.disabled = view.foreign || view.unknown || choices.length === 0;
+  $("#parent-move").disabled =
+    blocked || !select.value || select.value === currentValue;
+  note.textContent = view.foreign
+    ? "直接の親が表示中の PBI ではない（サブタスクの下など）ため、ここでは付け替えられません。GitHub で変更してください。"
+    : view.unknown
+      ? "親を確認できません。「最新を取得」で読み直してください。"
+      : choices.length === 0
+        ? "表示中の Sprint に、付け替えられる PBI がありません。"
+        : editMode || composing
+          ? "本文・タイトルなどの変更を保存または取消してから付け替えてください。"
+          : issueSaves.has(view.task.id)
+            ? activeSave()?.phase === "posting"
+              ? "保存中です。"
+              : "前の保存の結果を確認してから付け替えてください。"
+            : "表示中の Sprint の PBI から選びます。GitHub の sub-issue を書き換えます。";
+}
+async function moveParent() {
+  const view = parentEditorState();
+  if (parentMoveBlocked(view)) return;
+  const target = Number($("#parent-select").value);
+  const lane = parentChoices().find((l) => l.number === target);
+  if (!lane || lane.number === view.current?.number) return;
+  const source = adapter,
+    item = { kind: editing.kind, id: editing.id };
+  const baseline = clone(view.task);
+  baseline.parentNumber = view.current?.number ?? null;
+  const draft = Object.fromEntries(
+    editorFields.map((key) => [key, fieldValue(baseline, key)]),
+  );
+  const label = `${issueLabel(view.task)} の親`;
+  announce(`${label}を ${issueLabel(lane)} へ付け替えています`);
+  const confirmed = await startIssueSave(
+    item,
+    baseline,
+    draft,
+    { parent: lane.number },
+    source,
+  );
+  if (source !== adapter) return;
+  if (confirmed) {
+    // 行の割り当ては次の再取得で正本から作り直す。それまでも新しい親の行に置く。
+    const current = issue(item.kind, item.id);
+    if (current && current.parentId === lane.id) current.lane = lane.id;
+    renderAfterAsyncChange();
+  }
+  announce(
+    confirmed
+      ? `${label}を ${issueLabel(lane)} にしました`
+      : `${label}の付け替え結果を確認してください。自動再送はしません。`,
+  );
+}
+$("#parent-select").addEventListener("change", renderParentEditor);
+$("#parent-move").addEventListener("click", () => void moveParent());
 function canCloseIssue() {
   const job = activeSave();
   return !!(
@@ -5430,11 +5587,13 @@ document.addEventListener("fullscreenchange", () => {
   render();
 });
 // スプリントレビューのまとめ。ボードで表示中の PBI（バーンダウンと同じ集合）を読むだけ。
-// 理由・前回のベロシティ・反省は GitHub へ保存せず、このタブの中だけに持つ（スコープごと）。
+// 理由・前回のベロシティ・反省は GitHub へ保存しない。表示範囲 × Sprint ごとに、この端末の
+// localStorage にだけ直近数件を残し、再読み込み後に戻す（公開範囲の失効で全部消す）。
 // 前回のベロシティはサーバーが終わった Sprint から読み（/api/velocity）、人が書き換えられる。
 let reviewModule = null,
   reviewModel = null,
-  reviewNotesScope = "",
+  reviewNotesKey = "",
+  reviewSavedKey = "",
   reviewCopyTimer = null,
   velocityFlight = null,
   velocityEpoch = 0;
@@ -5446,6 +5605,32 @@ const reviewNotes = {
   velocity: { state: "unavailable", sprints: [] },
 };
 let velocityLoaded = { adapter: null, scope: "", until: 0 };
+const REVIEW_NOTES_KEY = "ideaboost-review-notes";
+// localStorage が使えない・壊れているときは、今までどおりタブの中だけで動く。
+function readSavedReviewNotes() {
+  try {
+    return JSON.parse(localStorage.getItem(REVIEW_NOTES_KEY) || "null");
+  } catch {
+    return null;
+  }
+}
+function saveReviewNotes() {
+  const key = reviewSavedKey;
+  if (!reviewModule || !reviewModel || !key) return;
+  try {
+    const next = reviewModule.storeNotes(
+      readSavedReviewNotes(),
+      key,
+      reviewNotes,
+      Date.now(),
+    );
+    if (next.entries.length)
+      localStorage.setItem(REVIEW_NOTES_KEY, JSON.stringify(next));
+    else localStorage.removeItem(REVIEW_NOTES_KEY);
+  } catch {
+    // 保存できなくても、タブの中の欄はそのまま使える。
+  }
+}
 function velocityHistory() {
   return reviewNotes.velocity.state === "ok"
     ? reviewNotes.velocity.sprints
@@ -5572,13 +5757,15 @@ async function openSprintReview() {
     return;
   }
   if (document.querySelector("dialog[open]") || dragged) return;
-  if (reviewNotesScope !== displayScope()) {
-    reviewNotesScope = displayScope();
-    reviewNotes.previous.value = "";
-    reviewNotes.previous.auto = false;
-    reviewNotes.previous.edited = false;
-    reviewNotes.reasons.clear();
-    reviewNotes.reflection = { good: "", change: "" };
+  const sprint = reviewSprint();
+  const notesKey = JSON.stringify([displayScope(), sprint.sprint]);
+  if (reviewNotesKey !== notesKey) {
+    reviewNotesKey = notesKey;
+    reviewSavedKey = reviewModule.savedNotesKey(displayScope(), sprint.sprint);
+    Object.assign(
+      reviewNotes,
+      reviewModule.restoreNotes(readSavedReviewNotes(), reviewSavedKey),
+    );
   }
   const fetched = state.fetchedAt || lastReceivedAt;
   reviewModel = reviewModule.reviewModel({
@@ -5586,7 +5773,7 @@ async function openSprintReview() {
     tasks: state.tasks,
     points: reviewStoryPoints,
     goal,
-    ...reviewSprint(),
+    ...sprint,
     at: fetched || "",
     hours: reviewHours(),
   });
@@ -5615,7 +5802,13 @@ async function openSprintReview() {
 // 公開範囲の失効時は、まとめの表示も書きかけの理由・反省も残さない。
 function clearSprintReview() {
   reviewModel = null;
-  reviewNotesScope = "";
+  reviewNotesKey = "";
+  reviewSavedKey = "";
+  try {
+    localStorage.removeItem(REVIEW_NOTES_KEY);
+  } catch {
+    // 保存が使えない環境では、消すものも無い。
+  }
   reviewNotes.previous.value = "";
   reviewNotes.previous.auto = false;
   reviewNotes.previous.edited = false;
@@ -5630,6 +5823,8 @@ function clearSprintReview() {
   $("#sprint-review-dialog").close();
 }
 $("#sprint-review").onclick = () => void openSprintReview();
+// 欄の input は renderReview が notes を書き換えた後にここへ届く。
+$("#sprint-review-body").addEventListener("input", saveReviewNotes);
 $("#sprint-review-dialog").addEventListener("close", () => {
   clearTimeout(reviewCopyTimer);
   $("#sprint-review").setAttribute("aria-expanded", "false");

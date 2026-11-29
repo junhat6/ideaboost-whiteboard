@@ -1,7 +1,7 @@
 // スプリントレビューのスライド用まとめ（読み取りだけ）。
 // ボードで表示中の PBI と、その下の作業 Issue から、PBI 一覧（#番号と SP）・
 // ベロシティ・デモゴール・残ったタスクをまとめ、スライドと Markdown へ貼れる形でコピーする。
-// GitHub へは何も書かない。理由と反省（良かったこと / 次に変えること）は人が書き、このタブの中だけに残る。
+// GitHub へは何も書かない。理由と反省（良かったこと / 次に変えること）は人が書き、この端末のブラウザ（表示範囲 × Sprint ごと・直近数件）にだけ残る。
 // 前回のベロシティはサーバーが終わった Sprint から読んで埋める。読めなければ人が書く。
 // 残りの見積時間（PBI ごと・担当者別）はボードの PBI 行・担当者候補と同じ値を受け取って写すだけ。
 
@@ -324,7 +324,7 @@ const link = (url, text) =>
  * まとめを dialog の中へ描く。文字はすべて textContent で入れ、本文の HTML は解釈しない。
  * @param {HTMLElement} root
  * @param {ReturnType<typeof reviewModel>} m
- * @param {{previous: {value: string}, reasons: Map<string,string>, reflection: {good: string, change: string}}} notes 人が書く欄（タブの中だけ）
+ * @param {{previous: {value: string}, reasons: Map<string,string>, reflection: {good: string, change: string}}} notes 人が書く欄（GitHub へは送らない）
  */
 export function renderReview(root, m, notes) {
   const stat = (label, value, hint = "") =>
@@ -573,4 +573,71 @@ export function renderVelocity(root, notes) {
   const history = trendText(state === "ok" ? sprints : []);
   trend.textContent = history ? `これまでのベロシティ: ${history}` : "";
   trend.hidden = !history;
+}
+
+// 人が書く欄を、この端末のブラウザにだけ残す（GitHub・サーバーへは送らない）。
+// 保存の単位は「表示範囲 × Sprint」。範囲が違えば別の保存として扱い、混ぜない。
+// app.js が localStorage の読み書きと失効時の消去を持ち、ここは値の組み立てだけを持つ。
+export const SAVED_NOTES_LIMIT = 4;
+
+/** 保存の単位。Sprint が分からない（空）ときは保存しない。 @param {string} scope @param {string} sprint */
+export function savedNotesKey(scope, sprint) {
+  return sprint ? JSON.stringify([scope, sprint]) : "";
+}
+
+const savedEntries = (saved) =>
+  Array.isArray(saved?.entries)
+    ? saved.entries.filter(
+        (e) => e && typeof e.key === "string" && Number.isFinite(e.at),
+      )
+    : [];
+const text = (value) => (typeof value === "string" ? value : "");
+
+/**
+ * 保存から、その範囲・Sprint の欄を取り出す。無ければ空の欄。
+ * @param {unknown} saved localStorage から読んだ値（壊れていても空として扱う）
+ * @param {string} key savedNotesKey の値
+ */
+export function restoreNotes(saved, key) {
+  const entry = key ? savedEntries(saved).find((e) => e.key === key) : null;
+  const previous = text(entry?.previous);
+  return {
+    previous: { value: previous, auto: false, edited: previous !== "" },
+    reasons: new Map(
+      (Array.isArray(entry?.reasons) ? entry.reasons : []).filter(
+        (r) =>
+          Array.isArray(r) && typeof r[0] === "string" && text(r[1]) !== "",
+      ),
+    ),
+    reflection: {
+      good: text(entry?.reflection?.good),
+      change: text(entry?.reflection?.change),
+    },
+  };
+}
+
+/**
+ * 欄を保存へ書き戻した次の値を返す。全部空ならその範囲・Sprint の保存を消し、
+ * 新しい順に SAVED_NOTES_LIMIT 件だけ残す。前回のベロシティは人が書いた値だけを残す。
+ * @param {unknown} saved
+ * @param {string} key
+ * @param {{previous: {value: string, edited?: boolean}, reasons: Map<string,string>, reflection: {good?: string, change?: string}}} notes
+ * @param {number} now
+ */
+export function storeNotes(saved, key, notes, now) {
+  const rest = savedEntries(saved).filter((e) => e.key !== key);
+  if (!key) return { entries: rest };
+  const previous = notes.previous.edited ? text(notes.previous.value) : "";
+  const reasons = [...notes.reasons].filter(([, v]) => text(v) !== "");
+  const good = text(notes.reflection.good),
+    change = text(notes.reflection.change);
+  const entries =
+    previous || reasons.length || good || change
+      ? [
+          { key, at: now, previous, reasons, reflection: { good, change } },
+          ...rest,
+        ]
+      : rest;
+  entries.sort((a, b) => b.at - a.at);
+  return { entries: entries.slice(0, SAVED_NOTES_LIMIT) };
 }

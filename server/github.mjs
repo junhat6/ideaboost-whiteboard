@@ -46,7 +46,7 @@ const STATUSES = [
   "見送り",
 ];
 const BASE = "https://api.github.com";
-const CORE = `id number url title body updatedAt state stateReason author { login avatarUrl url __typename ... on User { name } } repository { nameWithOwner } issueType { name } milestone { number title state dueOn } assignees(first:10) { nodes { login name avatarUrl } pageInfo { hasNextPage } }`;
+const CORE = `id number url title body updatedAt state stateReason author { login avatarUrl url __typename ... on User { name } } repository { nameWithOwner } issueType { name } milestone { number title state dueOn } assignees(first:10) { nodes { login name avatarUrl } pageInfo { hasNextPage } } comments { totalCount }`;
 const ISSUE = `id repository { nameWithOwner } issueType { name } milestone { number title state dueOn } parent { id repository { nameWithOwner } }`;
 const VISIBILITY = `query PublicScope { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate } organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { public } } }`;
 // Project-wide shared manual order, not a view sort or a legacy priority field.
@@ -217,6 +217,8 @@ export function validateMutation(v) {
           "expectedState",
           "expectedStateReason",
           "expectedFingerprint",
+          "parent",
+          "expectedParent",
           "requestId",
         ].includes(k),
     )
@@ -301,6 +303,19 @@ export function validateMutation(v) {
     throw new ApiError(400, "invalid_estimate_hours");
   if ("expectedStoryPoints" in v && !("storyPoints" in v))
     throw new ApiError(400, "invalid_story_points");
+  // 親 PBI の付け替え（#65）。外すことは扱わない（付け替え先は必ず番号）。移す前の親を前提として送る。
+  const issueNumber = (n) =>
+    Number.isSafeInteger(n) && n >= 1 && n <= 999999999;
+  if (
+    "parent" in v &&
+    (!issueNumber(v.parent) ||
+      !Object.hasOwn(v, "expectedParent") ||
+      (v.expectedParent !== null && !issueNumber(v.expectedParent)) ||
+      v.parent === v.expectedParent)
+  )
+    throw new ApiError(400, "invalid_parent");
+  if ("expectedParent" in v && !("parent" in v))
+    throw new ApiError(400, "invalid_parent");
   if (
     ![
       "title",
@@ -310,6 +325,7 @@ export function validateMutation(v) {
       "close",
       "storyPoints",
       "estimateHours",
+      "parent",
     ].some((k) => k in v)
   )
     throw new ApiError(400, "no_changes");
@@ -695,6 +711,11 @@ export function createHandler({
       parentId: i.parent?.id ?? null,
       ...(Number.isSafeInteger(i.subIssuesSummary?.total)
         ? { subIssueCount: i.subIssuesSummary.total }
+        : {}),
+      // 付箋の吹き出しの件数（#72）。読めた非負の整数だけ写し、読めないときは 0 と断定しない。
+      ...(Number.isSafeInteger(i.comments?.totalCount) &&
+      i.comments.totalCount >= 0
+        ? { commentCount: i.comments.totalCount }
         : {}),
       milestone: i.milestone ?? null,
       state: i.state,
@@ -1492,7 +1513,7 @@ export function createHandler({
         env,
         `query MutationContext($number:Int!,$after:String) {
         repository(owner:"${OWNER}",name:"${REPO}") { isPrivate issue(number:$number) {
-          ${CORE}
+          ${CORE} parent { id repository { nameWithOwner } }
           projectItems(first:100,after:$after,includeArchived:false) { nodes {
             id isArchived project { id }
             fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
@@ -1571,6 +1592,47 @@ export function createHandler({
     }
     throw new ApiError(403, "issue_out_of_scope");
   }
+  /**
+   * 作業 Issue の直接の親（#65）。親が無ければ null、同じリポジトリなら番号。別リポジトリの親は
+   * 番号で比べられないので "foreign" を返す（前提の番号とは必ず違い、競合として止まる）。
+   */
+  async function directParent(env, number, expectedId) {
+    const data = await gql(
+      env,
+      `query TaskParent($number:Int!) { repository(owner:"${OWNER}",name:"${REPO}") { issue(number:$number) { id parent { id number repository { nameWithOwner } } } } }`,
+      { number },
+    );
+    const issue = data?.repository?.issue;
+    if (issue?.id !== expectedId) throw new ApiError(502, "parent_unavailable");
+    const p = issue.parent;
+    if (!p) return { number: null, id: null };
+    if (
+      p.repository?.nameWithOwner !== `${OWNER}/${REPO}` ||
+      !Number.isSafeInteger(p.number)
+    )
+      return { number: "foreign", id: p.id ?? null };
+    return { number: p.number, id: p.id };
+  }
+  /** 付け替え先は Project 3 にある、開いた PBI だけ（任意の Issue の下へ付けない）。 */
+  async function parentTarget(env, number) {
+    let target;
+    try {
+      target = (await mutationContext(env, number)).current;
+    } catch (e) {
+      // 公開範囲の失効は言い換えない（画面が表示を止められるように）。
+      if (e.code !== "scope_not_public" && [403, 404].includes(e.status))
+        throw new ApiError(400, "parent_not_pbi");
+      throw e;
+    }
+    if (
+      target?.number !== number ||
+      target.type !== "PBI" ||
+      !target.projectItemId
+    )
+      throw new ApiError(400, "parent_not_pbi");
+    if (target.state !== "OPEN") throw new ApiError(400, "parent_closed");
+    return target;
+  }
   async function save(env, number, v) {
     const before = await mutationContext(env, number),
       current = before.current;
@@ -1606,6 +1668,26 @@ export function createHandler({
       if (oldHours !== v.expectedEstimateHours)
         throw new ApiError(409, "conflict", { issue: current });
     }
+    const changeParent = Object.hasOwn(v, "parent");
+    let newParent = null,
+      subIssueId = null;
+    if (changeParent) {
+      if (current.type === "PBI") throw new ApiError(400, "parent_work_only");
+      // Project 外の作業は、PBI の子孫であるときだけ書ける（他の書き込みと同じ範囲）。
+      if (!current.projectItemId)
+        await assertWorkScope(env, number, current.id);
+      if (
+        (await directParent(env, number, current.id)).number !==
+        v.expectedParent
+      )
+        throw new ApiError(409, "conflict", { issue: current });
+      newParent = await parentTarget(env, v.parent);
+      // sub-issue API は Issue の database id で指定する。node id と照合して取り違えない。
+      const rest = await api(env, `/repos/${OWNER}/${REPO}/issues/${number}`);
+      if (rest?.node_id !== current.id || !Number.isSafeInteger(rest.id))
+        throw new ApiError(502, "parent_unavailable");
+      subIssueId = rest.id;
+    }
     const patch = {};
     for (const k of ["title", "body"])
       if (k in v && v[k] !== current[k]) patch[k] = v[k];
@@ -1636,6 +1718,11 @@ export function createHandler({
     if (changePoints && (await pointValue(env, number)) !== oldPoints)
       throw new ApiError(409, "conflict", { issue: current });
     if (changeHours && (await hourValue(env, number)) !== oldHours)
+      throw new ApiError(409, "conflict", { issue: current });
+    if (
+      changeParent &&
+      (await directParent(env, number, current.id)).number !== v.expectedParent
+    )
       throw new ApiError(409, "conflict", { issue: current });
     // Narrow final preflight after all potentially slow reads. Still not atomic CAS.
     const freshQuery = `query SavePreflight($number:Int!,$item:ID!) { repository(owner:"${OWNER}",name:"${REPO}") { issue(number:$number) { id updatedAt state stateReason title body assignees(first:10) { nodes { login } pageInfo { hasNextPage } } } } node(id:$item) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`;
@@ -1716,6 +1803,21 @@ export function createHandler({
           });
         completed.push("estimateHours");
       }
+      if (changeParent) {
+        // replace_parent で「古い親から外す・新しい親へ付ける」を GitHub の 1 要求にする。
+        await api(
+          env,
+          `/repos/${OWNER}/${REPO}/issues/${newParent.number}/sub_issues`,
+          {
+            method: "POST",
+            body: {
+              sub_issue_id: subIssueId,
+              ...(v.expectedParent === null ? {} : { replace_parent: true }),
+            },
+          },
+        );
+        completed.push("parent");
+      }
     } catch (e) {
       failure = e;
     }
@@ -1726,6 +1828,11 @@ export function createHandler({
         latest.current.estimateHours = await hourValue(env, number);
       if (changePoints)
         latest.current.storyPoints = await pointValue(env, number);
+      if (changeParent) {
+        const after = await directParent(env, number, latest.current.id);
+        latest.current.parentId = after.id;
+        latest.current.parentNumber = after.number;
+      }
     } catch (error) {
       const revoked = [
         "scope_not_public",
@@ -1758,7 +1865,28 @@ export function createHandler({
         (actual.state === "CLOSED" &&
           actual.stateReason === closeReason.toUpperCase())) &&
       (!changePoints || actual.storyPoints === v.storyPoints) &&
-      (!changeHours || actual.estimateHours === v.estimateHours);
+      (!changeHours || actual.estimateHours === v.estimateHours) &&
+      (!changeParent || actual.parentNumber === v.parent);
+    // 古い親から外れたのに新しい親に付いていない。親なしのまま残っていることを示し、再送させない。
+    if (
+      changeParent &&
+      v.expectedParent !== null &&
+      actual?.parentNumber === null &&
+      // GitHub が断った（未反映が確定）のに親なしなら、外したのは別の操作。部分保存とは言わない。
+      (completed.includes("parent") || !!failure?.extra?.uncertain)
+    )
+      return {
+        status: 502,
+        data: {
+          ok: false,
+          error: "parent_detached",
+          partial: true,
+          ambiguous: !!failure?.extra?.uncertain,
+          completed,
+          issue: actual,
+          board: null,
+        },
+      };
     if (failure || !confirmed)
       return {
         status: 502,
