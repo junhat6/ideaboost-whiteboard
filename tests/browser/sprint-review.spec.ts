@@ -269,3 +269,73 @@ test("review summary counts off-page PBI points and never reports unreadable SP 
   );
   expect(f.posts()).toBe(before);
 });
+
+// 反省（良かったこと / 次に変えること）: 人が書き、キーボードで欄を移れ、コピーの末尾に入る。
+// GitHub へは書かず、閉じて開き直しても残り、表示範囲（Sprint）を変えると消える。
+test("reflection is typed by keyboard, copied at the end and cleared when the sprint changes", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  Object.assign(f.board.scope, {
+    milestones: [
+      { number: 9, title: "Sprint 9" },
+      { number: 10, title: "Sprint 10" },
+    ],
+    selectedMilestone: "9",
+  });
+  await page.route("**/api/board?milestone=10", (r) => {
+    Object.assign(f.board.scope, { selectedMilestone: "10" });
+    return r.fulfill({ json: f.board });
+  });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  const good = dialog.locator('[data-review-reflection="good"]');
+  const change = dialog.locator('[data-review-reflection="change"]');
+  await expect(good).toHaveAccessibleName("良かったこと");
+  await expect(change).toHaveAccessibleName("次に変えること");
+  await good.focus();
+  await page.keyboard.type("毎日デモできた");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("早めに共有した");
+  await page.keyboard.press("Tab");
+  await expect(change).toBeFocused();
+  await page.keyboard.type("見積を先に書く");
+  await dialog.locator("#sprint-review-copy").click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "コピーしました",
+  );
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return {
+      text: await (await item.getType("text/plain")).text(),
+      html: await (await item.getType("text/html")).text(),
+    };
+  });
+  expect(copied.text).toMatch(
+    /### 反省\n\n#### 良かったこと\n\n毎日デモできた\n早めに共有した\n\n#### 次に変えること\n\n見積を先に書く\n$/,
+  );
+  expect(copied.html).toContain(
+    "<h3>反省</h3><h4>良かったこと</h4><p>毎日デモできた<br>早めに共有した</p>",
+  );
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await openReview(page);
+  await expect(change).toHaveValue("見積を先に書く");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  if (
+    (await page.locator("#operations").getAttribute("aria-expanded")) !== "true"
+  )
+    await page.locator("#operations").click();
+  await chooseToolbarOption(page, "milestone-filter", "10");
+  await expect(page.locator("#milestone-filter")).toHaveValue("10");
+  await openReview(page);
+  await expect(good).toHaveValue("");
+  await expect(change).toHaveValue("");
+  expect(f.posts()).toBe(before);
+});

@@ -854,6 +854,30 @@
       <p id="sprint-review-status" class="review-copy-status" role="status"></p>
       <div id="sprint-review-body"></div>
     </dialog>
+    <div
+      id="estimate-popover"
+      class="estimate-popover"
+      role="group"
+      aria-labelledby="estimate-popover-label"
+      hidden
+    >
+      <label id="estimate-popover-label" for="estimate-popover-input"></label>
+      <input
+        id="estimate-popover-input"
+        type="text"
+        inputmode="decimal"
+        autocomplete="off"
+        spellcheck="false"
+        aria-describedby="estimate-popover-hint estimate-popover-error"
+      />
+      <p id="estimate-popover-hint" class="estimate-popover-hint"></p>
+      <p
+        id="estimate-popover-error"
+        class="estimate-popover-error"
+        role="alert"
+        hidden
+      ></p>
+    </div>
     <div id="announcement" role="status" aria-live="polite" class="toast"></div>
     <script src="icons.js"></script>
     <script src="app.js"></script>

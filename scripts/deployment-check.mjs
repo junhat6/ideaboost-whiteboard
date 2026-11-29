@@ -16,6 +16,7 @@ const assets = [
   "school-calendar.js",
   "toolbar-select.js",
   "page-navigation.js",
+  "estimate-input.js",
   "styles.css",
   "editor-bundle.js",
   "diagram-worker.js",

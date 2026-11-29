@@ -1,0 +1,186 @@
+import { test, expect, type Page } from "@playwright/test";
+import { setup } from "./fixtures";
+
+// ボード上の数値入力（#64）。今後守る契約:
+// - キーボードだけで開く・確定（Enter）・取消（Esc）・未設定に戻す（空欄）ができる
+// - 範囲外・負数・数字以外は送らない。送るのは対象の 1 項目と前提値だけ（本文・タイトルを便乗させない）
+// - 競合・結果不明は自動再送せず、ボード外の「保存を確認」に残す
+const popover = (page: Page) => page.locator("#estimate-popover");
+const input = (page: Page) => page.locator("#estimate-popover-input");
+const hours = (page: Page, id = "t0-0-0") =>
+  page.locator(`[data-task="${id}"] .task-estimate`);
+
+async function ready(page: Page, response?: (patch: any) => any) {
+  const f = await setup(page);
+  (f.board as any).storyPoints = { values: { 1: null, 2: 3 } };
+  (f.board.scope as any).storyPointsField = true;
+  (f.board.scope as any).estimateHoursField = true;
+  for (const task of f.board.tasks)
+    Object.assign(task, {
+      estimateHours: 4,
+      subIssueCount: 0,
+      parentId: task.lane,
+    });
+  const writes: any[] = [];
+  await page.route("**/api/health", (r) =>
+    r.fulfill({ json: { configured: true, storyPoints: true } }),
+  );
+  await page.route(/\/api\/burndown(?:\?.*)?$/, (r) =>
+    r.fulfill({ status: 503, json: { error: "fixture_not_used" } }),
+  );
+  await page.route(/\/api\/issues\/\d+$/, (r) => {
+    const patch = r.request().postDataJSON();
+    writes.push(patch);
+    const custom = response?.(patch);
+    if (custom) return r.fulfill(custom);
+    const number = Number(new URL(r.request().url()).pathname.split("/").pop());
+    const item = [...f.board.lanes, ...f.board.tasks].find(
+      (i) => i.number === number,
+    )!;
+    item.revision = "2026-10-26T00:00:09Z";
+    if ("storyPoints" in patch)
+      (f.board as any).storyPoints.values[number] = patch.storyPoints;
+    if ("estimateHours" in patch)
+      (item as any).estimateHours = patch.estimateHours;
+    return r.fulfill({
+      json: {
+        ok: true,
+        issue: {
+          ...item,
+          ...("storyPoints" in patch ? { storyPoints: patch.storyPoints } : {}),
+        },
+      },
+    });
+  });
+  await page.reload();
+  await expect(hours(page)).toHaveText("4h");
+  return { ...f, writes };
+}
+
+test("PBI の SP をキーボードだけで書き、範囲外は送らず、空欄で未設定に戻す", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  const edit = page.locator('[data-edit-points="p0"]');
+  await expect(page.locator('[data-story-points="p0"]')).toBeHidden();
+  await edit.focus();
+  await expect(edit).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(popover(page)).toBeVisible();
+  await expect(input(page)).toBeFocused();
+  await expect(input(page)).toHaveValue("");
+
+  for (const wrong of ["4", "-1", "abc"]) {
+    await input(page).fill(wrong);
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#estimate-popover-error")).toBeVisible();
+    await expect(input(page)).toHaveAttribute("aria-invalid", "true");
+  }
+  expect(f.writes).toHaveLength(0);
+
+  await input(page).fill("8");
+  await page.keyboard.press("Escape");
+  await expect(popover(page)).toBeHidden();
+  await expect(edit).toBeFocused();
+  expect(f.writes).toHaveLength(0);
+
+  await page.keyboard.press("Enter");
+  await input(page).fill("５");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => f.writes.length).toBe(1);
+  expect(f.writes[0]).toMatchObject({
+    storyPoints: 5,
+    expectedStoryPoints: null,
+  });
+  for (const key of ["title", "body", "assignees", "status", "estimateHours"])
+    expect(f.writes[0]).not.toHaveProperty(key);
+  await expect(page.locator('#board [data-story-points="p0"]')).toHaveText("5");
+
+  // 数字のバッジを押しても同じ入力欄が開く。空欄で確定すると未設定に戻す。
+  await page.locator('#board [data-story-points="p0"]').click();
+  await expect(input(page)).toHaveValue("5");
+  await input(page).fill("");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => f.writes.length).toBe(2);
+  expect(f.writes[1]).toMatchObject({
+    storyPoints: null,
+    expectedStoryPoints: 5,
+  });
+  await expect(page.locator('#board [data-story-points="p0"]')).toBeHidden();
+  await expect(page.locator("#details")).not.toBeVisible();
+});
+
+test("付箋の見積時間を書き、外へ移ると打ちかけの値を保存しない", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  await hours(page).click();
+  await expect(input(page)).toHaveValue("4");
+  // 欄の見出しを押しても取消にならない。
+  await page.locator("#estimate-popover-label").click();
+  await expect(input(page)).toBeFocused();
+  await input(page).fill("9");
+  await page.locator("#search").focus();
+  await expect(popover(page)).toBeHidden();
+  expect(f.writes).toHaveLength(0);
+
+  await hours(page).focus();
+  await page.keyboard.press("Enter");
+  await input(page).fill("1001");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#estimate-popover-error")).toContainText("1000");
+  await input(page).fill("2.5h");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => f.writes.length).toBe(1);
+  expect(f.writes[0]).toMatchObject({
+    estimateHours: 2.5,
+    expectedEstimateHours: 4,
+  });
+  expect(f.writes[0]).not.toHaveProperty("storyPoints");
+  await expect(hours(page)).toHaveText("2.5h");
+  await expect(page.locator("#details")).not.toBeVisible();
+});
+
+for (const [name, reply] of [
+  ["競合", { status: 409, json: { ok: false, error: "conflict" } }],
+  [
+    "結果不明",
+    {
+      status: 502,
+      json: { ok: false, error: "readback_failed", ambiguous: true },
+    },
+  ],
+] as const)
+  test(`${name}は自動再送せず、ボード外に確認の導線を残す`, async ({
+    page,
+  }) => {
+    const f = await ready(page, () => reply);
+    await hours(page).click();
+    await input(page).fill("6");
+    await page.keyboard.press("Enter");
+    await expect(
+      page.locator("#save-problems").getByRole("button", { name: /#100/ }),
+    ).toBeVisible();
+    await expect(hours(page)).toHaveText("4h");
+    await expect(page.locator("#announcement")).toContainText(
+      "保存結果を確認してください",
+    );
+    // 保存の確認が残っている間は、同じ付箋をボードから書き直せない（詳細で判断する）。
+    await expect(hours(page)).toHaveAttribute("aria-disabled", "true");
+    await page.waitForTimeout(500);
+    expect(f.writes).toHaveLength(1);
+  });
+
+test("公開を確かめられない見積は書けず、押すと従来どおり詳細を開く", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  await expect(hours(page)).toHaveText("—");
+  await expect(hours(page)).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator('[data-edit-points="p0"]')).toBeHidden();
+  // aria-disabled は Playwright の操作可能判定で止まるので、利用者の実クリックと同じく押し込む。
+  await hours(page).click({ force: true });
+  await expect(page.locator("#details")).toBeVisible();
+  await expect(popover(page)).toBeHidden();
+  expect(f.posts()).toBe(0);
+});

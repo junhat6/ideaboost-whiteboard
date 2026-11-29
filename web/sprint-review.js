@@ -1,7 +1,7 @@
 // スプリントレビューのスライド用まとめ（読み取りだけ）。
 // ボードで表示中の PBI と、その下の作業 Issue から、PBI 一覧（#番号と SP）・
 // ベロシティ・デモゴール・残ったタスクをまとめ、スライドと Markdown へ貼れる形でコピーする。
-// GitHub へは何も書かない。理由は人が書き、このタブの中だけに残る。
+// GitHub へは何も書かない。理由と反省（良かったこと / 次に変えること）は人が書き、このタブの中だけに残る。
 // 前回のベロシティはサーバーが終わった Sprint から読んで埋める。読めなければ人が書く。
 // 残りの見積時間（PBI ごと・担当者別）はボードの PBI 行・担当者候補と同じ値を受け取って写すだけ。
 
@@ -158,10 +158,16 @@ const cell = (s) =>
 const heading = (m) =>
   `${m.sprint || "スプリント"} レビュー${m.period ? `（${m.period}）` : ""}`;
 
-/** @param {ReturnType<typeof reviewModel>} m @param {{previous?: string, reasons?: Map<string,string>}} notes */
+// スライドの最後の 1 枚「反省」。2 欄とも人が書く。見出しの順は画面・HTML・Markdown で同じ。
+const REFLECTION = [
+  ["good", "良かったこと"],
+  ["change", "次に変えること"],
+];
+
+/** @param {ReturnType<typeof reviewModel>} m @param {{previous?: string, reasons?: Map<string,string>, history?: any[], reflection?: {good?: string, change?: string}}} notes */
 export function reviewMarkdown(
   m,
-  { previous = "", reasons = new Map(), history = [] } = {},
+  { previous = "", reasons = new Map(), history = [], reflection = {} } = {},
 ) {
   const out = [`## ${heading(m)}`, ""];
   const trend = trendText(history);
@@ -213,6 +219,12 @@ export function reviewMarkdown(
       out.push("", `（${PEOPLE_NOTE}）`, "");
     }
   }
+  out.push("### 反省", "");
+  for (const [key, label] of REFLECTION) {
+    const text = (reflection[key] || "").trim();
+    // 複数行はそのまま段落として残す（行頭の記号は人が書いた Markdown として扱う）。
+    out.push(`#### ${label}`, "", text || "（記入）", "");
+  }
   return out.join("\n").trimEnd() + "\n";
 }
 
@@ -244,7 +256,7 @@ const lines = (s) => escHtml(s).replace(/\n/g, "<br>");
 /** スライドに貼ると表になる HTML（クリップボード用。画面には挿入しない）。 */
 export function reviewHtml(
   m,
-  { previous = "", reasons = new Map(), history = [] } = {},
+  { previous = "", reasons = new Map(), history = [], reflection = {} } = {},
 ) {
   const trend = trendText(history);
   const rows = m.pbis
@@ -281,13 +293,17 @@ export function reviewHtml(
               .join("")}</tbody></table><p>（${PEOPLE_NOTE}）</p>`
           : "<p>なし</p>"
       }`;
+  const reflected = `<h3>反省</h3>${REFLECTION.map(([key, label]) => {
+    const text = (reflection[key] || "").trim();
+    return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
+  }).join("")}`;
   return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
     m,
   )
     .map((h) => `<th>${escHtml(h)}</th>`)
     .join(
       "",
-    )}</tr></thead><tbody>${rows}</tbody></table><h3>デモゴールと受け入れ基準</h3>${goals}<h3>残ったタスク</h3>${left}${people}`;
+    )}</tr></thead><tbody>${rows}</tbody></table><h3>デモゴールと受け入れ基準</h3>${goals}<h3>残ったタスク</h3>${left}${people}${reflected}`;
 }
 
 const el = (tag, props = {}, ...children) => {
@@ -308,7 +324,7 @@ const link = (url, text) =>
  * まとめを dialog の中へ描く。文字はすべて textContent で入れ、本文の HTML は解釈しない。
  * @param {HTMLElement} root
  * @param {ReturnType<typeof reviewModel>} m
- * @param {{previous: {value: string}, reasons: Map<string,string>}} notes 人が書く欄（タブの中だけ）
+ * @param {{previous: {value: string}, reasons: Map<string,string>, reflection: {good: string, change: string}}} notes 人が書く欄（タブの中だけ）
  */
 export function renderReview(root, m, notes) {
   const stat = (label, value, hint = "") =>
@@ -441,6 +457,27 @@ export function renderReview(root, m, notes) {
         ),
       )
     : el("p", { class: "review-unset" }, "残ったタスクはありません");
+  const reflection = el(
+    "div",
+    { class: "review-reflection" },
+    ...REFLECTION.map(([key, label]) => {
+      const area = el("textarea", {
+        id: `review-reflection-${key}`,
+        rows: 3,
+        value: notes.reflection[key] || "",
+        "data-review-reflection": key,
+      });
+      area.addEventListener("input", () => {
+        notes.reflection[key] = area.value;
+      });
+      return el(
+        "label",
+        { class: "review-reflection-field" },
+        el("span", { class: "review-stat-label" }, label),
+        area,
+      );
+    }),
+  );
   root.replaceChildren(
     stats,
     el("p", {
@@ -486,6 +523,8 @@ export function renderReview(root, m, notes) {
             : null,
         ].filter(Boolean)
       : []),
+    el("h3", {}, "反省"),
+    reflection,
   );
 }
 

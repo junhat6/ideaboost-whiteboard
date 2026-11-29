@@ -136,6 +136,34 @@ test("markdown carries PBI numbers, SP, demo goals and the reasons people wrote"
   );
 });
 
+// 反省はスライドの最後の 1 枚。人が書いた 2 欄を Markdown と HTML の末尾に入れ、空なら（記入）と出す。
+test("reflection lands at the end of both copies and reads （記入） when empty", () => {
+  const m = reviewModel({
+    lanes: [lane("p1", 12)],
+    tasks: [task("t30", "p1")],
+    points: () => 5,
+    goal,
+    sprint: "Sprint 12",
+  });
+  const reflection = { good: "毎日デモできた\n<b>早めの共有</b>", change: "" };
+  const md = reviewMarkdown(m, { reflection });
+  assert.match(
+    md,
+    /### 反省\n\n#### 良かったこと\n\n毎日デモできた\n<b>早めの共有<\/b>\n\n#### 次に変えること\n\n（記入）\n$/,
+  );
+  const html = reviewHtml(m, { reflection });
+  assert.match(
+    html,
+    /<h3>反省<\/h3><h4>良かったこと<\/h4><p>毎日デモできた<br>&lt;b&gt;早めの共有&lt;\/b&gt;<\/p><h4>次に変えること<\/h4><p>（記入）<\/p>$/,
+  );
+  const empty = reviewMarkdown(m);
+  assert.match(
+    empty,
+    /#### 良かったこと\n\n（記入）\n\n#### 次に変えること\n\n（記入）\n$/,
+  );
+  assert.match(reviewHtml(m), /<h4>良かったこと<\/h4><p>（記入）<\/p>/);
+});
+
 // 残りの見積時間はボードの PBI 行・担当者候補の値を写すだけ。見積が使えないときは列も節も出さず
 // （0h と断定しない）、確認できない人は値で並べずに「確認できません」と書く。
 test("remaining hours per PBI and per person appear only when estimates are available", () => {
@@ -181,7 +209,7 @@ test("remaining hours per PBI and per person appear only when estimates are avai
   assert.match(md, /\| #2 \| PBI 2 \| 3 \| 作業中 \| 0\/0 \| — \|/);
   assert.match(
     md,
-    /### 担当者別の残り（見積）\n\n- 担当B: 残り 6\.25h（未見積 2件）\n- 担当A: 残り 2h\n- 担当C: 確認できません\n\n（複数担当の作業は各人に全量を数える）\n$/,
+    /### 担当者別の残り（見積）\n\n- 担当B: 残り 6\.25h（未見積 2件）\n- 担当A: 残り 2h\n- 担当C: 確認できません\n\n（複数担当の作業は各人に全量を数える）\n\n### 反省\n/,
   );
   const html = reviewHtml(m);
   assert.match(html, /<th>残り h<\/th>/);
