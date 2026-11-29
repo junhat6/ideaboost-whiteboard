@@ -75,7 +75,10 @@ test("Y で前の学校日から動いた・完了・追加の付箋に印を付
   expect(
     await page
       .locator(".board-head .daily-summary")
-      .evaluate((n) => n.scrollWidth <= n.clientWidth),
+      .evaluate(
+        (n) =>
+          n.scrollWidth <= n.clientWidth && n.scrollHeight <= n.clientHeight,
+      ),
   ).toBe(true);
   await expect(card(page, "t0-1-0").locator(".estimate-value")).toHaveText(
     "1h",

@@ -4901,12 +4901,19 @@ main > #board-scroll {
   border-radius: 0;
   background: transparent;
   min-width: 0;
+  /* 見出しは 44px。フォント差で 1 行に入らない環境でも 2 行までで全文を見せる。 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  line-height: 12px;
   font-size: 11px;
   font-weight: 600;
   color: var(--accent);
+}
+.board-head .cell > .daily-summary[hidden] {
+  display: none;
 }
 .daily-summary[hidden] {
   display: none;
