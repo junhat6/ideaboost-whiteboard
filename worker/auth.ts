@@ -24,6 +24,39 @@ export interface AuthConfig {
    * 読み取り専用の主体 `service:ci-smoke` として通す（どの要求を許すかは Worker が絞る）。
    */
   ACCESS_SERVICE_TOKEN_CLIENT_ID?: string;
+  /**
+   * メンバー対応表（runbook 6 章）。secret に JSON で置く: `{"<メンバーのキー>": ["<メール>", …]}`。
+   * 1 人が複数のメールでログインしても、同じ主体 `member:<キー>` にそろえる（付箋の作者・要求 ID・レート制限の単位）。
+   * 置かれていれば、許可するメールはこの表から決まる（ALLOWED_EMAILS も置かれていれば、両方にある人だけ）。
+   * 形が誤っていれば、チームモードの全ルートを 503 で閉じる（fail closed）。
+   */
+  MEMBER_DIRECTORY?: string;
+}
+/** メンバーのキー。GitHub の login と同じ形（英小文字・数字・ハイフン、39 文字まで）。 */
+const MEMBER_KEY = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/;
+/** 対応表を「メール → メンバーのキー」に引き直す。形が誤っていれば null（呼び出し側で 503）。 */
+export function parseMemberDirectory(raw: string): Map<string, string> | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const byEmail = new Map<string, string>();
+  for (const [key, emails] of Object.entries(value)) {
+    if (!MEMBER_KEY.test(key) || !Array.isArray(emails) || !emails.length)
+      return null;
+    for (const email of emails) {
+      if (typeof email !== "string") return null;
+      const normalized = email.trim().toLowerCase();
+      // 1 つのメールが 2 人に属すると、どちらの主体か決められない。
+      if (!/^[^\s@,]+@[^\s@,]+$/.test(normalized) || byEmail.has(normalized))
+        return null;
+      byEmail.set(normalized, key);
+    }
+  }
+  return byEmail.size ? byEmail : null;
 }
 /** CI の service token の主体。メンバーの ID（Access の sub）と混ざらない固定値。 */
 export const SERVICE_PRINCIPAL = "service:ci-smoke";
@@ -47,12 +80,17 @@ export async function authenticate(
     .split(",")
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
+  const directory =
+    env.MEMBER_DIRECTORY === undefined
+      ? undefined
+      : parseMemberDirectory(env.MEMBER_DIRECTORY);
   if (
     !domain ||
     !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(domain) ||
     !env.ACCESS_AUD ||
     !env.APP_ORIGIN ||
-    !allowed.length
+    directory === null ||
+    (!allowed.length && !directory)
   ) {
     throw new AccessError(503, "access_not_configured");
   }
@@ -114,7 +152,13 @@ export async function authenticate(
     !payload.sub
   )
     throw new AccessError(401, "invalid_access_token");
-  if (!allowed.includes(payload.email.toLowerCase()))
+  const email = payload.email.toLowerCase();
+  if (allowed.length && !allowed.includes(email))
     throw new AccessError(403, "member_not_allowed");
-  return { id: payload.sub, email: payload.email.toLowerCase() };
+  if (directory) {
+    const key = directory.get(email);
+    if (!key) throw new AccessError(403, "member_not_allowed");
+    return { id: `member:${key}`, email };
+  }
+  return { id: payload.sub, email };
 }

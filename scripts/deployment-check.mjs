@@ -6,7 +6,10 @@ import { pathToFileURL } from "node:url";
 
 const repository = "junhat6/ideaboost-whiteboard";
 const account = "29a0469ba7d11f29ac94e3ed41f388a8";
-const host = "ideaboost-whiteboard.ideaboost-whiteboard.workers.dev";
+// ログイン必須化（Cloudflare Access）の後の本番。Access の managed OAuth は workers.dev では使えない前提のため、
+// 自分のドメインのサブドメインに載せる（#10）。旧 workers.dev は移行期間の public-temporary（旧 path）だけ。
+const host = "ideaboost.junhat6.com";
+const legacyHost = "ideaboost-whiteboard.ideaboost-whiteboard.workers.dev";
 const assets = [
   "index.html",
   "app.js",
@@ -33,13 +36,15 @@ export function productionBase(raw) {
   }
   if (
     url.protocol !== "https:" ||
-    url.host !== host ||
     url.username ||
     url.password ||
     url.search ||
     url.hash ||
-    // 移行期間は旧 public path とルート（ログイン必須化の後）の両方を受け入れる（runbook 4.4）。
-    !(url.pathname === "/" || /^\/b\/[a-f0-9]{48}\/$/.test(url.pathname))
+    // 移行期間は「旧ホストの旧 public path」と「新ホストのルート（ログイン必須）」の両方を受け入れる（runbook 4.4）。
+    !(
+      (url.host === host && url.pathname === "/") ||
+      (url.host === legacyHost && /^\/b\/[a-f0-9]{48}\/$/.test(url.pathname))
+    )
   )
     throw new Error("Production URL does not match the approved Worker path");
   return url;

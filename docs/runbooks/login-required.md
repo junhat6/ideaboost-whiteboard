@@ -1,10 +1,15 @@
 # 手順書: アプリ全体のログイン必須化（Cloudflare Access）
 
 - 対象 Issue: #10（ログイン必須化）、#8（チーム付箋。リモート MCP の前提）
-- 状態（2026-11-25 更新）: オーナー方針で**ログイン必須化と本番 MCP の開放は承認済み**。権限があれば agent も進めてよい（[../loop/README.md](../loop/README.md)）。
-  - 済み: 2 章 (1) のコード変更（スモークの両対応・service token の読み取り専用分岐・旧 path の 308 転送）と、8.4 の 1（本番の `MCP_LIMITER` とフラグ）。付箋の棚は本番で有効（ADR 016）。
-  - **止まっている所: (2) の A1。** 本番アカウントで Zero Trust（Access）が未有効。無料プラン（teams_free）の有効化を agent から申し込んだが確認で拒否され、wrangler の権限にも Access が無い。人が dashboard で Zero Trust を有効にする（無料）と、A2 以降へ進める。
-  - 有料契約はしない。
+- 状態（2026-11-30 更新）: オーナー方針で**ログイン必須化と本番 MCP の開放は承認済み**。権限があれば agent も進めてよい（[../loop/README.md](../loop/README.md)）。
+  - 済み: 2 章 (1) のコード変更、8.4 の 1。Zero Trust の Free プラン（オーナーが有効化）。本番 Worker への新ホストのカスタムドメインの付与（public-temporary の間は新ホストは 403 で閉じる）。
+  - 決めたこと（#10 のオーナーの答えを受けて agent が決定。理由は各章）:
+    - 本番は**自分のドメインのサブドメイン**（`scripts/deployment-check.mjs` の `host`）に載せる。workers.dev では managed OAuth が使えない前提のため（8 章）。旧 workers.dev は移行期間の転送だけ（5 章）
+    - 旧 URL の転送は **2 週間**（2026-12-14 まで）。その後に `LEGACY_PUBLIC_PATH` と workers.dev を外す（別 Issue）
+    - メンバー対応表（6 章）は**ログイン必須化と同時に入れる**。正本は Access のグループ（1 人 1 グループ）
+    - Access のセッションは **1 週間**（`168h`）
+  - 設定は `scripts/access-admin.mjs`（3.0）で agent が流す。**止まっている所:** wrangler の OAuth には Access の権限が無い（`wrangler login` の scope にも無い）。オーナーが 3.0 の API token を発行し、キーチェーンに入れる
+  - 有料契約はしない（Zero Trust の Free は 50 人まで）。
 - 関連: [../OPERATIONS.md](../OPERATIONS.md)（public-temporary の承認と境界）、[../ACTIONS-DEPLOYMENT.md](../ACTIONS-DEPLOYMENT.md)（CI 配信経路）、[../RELEASE.md](../RELEASE.md)（昇格の流れ）
 
 この文書には、メールアドレス・本番 URL・公開 path・アカウント ID・秘密の値を**書かない**（リポジトリは公開）。値が必要な所は `<…>` で置き、実際の値は Cloudflare と GitHub の設定画面にだけ置く。
@@ -71,6 +76,27 @@ AGENTS.md の「外部認証設定、秘密の移行、権限拡張、有料契�
 ## 3. Access アプリとポリシーの作り方（A1・A2）
 
 最小構成は「One-time PIN だけ・Access アプリ 1 つ・ポリシー 2 つ」。画面の名前は変わることがあるので、作業の日に Cloudflare の docs で確かめる。
+
+### 3.0 agent が Access を設定するための API token（オーナーが 1 回だけ）
+
+`wrangler login` の scope には Access が無い（wrangler 4.152 の `wrangler login --scopes-list` で確認）。そのため、Access だけを触れる API token をオーナーが発行し、agent の手元のキーチェーンに入れる。値は agent に渡さない（チャット・ファイル・引数に出さない）。
+
+1. Cloudflare ダッシュボード → 右上のアイコン → **My Profile → API Tokens → Create Token → Custom token の Get started**
+2. Token name: `ideaboost-access-admin`
+3. Permissions（すべて **Account**、本番 Worker のあるアカウント）:
+   - `Access: Apps and Policies` → **Edit**（Access アプリとポリシー）
+   - `Access: Service Tokens` → **Edit**（CI 用 service token の作成と更新）
+   - `Access: Organizations, Identity Providers, and Groups` → **Edit**（team domain の読み取り、One-time PIN の有効化、メンバーのグループの読み取り）
+4. Account Resources: Include → 本番 Worker のあるアカウントだけ。Zone は付けない。TTL は 1 年以内
+5. 作成後に表示された値を、ターミナルで次を実行して貼る（値は画面にもシェル履歴にも残らない）
+
+   ```sh
+   security add-generic-password -a ideaboost -s ideaboost-cloudflare-access -w
+   ```
+
+Workers の権限を足さない理由: Worker の secret とカスタムドメインは、agent の既存の `wrangler login` で足りる。token の被害範囲を Access の設定だけに絞る。
+
+その後は agent が `node scripts/access-admin.mjs apply` を流す。何度流しても同じ結果になる（OTP・service token・ポリシー 2 つ・Access アプリ・Worker の secret `ACCESS_TEAM_DOMAIN`・`ACCESS_AUD`・`ACCESS_SERVICE_TOKEN_CLIENT_ID`・`MEMBER_DIRECTORY`）。service token の Client Secret は、作った応答から GitHub の production environment の secret とキーチェーンへ直接渡す。
 
 ### 3.1 Zero Trust の組織とログイン方法（A1）
 
@@ -140,7 +166,7 @@ service token で通った要求にも Access は `Cf-Access-Jwt-Assertion` を�
 
 | 案 | 内容 | 評価 |
 | --- | --- | --- |
-| **A. 移行期間だけ 308 で転送する（推奨）** | チームモードで、旧 path 以下への GET をルートの同じ相対位置へ 308 で転送する。移行期間（例: 2 Sprint）の後に転送を消す | ブックマークが切れない。告知を見落とした人も迷わない |
+| **A. 移行期間だけ 308 で転送する（採用）** | チームモードで、旧ホストの旧 path 以下への GET を、**新ホストの**ルートの同じ相対位置へ 1 回の 308 で転送する。移行期間（2 週間、2026-12-14 まで）の後に転送を消す | ブックマークが切れない。転送は 1 回で、旧ホストのルートを経由しない |
 | B. 告知だけ | 切り替えの前に新しい URL を伝え、旧 URL は 404 | コードは最小。告知を見ていない人が「壊れた」と感じる |
 
 推奨は A ＋ 告知（転送があっても、新しい URL へのブックマークの付け直しは告知する）。
@@ -148,7 +174,7 @@ service token で通った要求にも Access は `Cf-Access-Jwt-Assertion` を�
 ### 転送しても安全な理由
 
 - 旧 path は「知っていれば匿名で編集できる」という**能力そのもの**だった。チームモードでは、その能力が消える。旧 path を知っていても、Access のログインと許可一覧を通らない限り、Worker に要求が届かない
-- Access はホスト全体を守るので、転送元（旧 path）にも転送先（ルート）にも同じログインが掛かる。転送は認証を迂回する入口にならない
+- 旧ホスト（workers.dev）は Access の背後に置かない。旧ホストでは Worker が旧 path の GET だけを新ホストへ転送し、それ以外は 403（`hostname_not_allowed`）で、認証も API も呼ばない。転送先は Worker 変数の `APP_ORIGIN` に固定し、要求から作らない。転送先の新ホストは Access の背後なので、転送は認証を迂回する入口にならない
 - 転送は GET だけにする。POST は 308 で転送すると本文ごと再送されるため、旧 path への POST は 404 のままにする（保存の自動再送をしない規約）
 
 ### 転送の実装の注意（コード変更の要件）
@@ -165,27 +191,23 @@ service token で通った要求にも Access は `Cf-Access-Jwt-Assertion` を�
 
 | 層 | どこに置くか | 中身 |
 | --- | --- | --- |
-| 正本 | オーナーが管理するメンバー一覧（Preview 許可メンバーの一覧） | 人ごとの名前と、その人のアドレス全部 |
-| Access | 3.3 の members ポリシーの Include | 正本の全アドレス（人の区別は持たない） |
-| Worker | Worker の **secret**（名前案 `MEMBER_DIRECTORY`、JSON） | メンバーの固定キー（例 `member-a`）・表示名・アドレスの配列 |
+| 正本 | Access の**グループ**（Zero Trust → Access controls → Rule groups。古い画面では Access → Access Groups）。1 人 1 グループ、名前は `ideaboost:<メンバーのキー>` | Include の Emails に、その人のアドレス全部 |
+| Access | members ポリシー（`ideaboost-members`）の Include | 上のグループ全部（`access-admin.mjs apply` が付け直す） |
+| Worker | Worker の **secret** `MEMBER_DIRECTORY`（JSON `{"<キー>": ["<メール>", …]}`） | `apply` がグループから作る |
 
-- 表を git・クライアント・ログ・Issue に置かない。Worker の secret にだけ置く
-- Worker は届いたアドレスを表で引き、**メンバーの固定キー**を `x-verified-user-id` に入れる。表に無ければ 403（fail closed）。付箋の作者・赤ペンの署名・レート制限の単位は、この固定キーでそろえる
-- 表があれば `ALLOWED_EMAILS` は表から導ける。移行中は両方を検査し、両方に入っている人だけを通してもよい（二重管理は移行の間だけ）
-- 表の形を検査する単体試験は、合成の値（`member-a` と例示用のドメイン）だけで書く
+- メンバーのキーは、その人の GitHub の login（英小文字にする）。ボードの他の表示（Issue の担当者）と同じ名前でそろうため
+- 表を git・クライアント・ログ・Issue に置かない。Access のグループと Worker の secret にだけ置く
+- Worker は届いたアドレスを表で引き、`member:<キー>` を `x-verified-user-id` に入れる。表に無ければ 403、表が壊れていれば 503（fail closed）。付箋の作者・要求 ID・レート制限の単位は、この主体でそろう
+- 表があれば `ALLOWED_EMAILS` は要らない（置いてあれば、両方にある人だけを通す）
 
-この表のコード変更（`MEMBER_DIRECTORY`）は、ログイン必須化の必須条件ではない。v1 のログイン必須化は `ALLOWED_EMAILS` だけでも動く。作者の表示が要るチーム付箋（#8）と一緒に入れてもよい。
+グループを正本にする理由: オーナーが触る画面を Zero Trust の 1 か所にし、Access の許可と Worker の対応表が食い違わないようにする（どちらも同じグループから作る）。
 
 ### 誰が・どの順で更新するか
 
-メンバーの追加・削除・アドレスの変更は、オーナー（または承認を受けた人）が次の順で行う。
+1. オーナー: Zero Trust でグループを足す・直す・消す（退会なら、その人のセッションも取り消す）
+2. agent: `node scripts/access-admin.mjs apply`（ポリシーと `MEMBER_DIRECTORY` を付け直す）
 
-1. 正本の一覧を更新する
-2. Access の members ポリシーを更新する
-3. Worker の secret（`MEMBER_DIRECTORY`、移行中は `ALLOWED_EMAILS` も）を更新する
-4. 退会の場合は、Zero Trust の画面でその人のセッションを取り消す（セッションの長さが切れるまで待たない）
-
-追加のときは 1→2→3、削除のときも同じ順でよい。削除で 2 と 3 のどちらかが遅れても、もう片方が拒否する（二重の検査）。
+1 だけで止まっても安全側に倒れる。足したのに 2 が遅れれば、その人は Worker の 403 で入れない。消したのに 2 が遅れても、Access が入口で拒否する。
 
 ## 7. 切り戻し手順
 
