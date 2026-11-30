@@ -59,10 +59,13 @@ test("候補に担当の残り h と未見積を出し、対象外・管理外�
   await expect(page.locator(".pbi-title")).toHaveCount(6);
   await page.locator("#operations").click();
   await page.locator("#assignee-filter-trigger").click();
-  await expect(option(page, "other")).toContainText("残り 4.5h · 未見積 1件");
+  // 完了件数は未見積も含め、見送り・親作業・管理外を除く 4 件のうち完了 1 件（#78）。
+  await expect(option(page, "other")).toContainText(
+    "残り 4.5h · 未見積 1件 · 完了 1/4件",
+  );
   // tester: 管理中 6 PBI の 102 件から other へ移した 5 件を除く 97 件（p0[5] は共同担当で残る）。
   // 完了は 24 件から移した p0[13] を除く 23 件。残り 74 件 = 73 件×1h + p0[5] の 2h = 75h。
-  await expect(option(page, "tester")).toContainText("残り 75h");
+  await expect(option(page, "tester")).toContainText("残り 75h · 完了 23/97件");
   await expect(option(page, "tester")).not.toContainText("未見積");
   // 全員の行には添えない。
   await expect(
@@ -106,6 +109,7 @@ test("見積が公開確認できない間・値の未取得がある人には�
   await expect(option(page, "tester")).toContainText("残り");
   await expect(option(page, "other")).toBeVisible();
   await expect(option(page, "other")).not.toContainText("残り");
+  await expect(option(page, "other")).not.toContainText("完了");
 });
 
 test("再取得で残り h だけ変わっても、開いている候補一覧を閉じずに書き換える", async ({
@@ -127,6 +131,6 @@ test("再取得で残り h だけ変わっても、開いている候補一覧�
   // 定期同期と同じ経路（window の focus）で読み直す。候補一覧の focus は動かさない。
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect.poll(f.reads).toBeGreaterThan(before);
-  await expect(option(page, "other")).toContainText("残り 6h");
+  await expect(option(page, "other")).toContainText("残り 6h · 完了 0/1件");
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
 });

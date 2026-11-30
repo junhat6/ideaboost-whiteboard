@@ -693,7 +693,7 @@ function hoursOf(laneIds) {
 }
 // 担当者ごとの残りの見積時間（#52）。PBI 行と同じ対象・完了の定義で、管理中の PBI
 // （ページ外を含む。担当者の絞り込みと同じ範囲）の作業を数える。複数担当は各人に全量を数える。
-// done / tasks は同じ対象の完了件数 / 件数（まとめ用。候補の表示には使わない）。
+// done / tasks は同じ対象の完了件数 / 件数（候補の「完了 3/5件」#78 とレビュー用まとめ #76）。
 // 対象不明・値の未取得が 1 件でもある人は null（断定しない）。対象が無い人は入れない。
 function assigneeHours() {
   const result = new Map();
@@ -737,7 +737,8 @@ function assigneeHours() {
 }
 function assigneeHoursText(value) {
   if (!value) return "";
-  return `残り ${hoursText(value.remaining)}h${value.unestimated ? ` · 未見積 ${value.unestimated}件` : ""}`;
+  // 完了件数は未見積の作業も数える（#78）。残りと同じ 1 行に並べ、候補の高さを増やさない。
+  return `残り ${hoursText(value.remaining)}h${value.unestimated ? ` · 未見積 ${value.unestimated}件` : ""} · 完了 ${value.done}/${value.tasks}件`;
 }
 function paintLaneHours() {
   for (const badge of $("#board").querySelectorAll("[data-lane-hours]")) {
