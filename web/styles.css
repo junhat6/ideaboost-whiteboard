@@ -1123,6 +1123,32 @@ dialog dd {
 .pbi-option small {
   color: #73856a;
 }
+.pbi-option-text {
+  flex: 1;
+  min-width: 0;
+}
+/* プランニング（#109）: 候補ごとの SP と、選択中の合計・前回のベロシティ。 */
+.pbi-option-points {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.picker-plan {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.picker-plan .plan-unset {
+  color: var(--muted);
+  font-weight: 400;
+}
 .pbi-option:has(input:disabled) {
   opacity: 0.5;
 }

@@ -129,7 +129,9 @@ let includeClosed = readDisplayPreference(RECENT_CLOSED_KEY) === true,
 let pickerDraft = null,
   pickerScope = null,
   pickerLanes = [],
-  pickerMode = "manual";
+  pickerMode = "manual",
+  pickerPoints = null,
+  pickerSession = 0;
 function displayScope() {
   const s = state.scope || {};
   return JSON.stringify([
@@ -327,14 +329,18 @@ function setBoardRows(value) {
     root.focus({ preventScroll: true });
   return true;
 }
+function pickerSelectedIds() {
+  if (pickerMode !== "top") return pickerDraft || [];
+  const count = validTopCount($("#pbi-top-count").value)
+    ? Number($("#pbi-top-count").value)
+    : 0;
+  return pickerLanes.slice(0, count).map((l) => l.id);
+}
 function renderPicker() {
   const q = $("#pbi-search").value.trim().toLocaleLowerCase(),
     top = pickerMode === "top",
     validCount = validTopCount($("#pbi-top-count").value),
-    topCount = validCount ? Number($("#pbi-top-count").value) : 0,
-    selected = top
-      ? pickerLanes.slice(0, topCount).map((l) => l.id)
-      : pickerDraft,
+    selected = pickerSelectedIds(),
     ids = new Set(selected),
     missing = top
       ? []
@@ -361,10 +367,11 @@ function renderPicker() {
       )
       .map(
         (l) =>
-          `<label class="pbi-option"><input type="checkbox" data-select-pbi="${esc(l.id)}" ${ids.has(l.id) ? "checked" : ""} ${top ? "disabled" : ""}><span><small>${esc(issueLabel(l))}</small> ${esc(l.title)}${l.state === "CLOSED" ? ' <em class="pbi-closed-label">Close済み</em>' : ""}</span></label>`,
+          `<label class="pbi-option"><input type="checkbox" data-select-pbi="${esc(l.id)}" ${ids.has(l.id) ? "checked" : ""} ${top ? "disabled" : ""}><span class="pbi-option-text"><small>${esc(issueLabel(l))}</small> ${esc(l.title)}${l.state === "CLOSED" ? ' <em class="pbi-closed-label">Close済み</em>' : ""}</span>${pickerPointText(l) ? `<span class="pbi-option-points" data-picker-points="${esc(l.id)}">${esc(pickerPointText(l))}</span>` : ""}</label>`,
       )
       .join("") || "<p>一致するPBIはありません。</p>";
   renderClosedToggle();
+  renderPickerPlan(selected);
   $("#pbi-missing").innerHTML = missing.length
     ? "<p>選択済みですが現在の範囲にないPBIです。自動で別のPBIには置き換えません。</p>" +
       missing
@@ -374,6 +381,124 @@ function renderPicker() {
         )
         .join("")
     : "";
+}
+// プランニング（#109）: PBI を選びながら、選んだ PBI の SP 合計と前回のベロシティを並べる。
+// SP はボード読み取りに同梱された値（管理外の候補を含む view 全体）だけを使い、追加の読み取りはしない。
+// 公開確認済みの未設定（null）と、値が無い「確かめられない」を分け、後者があれば合計を断定しない。
+function capturePickerPoints() {
+  const values = state.storyPoints?.values;
+  if (
+    !adapter ||
+    !values ||
+    typeof values !== "object" ||
+    Array.isArray(values) ||
+    !Object.keys(values).length
+  )
+    return null;
+  const result = new Map();
+  for (const lane of state.lanes) {
+    if (lane.type !== "PBI" || !Number.isSafeInteger(lane.number)) continue;
+    // ボード上で書き換えた直後の値（同じ snapshot の確認済み値）を優先する。
+    const local =
+      pointsSnapshot === state && Object.hasOwn(pointsValues, lane.number)
+        ? pointsValues[lane.number]
+        : undefined;
+    const value =
+      local !== undefined
+        ? local
+        : Object.hasOwn(values, lane.number)
+          ? values[lane.number]
+          : undefined;
+    if (value === null || (typeof value === "number" && Number.isFinite(value)))
+      result.set(lane.id, value);
+  }
+  return result;
+}
+function pickerPointText(lane) {
+  if (!pickerPoints || !pickerPoints.has(lane.id)) return "";
+  const value = pickerPoints.get(lane.id);
+  return value === null ? "SP 未設定" : `${hoursText(value)} SP`;
+}
+function pickerPlan(selected) {
+  if (!pickerPoints) return null;
+  let total = 0,
+    unset = 0,
+    unknown = 0,
+    counted = 0;
+  for (const id of selected) {
+    const lane = pickerLanes.find((l) => l.id === id);
+    if (!lane) {
+      unknown++;
+      continue;
+    }
+    if (lane.type !== "PBI" || canceledLane(lane)) continue;
+    if (!pickerPoints.has(id)) {
+      unknown++;
+      continue;
+    }
+    const value = pickerPoints.get(id);
+    counted++;
+    if (value === null) unset++;
+    else total += value;
+  }
+  total = Math.round(total * 1000) / 1000;
+  const { state: loaded, sprints = [] } = reviewNotes.velocity;
+  // 直近の終わった Sprint（サーバーは新しい順）。SP 未設定の完了 PBI があれば値を断定しない。
+  const last = loaded === "ok" ? sprints[0] || null : null;
+  const velocity =
+    last &&
+    typeof last.velocity === "number" &&
+    Number.isFinite(last.velocity) &&
+    !last.unpointed
+      ? last.velocity
+      : null;
+  return { total, unset, unknown, counted, loaded, last, velocity };
+}
+function renderPickerPlan(selected) {
+  const box = $("#pbi-plan"),
+    plan = pickerPlan(selected);
+  box.hidden = !plan;
+  if (!plan) {
+    box.replaceChildren();
+    return;
+  }
+  const sum = plan.unknown
+    ? `選択中の SP: 確認できない PBI ${plan.unknown}件（合計は出しません）`
+    : `選択中 計 ${hoursText(plan.total)} SP${plan.unset ? `（SP 未設定 ${plan.unset}件）` : ""}`;
+  let previous;
+  if (plan.loaded === "loading") previous = "前回のベロシティ: 読み込み中…";
+  else if (plan.loaded !== "ok") previous = "前回のベロシティ: 取得できません";
+  else if (!plan.last)
+    previous = "前回のベロシティ: 終わった Sprint がありません";
+  else if (plan.velocity === null)
+    previous = `前回のベロシティ（${plan.last.title}）: ${
+      typeof plan.last.velocity === "number" && plan.last.unpointed
+        ? `${hoursText(plan.last.velocity)} SP・SP 未設定 ${plan.last.unpointed}件`
+        : "取得できません"
+    }`;
+  else {
+    const diff = Math.round((plan.total - plan.velocity) * 1000) / 1000;
+    // 未設定や確認できない PBI がある間は差を出さない（部分和との比較になるため）。
+    const delta =
+      plan.unknown || plan.unset || !plan.counted
+        ? ""
+        : diff === 0
+          ? "（同じ）"
+          : `（${diff > 0 ? "+" : "−"}${hoursText(Math.abs(diff))}）`;
+    previous = `前回のベロシティ ${hoursText(plan.velocity)} SP（${plan.last.title}）${delta}`;
+  }
+  const sumEl = document.createElement("span"),
+    prevEl = document.createElement("span");
+  sumEl.dataset.planTotal = "";
+  sumEl.textContent = sum;
+  prevEl.dataset.planVelocity = "";
+  prevEl.textContent = previous;
+  sumEl.classList.toggle("plan-unset", !!(plan.unknown || plan.unset));
+  prevEl.classList.toggle(
+    "plan-unset",
+    plan.loaded === "ok" && !!plan.last && plan.velocity === null,
+  );
+  box.replaceChildren(sumEl, prevEl);
 }
 function renderClosedToggle() {
   const box = $("#pbi-include-closed"),
@@ -408,6 +533,7 @@ async function toggleIncludeClosed(checked) {
     closedReloading = false;
     if (pickerDraft) {
       pickerLanes = clone(state.lanes);
+      pickerPoints = capturePickerPoints();
       renderPicker();
       $("#pbi-include-closed").focus();
     }
@@ -421,9 +547,23 @@ function openPicker() {
   pickerDraft = [...selection.ids];
   pickerMode = selection.mode;
   pickerLanes = clone(state.lanes);
+  pickerPoints = capturePickerPoints();
   $("#pbi-top-count").value = String(selection.topN);
   $("#pbi-search").value = "";
   renderPicker();
+  // 前回のベロシティはレビュー用まとめと同じ読み取り（5 分は使い回す）。SP が出せない間は読まない。
+  // 読み終えたら合計の行だけを描き直す（候補の一覧は描き直さず、フォーカスを奪わない）。
+  if (pickerPoints) {
+    const session = ++pickerSession;
+    const paint = () => {
+      if (pickerDraft && session === pickerSession)
+        renderPickerPlan(pickerSelectedIds());
+    };
+    void loadReviewVelocity()
+      .catch(() => {})
+      .finally(paint);
+    paint();
+  }
   $("#pbi-picker").showModal();
   (pickerMode === "top" ? $("#pbi-top-count") : $("#pbi-search")).focus();
   return true;
@@ -432,6 +572,8 @@ function clearPicker() {
   pickerDraft = null;
   pickerScope = null;
   pickerLanes = [];
+  pickerPoints = null;
+  pickerSession++;
   $("#pbi-options").replaceChildren();
   $("#pbi-missing").replaceChildren();
   $("#pbi-selection-error").textContent = "";
