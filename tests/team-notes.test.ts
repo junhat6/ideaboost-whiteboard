@@ -742,6 +742,79 @@ test("提案付箋は人が採用するまで通常の一覧に入らず、採�
   );
 });
 
+test("提案付箋に AI が添えた Why の下書きと関係する PBI は、採用で付箋のメモと PBI になり、却下で残らない", async () => {
+  const s = store();
+  const memo = "去年は電源が足りなかった。\r\n延長コードは 3 本要る。";
+  const proposed = await send(
+    s,
+    aiPost({ op: "propose", text: "電源を確認", memo, pbi: 12 }),
+  );
+  assert.equal(proposed.status, 200);
+  const p = proposed.body.proposal;
+  assert.equal(p.memo, "去年は電源が足りなかった。\n延長コードは 3 本要る。");
+  assert.equal(p.pbi, 12);
+  assert.deepEqual(
+    (await list(s)).proposals.map((n: any) => [n.memo, n.pbi]),
+    [[p.memo, 12]],
+  );
+  // 空のメモは付けない（無いのと同じ）。memo / pbi なしは今までどおり。
+  const blank = (
+    await send(s, aiPost({ op: "propose", text: "空のメモ", memo: "  " }))
+  ).body.proposal;
+  assert.equal("memo" in blank || "pbi" in blank, false);
+  const accepted = await send(s, humanPost({ op: "accept", id: p.id }));
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.note.memo, p.memo);
+  assert.equal(accepted.body.note.pbi, 12);
+  assert.equal(accepted.body.note.proposal, undefined);
+  const note = (await list(s)).notes.find((n: any) => n.id === p.id);
+  assert.deepEqual([note.memo, note.pbi], [p.memo, 12]);
+  // 採用後は人の付箋として、人がメモ・PBI を書き換えられる。
+  assert.equal(
+    (
+      await send(
+        s,
+        humanPost({ op: "pbi", id: p.id, rev: note.rev, pbi: null }),
+      )
+    ).status,
+    200,
+  );
+  const second = (
+    await send(s, aiPost({ op: "propose", text: "不要", memo: "理由", pbi: 3 }))
+  ).body.proposal;
+  await send(s, humanPost({ op: "reject", id: second.id }));
+  const after = await list(s);
+  assert.equal(
+    [...after.notes, ...after.proposals].some((n: any) => n.id === second.id),
+    false,
+  );
+});
+
+test("提案の不正な PBI・上限を超えたメモは付箋を作らずに検証エラーを返す", async () => {
+  const s = store();
+  for (const pbi of [0, -1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1])
+    assert.equal(
+      (await send(s, aiPost({ op: "propose", text: "提案", pbi }))).body.error,
+      "invalid_pbi",
+      String(pbi),
+    );
+  for (const memo of ["あ".repeat(MEMO_MAX + 1), 5, null])
+    assert.equal(
+      (await send(s, aiPost({ op: "propose", text: "提案", memo }))).body.error,
+      "invalid_memo",
+    );
+  assert.equal(
+    (
+      await send(
+        s,
+        aiPost({ op: "propose", text: "提案", memo: "あ".repeat(MEMO_MAX) }),
+      )
+    ).status,
+    200,
+  );
+  assert.equal((await list(s)).proposals.length, 1);
+});
+
 test("AI の書き込みも同じ requestId の再送は二重に適用せず、本文が違えば拒否する", async () => {
   const s = store();
   const body = (text: string) =>

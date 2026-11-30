@@ -60,7 +60,12 @@ const teamNotesSample = JSON.stringify({
     }),
     sampleNote("スポンサーへのお礼メール", 2),
   ],
-  proposals: [sampleNote("当日の受付係を決める", 100, { proposal: true })],
+  proposals: [
+    sampleNote("当日の受付係を決める", 100, {
+      proposal: true,
+      memo: "受付が決まっていないと、開場の 10 分前に人が足りなくなる。\n去年は受付が 1 人で列が伸びた。",
+    }),
+  ],
 });
 http
   .createServer(async (req, res) => {

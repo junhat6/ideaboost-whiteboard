@@ -11,12 +11,12 @@ AI ができるのは付箋に案を「付ける」ことだけ。採用・却�
 
 ## 道具（PR #23 の `worker/mcp.ts` と一致させる）
 
-| 道具 | 引数 | 返るもの |
-| --- | --- | --- |
-| `notes_list` | なし | `notes[]`（`id`・`text`・`done`・`suggestions[]`（`id`・`before`・`after`）・`attachments[]`（`id`・`kind`・`value`・`label?`・`state`）・人が Issue にした付箋だけ `issue`（`number`・`url`）・人が関係する PBI を付けた付箋だけ `pbi`（Issue 番号。題は GitHub で読む）・人が詳しいメモを書いた付箋だけ `memo`（複数行））と `proposals[]`（`id`・`text`） |
-| `note_suggest` | `requestId`・`id`・`before`・`after` | 付けた後の付箋（`note`）。再送なら `alreadyProcessed: true` |
-| `note_attach` | `requestId`・`id`・`kind`（`text` か `url`）・`value`・`label`（任意） | 付けた後の付箋（`note`）。再送なら `alreadyProcessed: true` |
-| `note_propose` | `requestId`・`text` | 出した提案付箋（`proposal`: `id`・`text`）。再送なら `alreadyProcessed: true` |
+| 道具           | 引数                                                                   | 返るもの                                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `notes_list`   | なし                                                                   | `notes[]`（`id`・`text`・`done`・`suggestions[]`（`id`・`before`・`after`）・`attachments[]`（`id`・`kind`・`value`・`label?`・`state`）・人が Issue にした付箋だけ `issue`（`number`・`url`）・人が関係する PBI を付けた付箋だけ `pbi`（Issue 番号。題は GitHub で読む）・人が詳しいメモを書いた付箋だけ `memo`（複数行））と `proposals[]`（`id`・`text`・AI が添えた `pbi?`・`memo?`） |
+| `note_suggest` | `requestId`・`id`・`before`・`after`                                   | 付けた後の付箋（`note`）。再送なら `alreadyProcessed: true`                                                                                                                                                                                                                                                                                                                               |
+| `note_attach`  | `requestId`・`id`・`kind`（`text` か `url`）・`value`・`label`（任意） | 付けた後の付箋（`note`）。再送なら `alreadyProcessed: true`                                                                                                                                                                                                                                                                                                                               |
+| `note_propose` | `requestId`・`text`・`memo`（任意）・`pbi`（任意）                     | 出した提案付箋（`proposal`: `id`・`text`・`pbi?`・`memo?`）。再送なら `alreadyProcessed: true`                                                                                                                                                                                                                                                                                            |
 
 - 結果は text の 1 行目が日本語の説明で、2 行目以降が JSON。失敗は `isError` 付きで、説明の末尾の括弧に理由のコード（例: `（note_conflict）`）が付く。
 - `id` は `notes_list` で得た `n_…` の値。`requestId` は英数字・`_`・`-` の 12〜80 文字。
@@ -29,7 +29,7 @@ AI ができるのは付箋に案を「付ける」ことだけ。採用・却�
 3. **依頼に応じて、次のどれかを付ける。**
    - **直し案**（「整理して」「赤ペンして」「分かりやすく」）: `note_suggest`。`before` には `notes_list` で読んだ今の本文を 1 文字も変えずに入れる。`after` は 1〜200 文字。済み（`done: true`）の付箋には付けられない。1 枚の付箋に、人が決めていない直し案は 5 件まで。
    - **成果の添付**（「遂行して」「やって」）: `note_attach`。`kind: "text"` なら文（2000 文字まで）、`kind: "url"` なら http/https の URL 1 本（2000 文字まで。利用者名・パスワード・空白を含めない）。`label` は 100 文字まで。済みの付箋にも付けられる。1 枚に採用待ち 5 件・残された 10 件まで。
-   - **足りない仕事の提案**（「分解して」「抜けている仕事は」）: `note_propose`。1 件 1〜200 文字で、1 回に 1 枚。採用待ちの提案付箋は全体で 20 件まで。
+   - **足りない仕事の提案**（「分解して」「抜けている仕事は」）: `note_propose`。1 件 1〜200 文字で、1 回に 1 枚。採用待ちの提案付箋は全体で 20 件まで。なぜ要るかが言えるなら `memo`（Why の下書き、2000 文字まで、複数行可）を、関係する PBI が分かるなら `pbi`（`notes_list` の `pbi` やボードの PBI の Issue 番号）を添える。人が採用すると付箋のメモと関係する PBI になり、Issue にする画面の Why・親 PBI の初期値になる（人が確かめて直す）。分からなければ付けない。
 4. **最後に、人に採否を頼む一言を返す。** 例: 「直し案を 2 件、提案付箋を 1 枚付けました。ボードの付箋の欄で採用か却下を選んでください。」何を付けたかを、付箋の本文の冒頭と道具名で短く示す。
 
 ## 規則

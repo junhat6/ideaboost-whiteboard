@@ -42,10 +42,10 @@ export interface TeamNote {
   issue?: NoteIssueLink;
   /**
    * 関係する PBI の Issue 番号（ADR 020）。番号だけを持ち、題はボード（GitHub が正本）から引く。
-   * 人だけが付け替え・外しをする。DO は GitHub を読まないので、PBI かどうかはここでは確かめない。
+   * 人だけが付け替え・外しをする（AI は提案付箋に初期値を添えられるだけ、#117）。DO は GitHub を読まないので、PBI かどうかはここでは確かめない。
    */
   pbi?: number;
-  /** 人が書く詳しいメモ（ADR 021）。一言とは別の複数行。AI は書き換えない。 */
+  /** 人が書く詳しいメモ（ADR 021）。一言とは別の複数行。AI は書き換えない（提案付箋に Why の下書きを添えられるだけで、人の採用で付箋のメモになる、#117）。 */
   memo?: string;
 }
 export interface NoteIssueLink {
@@ -169,7 +169,8 @@ type Op =
       value: string;
       label?: string;
     }
-  | { op: "propose"; text: string }
+  // AI は Why の下書き（memo）と関係する PBI を添えられる。人が採用するまで通常の付箋にならない。
+  | { op: "propose"; text: string; memo?: string; pbi?: number }
   // 人だけ: 付箋から作った Issue を結び付け、済みにする（ADR 019）。
   | { op: "issue"; id: string; number: number; url: string }
   // 人だけ: 関係する PBI の付け替え・外し（null）。rev で競合を検出する（ADR 020）。
@@ -288,7 +289,19 @@ export function parseOp(data: unknown): Op | string {
     case "propose": {
       const text = normalizeText(d.text);
       if (text === null) return "invalid_text";
-      return { op: "propose", text };
+      let memo: string | null | undefined;
+      if (d.memo !== undefined) {
+        memo = normalizeMemo(d.memo);
+        if (memo === null) return "invalid_memo";
+      }
+      if (d.pbi !== undefined && !validPbi(d.pbi)) return "invalid_pbi";
+      return {
+        op: "propose",
+        text,
+        // 空のメモは付けない（無いのと同じ）。
+        ...(memo ? { memo } : {}),
+        ...(d.pbi !== undefined ? { pbi: d.pbi as number } : {}),
+      };
     }
     default:
       return "invalid_op";
@@ -424,6 +437,9 @@ export class TeamNotesStore {
           createdAt: at,
           updatedAt: at,
           proposal: true,
+          // 採用すると、そのまま付箋の pbi / memo になり、Issue 化の初期値になる（ADR 020・021）。
+          ...(op.pbi !== undefined ? { pbi: op.pbi } : {}),
+          ...(op.memo ? { memo: op.memo } : {}),
         };
         changed.push(note);
         next.proposals!.unshift(note.id);
