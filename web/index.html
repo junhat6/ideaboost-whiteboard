@@ -126,7 +126,31 @@
           >
             全画面</button
           ><button id="theme">配色切替</button
-          ><button id="about">連携について</button>
+          ><button id="about">連携について</button
+          ><button
+            id="present"
+            class="compact-icon present-toggle"
+            type="button"
+            aria-label="発表: PBI の 1 行を大きくする（S、↓↑ で送る）"
+            aria-pressed="false"
+            aria-keyshortcuts="S"
+            data-tooltip="発表: PBI の 1 行を大きくする（S、↓↑ で送る）"
+            hidden
+          >
+            <svg
+              viewBox="0 0 20 20"
+              width="18"
+              height="18"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+            >
+              <path d="M3 3.5h14M3 16.5h14" />
+              <rect x="2.5" y="6.5" width="15" height="7" rx="1.5" />
+            </svg>
+          </button>
           <div class="toolbar-context">
             <div id="current-sprint" class="current-sprint" hidden>
               <span
@@ -944,6 +968,15 @@
           >
           で前の人へ送ります。表示中の PBI
           に作業がある人だけを順に回り、最後の次は「全員」に戻ります。
+        </p>
+      </section>
+      <section class="help-section">
+        <h3>全画面で PBI を 1 つずつ発表する</h3>
+        <p>
+          全画面（<kbd>F</kbd>）の間に <kbd>S</kbd> で、話している PBI
+          の行を大きくし、ほかの行は題だけにします。<kbd>↓</kbd>
+          <kbd>↑</kbd> で次・前の PBI へ送り、もう一度 <kbd>S</kbd>
+          か全画面を抜けると元の見え方に戻ります。
         </p>
       </section>
       <section class="help-section">
