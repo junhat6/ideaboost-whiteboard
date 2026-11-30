@@ -1374,3 +1374,148 @@ export function velocityImageSvg(m, notes) {
   );
   return { markup: out.join(""), width: W, height: H };
 }
+
+// PBI 一覧と SP の表画像（#137）。スライドの「PBI 一覧と SP」を Markdown から体裁を整え直さずに貼るため、
+// まとめの PBI 一覧（Markdown の表）と同じ PBI・同じ SP を 1 枚の表に描き、完了した SP の合計を添える。
+// SP 未設定は「未設定」、確認できない SP は「—」で、どちらも合計に数えない（#68 と同じ数え方）。
+// 題が長い行は「…」で切り、表を画像の外へはみ出させない。白地の明るい配色（ボード画像と同じ）。
+export const PBI_TABLE_IMAGE_WIDTH = 1200;
+const pbiTablePalette = { done: "#1f7a4d", canceled: "#7b8290" };
+// 画像の「状態」は発表で読み上げる 3 択（完了・未完・見送り）。見送りは計画にも合計にも数えない。
+const doneText = (p) => (p.done ? "完了" : p.canceled ? "見送り" : "未完");
+
+/**
+ * @param {ReturnType<typeof reviewModel>} m
+ * @returns {{markup: string, width: number, height: number}}
+ */
+export function pbiTableImageSvg(m) {
+  const W = PBI_TABLE_IMAGE_WIDTH,
+    pad = 32,
+    top = 112,
+    headHeight = 44,
+    rowHeight = 48,
+    numberWidth = 100,
+    spWidth = 130,
+    stateWidth = 130,
+    titleWidth = W - pad * 2 - numberWidth - spWidth - stateWidth,
+    tableBottom = top + headHeight + rowHeight * m.pbis.length,
+    H = tableBottom + 108;
+  const x = {
+    number: pad,
+    title: pad + numberWidth,
+    sp: pad + numberWidth + titleWidth,
+    state: pad + numberWidth + titleWidth + spWidth,
+  };
+  const text = (tx, ty, size, weight, fill, value, extra = "") =>
+    `<text x="${tx}" y="${ty}" font-size="${size}" font-weight="${weight}" fill="${fill}" font-family="sans-serif"${extra}>${xml(value)}</text>`;
+  const middle = ' text-anchor="middle"';
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="${boardPalette.background}"/>`,
+    text(
+      pad,
+      50,
+      26,
+      700,
+      boardPalette.ink,
+      `${m.sprint || "スプリント"} PBI 一覧${m.period ? `（${m.period}）` : ""}`,
+    ),
+    text(
+      pad,
+      84,
+      16,
+      400,
+      boardPalette.muted,
+      `PBI ${m.pbis.length}件（完了 ${m.donePbis}件）`,
+    ),
+    `<rect x="${pad}" y="${top}" width="${W - pad * 2}" height="${headHeight}" fill="${boardPalette.head}"/>`,
+    text(x.number + 14, top + 29, 17, 700, boardPalette.ink, "#"),
+    text(x.title + 14, top + 29, 17, 700, boardPalette.ink, "PBI"),
+    text(x.sp + spWidth / 2, top + 29, 17, 700, boardPalette.ink, "SP", middle),
+    text(
+      x.state + stateWidth / 2,
+      top + 29,
+      17,
+      700,
+      boardPalette.ink,
+      "状態",
+      middle,
+    ),
+  ];
+  m.pbis.forEach((p, r) => {
+    const y = top + headHeight + rowHeight * r,
+      base = y + 31;
+    const state = doneText(p);
+    out.push(
+      `<g data-pbi-row="${r}" data-number="${p.number ?? ""}" data-sp="${xml(spText(p))}" data-state="${state}">`,
+      `<rect x="${pad}" y="${y}" width="${W - pad * 2}" height="${rowHeight}" fill="${r % 2 ? boardPalette.lane : boardPalette.background}"/>`,
+      text(x.number + 14, base, 18, 700, boardPalette.ink, ref(p.number)),
+      text(
+        x.title + 14,
+        base,
+        18,
+        500,
+        p.canceled ? pbiTablePalette.canceled : boardPalette.ink,
+        fit(p.title, titleWidth - 28, 18).line,
+        ' data-pbi-title=""',
+      ),
+      text(
+        x.sp + spWidth / 2,
+        base,
+        18,
+        700,
+        p.sp === null ? boardPalette.muted : boardPalette.ink,
+        spText(p),
+        middle,
+      ),
+      text(
+        x.state + stateWidth / 2,
+        base,
+        18,
+        700,
+        p.done
+          ? pbiTablePalette.done
+          : p.canceled
+            ? pbiTablePalette.canceled
+            : boardPalette.muted,
+        state,
+        middle,
+      ),
+      "</g>",
+    );
+  });
+  const grid = [];
+  for (let r = 0; r <= m.pbis.length; r++) {
+    const y = top + headHeight + rowHeight * r;
+    grid.push(`<line x1="${pad}" x2="${W - pad}" y1="${y}" y2="${y}"/>`);
+  }
+  grid.push(`<line x1="${pad}" x2="${W - pad}" y1="${top}" y2="${top}"/>`);
+  for (const gx of [x.number, x.title, x.sp, x.state, W - pad])
+    grid.push(`<line x1="${gx}" x2="${gx}" y1="${top}" y2="${tableBottom}"/>`);
+  out.push(
+    `<g stroke="${boardPalette.line}" stroke-width="1">${grid.join("")}</g>`,
+    text(
+      pad,
+      tableBottom + 46,
+      22,
+      700,
+      boardPalette.ink,
+      `完了した SP の合計: ${m.spKnown ? `${m.completedSp} SP（計画 ${m.plannedSp} SP）` : UNKNOWN_SP}`,
+      ' data-pbi-total=""',
+    ),
+  );
+  const note = spNotes(m);
+  if (note)
+    out.push(
+      text(
+        pad,
+        tableBottom + 80,
+        15,
+        400,
+        boardPalette.muted,
+        `${note}は合計に数えない`,
+      ),
+    );
+  out.push("</svg>");
+  return { markup: out.join(""), width: W, height: H };
+}

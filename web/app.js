@@ -6673,6 +6673,7 @@ async function openSprintReview() {
   renderReviewVelocity();
   $("#sprint-review-copy").disabled = !lanes;
   $("#sprint-review-copy-board").disabled = !lanes;
+  $("#sprint-review-copy-pbis").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
   const model = reviewModel;
@@ -6767,7 +6768,7 @@ $("#sprint-review-copy").onclick = async () => {
     delete status.dataset.state;
   }, 4000);
 };
-// ボード（#118）とベロシティの推移（#125）を 1 枚の画像でコピーする。
+// ボード（#118）・ベロシティの推移（#125）・PBI 一覧（#137）を 1 枚の画像でコピーする。
 // ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。
 function copyReviewImage(model, image, done) {
   const status = $("#sprint-review-status");
@@ -6821,6 +6822,15 @@ $("#sprint-review-copy-velocity").onclick = () => {
     reviewModel,
     reviewModule.velocityImageSvg(reviewModel, reviewNotes),
     "ベロシティの推移を画像でコピーしました。スライドに貼り付けられます。",
+  );
+};
+// PBI 一覧と SP（#137）は、まとめの Markdown の PBI 一覧と同じ model から描く（通信しない）。
+$("#sprint-review-copy-pbis").onclick = () => {
+  if (!reviewModule || !reviewModel) return;
+  copyReviewImage(
+    reviewModel,
+    reviewModule.pbiTableImageSvg(reviewModel),
+    "PBI 一覧を画像でコピーしました。スライドに貼り付けられます。",
   );
 };
 $("#about").onclick = () => {

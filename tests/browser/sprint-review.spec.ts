@@ -897,3 +897,77 @@ test("velocity image waits for ended sprints and copies them oldest first with t
   );
   await expect(copy).toBeDisabled();
 });
+
+// PBI 一覧と SP を 1 枚の表画像でコピーする（#137）。キーボードで届き、Markdown の PBI 一覧と
+// 同じ PBI・SP を PNG でクリップボードへ入れる。SP 未設定は合計に数えない。拒否されたら成功と出さない。
+test("PBI table image is reachable by keyboard and copies the same PBIs and SP as the summary", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: 5, 3: 2, 4: 1, 5: 8, 6: null },
+  };
+  f.board.lanes[0].status = "完了";
+  f.board.lanes[5].status = "完了";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob: Blob) => {
+      if (blob.type.startsWith("image/svg"))
+        (window as any).pbiSvg = blob.text();
+      return create(blob);
+    };
+  });
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  const copy = dialog.getByRole("button", { name: "PBI 一覧を画像でコピー" });
+  await expect(copy).toBeEnabled();
+  // 画像コピーの並び（ボード → ベロシティ → PBI 一覧）を Tab でたどって届く。
+  await dialog
+    .getByRole("button", { name: "ベロシティを画像でコピー" })
+    .focus();
+  await page.keyboard.press("Tab");
+  await expect(copy).toBeFocused();
+  await page.keyboard.press("Enter");
+  const status = dialog.locator("#sprint-review-status");
+  await expect(status).toContainText("PBI 一覧を画像でコピーしました");
+  await expect(status).toHaveAttribute("data-state", "done");
+  const image = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await item.getType("image/png"));
+    return {
+      types: item.types,
+      width: bitmap.width,
+      svg: (await (window as any).pbiSvg) as string,
+    };
+  });
+  expect(image.types).toContain("image/png");
+  expect(image.width).toBe(2400);
+  const rows = [
+    ...image.svg.matchAll(/data-number="(\d+)" data-sp="([^"]*)"/g),
+  ].map(([, n, sp]) => `#${n} ${sp}`);
+  // まとめの PBI 一覧と同じ 6 件・同じ SP（#6 は未設定）。
+  const shown = await page
+    .locator(".pbi-title")
+    .evaluateAll((els) => els.length);
+  expect(rows).toHaveLength(shown);
+  expect(rows).toContain("#1 3");
+  expect(rows).toContain("#6 未設定");
+  // 完了は #1（3 SP）と #6（未設定）。未設定は合計に数えない。
+  expect(image.svg).toContain("完了した SP の合計: 3 SP（計画 19 SP）");
+  expect(image.svg).toContain("SP 未設定 1件は合計に数えない");
+  expect(f.posts()).toBe(before);
+
+  await page.evaluate(() => {
+    navigator.clipboard.write = () =>
+      Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await page.keyboard.press("Enter");
+  await expect(status).toContainText("画像をコピーできませんでした");
+  await expect(status).toHaveAttribute("data-state", "error");
+  await expect(status).not.toContainText("コピーしました");
+});
