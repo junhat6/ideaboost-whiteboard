@@ -162,6 +162,103 @@ test("previous velocity fills from ended sprints, keeps manual edits and never s
   expect(f.posts()).toBe(before);
 });
 
+// 途中で増えた作業（#82）: 現在 Sprint の開始以降に起票した PBI・タスクを件数と #番号で画面とコピーに出す。
+// 現在 Sprint が無いときは出さない。読み取りだけで GitHub へ書かない。
+test("review summary lists work created after the current sprint started and hides it without a current sprint", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const stamp = "2026-10-28T02:00:00.000Z";
+  await page.clock.install({ time: new Date(stamp) });
+  let sprintStatus: "current" | "none" = "current";
+  await page.route("**/api/current-sprint", (r) =>
+    r.fulfill({
+      json:
+        sprintStatus === "current"
+          ? {
+              ok: true,
+              status: "current",
+              checkedAt: stamp,
+              currentSprint: {
+                number: 10,
+                title: "Sprint 10",
+                startAt: "2026-10-27T15:00:00.000Z",
+                endAt: "2026-11-08T15:00:00.000Z",
+                policy: "sprint-v2-exclusive-jst",
+              },
+            }
+          : { ok: true, status: "none", currentSprint: null, checkedAt: stamp },
+    }),
+  );
+  const f = await setup(page, { customCurrentSprint: true });
+  for (const issue of [...f.board.lanes, ...f.board.tasks])
+    (issue as any).createdAt = "2026-10-20T00:00:00Z";
+  (f.board.lanes[1] as any).createdAt = "2026-10-28T01:00:00Z";
+  (f.board.tasks[0] as any).createdAt = "2026-10-27T15:00:00.000Z";
+  // 見送りの作業は増えた作業に数えない。
+  Object.assign(f.board.tasks[1], {
+    createdAt: "2026-10-28T01:00:00Z",
+    status: "見送り",
+  });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.locator("#operations").click();
+  await expect(page.locator("#current-sprint-label")).toHaveText(
+    "現在：Sprint 10",
+  );
+  const before = f.posts();
+  await page.locator("#sprint-review").click();
+  const dialog = page.locator("#sprint-review-dialog");
+  const added = dialog.locator("#review-added");
+  await expect(added).toContainText(
+    "途中で増えた作業 2件（PBI 1件・タスク 1件）",
+  );
+  await expect(added).toContainText(
+    "開始前に起票して途中で入れた作業は含まない",
+  );
+  await expect(
+    added.getByRole("link", { name: "#2", exact: true }),
+  ).toHaveAttribute("href", f.board.lanes[1].url);
+  await expect(
+    added.getByRole("link", { name: "#100", exact: true }),
+  ).toBeVisible();
+  await expect(
+    added.getByRole("link", { name: "#101", exact: true }),
+  ).toHaveCount(0);
+  await dialog.locator("#sprint-review-copy").click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "コピーしました",
+  );
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return {
+      text: await (await item.getType("text/plain")).text(),
+      html: await (await item.getType("text/html")).text(),
+    };
+  });
+  expect(copied.text).toContain(
+    "- 途中で増えた作業（Sprint 開始以降に起票）: 2件（PBI 1件・タスク 1件）: #2 #100",
+  );
+  expect(copied.html).toContain(
+    "途中で増えた作業（Sprint 開始以降に起票）: 2件",
+  );
+  await page.keyboard.press("Escape");
+
+  // 現在 Sprint が無ければ基準が無いので出さない（0件と断定しない）。
+  sprintStatus = "none";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.locator("#operations").click();
+  await expect(page.locator("#current-sprint-label")).toHaveText(
+    "現在のSprintなし",
+  );
+  await page.locator("#sprint-review").click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("#review-added")).toHaveCount(0);
+  expect(f.posts()).toBe(before);
+});
+
 // 残りの見積時間: ボードの PBI 行・担当者候補と同じ値を、まとめの表・担当者別・コピーへ写す。
 test("review summary copies remaining hours per PBI and per person matching the board", async ({
   page,

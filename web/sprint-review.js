@@ -5,6 +5,7 @@
 // 前回のベロシティはサーバーが終わった Sprint から読んで埋める。読めなければ人が書く。
 // PBI の担当者は PBI 自身の担当者を写すだけ（子 Task から推測しない）。
 // 残りの見積時間（PBI ごと・担当者別）と担当者別の完了件数は、ボードの PBI 行・担当者候補と同じ値を受け取って写すだけ。
+// 途中で増えた作業（#82）は Issue の作成日時が現在 Sprint の開始以降のものを数える。Sprint へ入れた時刻は GitHub から読めないため推測しない。
 
 const canceled = (t) =>
   t.status === "見送り" ||
@@ -26,8 +27,9 @@ const people = (t) =>
  * hours を渡さないとき（見積フィールドが無い・サンプル表示）は残り h の列も担当者別も出さない。
  * points は number（値）・null（公開確認済みの未設定）・undefined（読めていない）を返す。
  * 読めていない PBI を未設定に数えない。1 件でもあれば計画とベロシティは数字で断定しない（spKnown: false）。
+ * since は現在 Sprint の開始（ISO）。分からない（過去の Sprint・現在 Sprint なし）ときは渡さず、途中で増えた作業を出さない。
  * @param {{lanes: any[], tasks: any[], points: (lane: any) => number|null|undefined,
- *   goal: (body: string) => string, sprint?: string, period?: string, at?: string,
+ *   goal: (body: string) => string, sprint?: string, period?: string, at?: string, since?: string,
  *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
  *     people: {login: string, name: string, value: {remaining: number, unestimated: number, done?: number, tasks?: number}|null}[]}}} input
  */
@@ -39,6 +41,7 @@ export function reviewModel({
   sprint,
   period,
   at,
+  since,
   hours,
 }) {
   const pbis = lanes.map((lane) => {
@@ -79,6 +82,7 @@ export function reviewModel({
   const pointed = planned.filter((p) => p.sp !== null);
   const unknownSp = planned.filter((p) => p.spUnknown).length;
   return {
+    added: addedDuring(since, lanes, tasks),
     sprint: sprint || "",
     period: period || "",
     at: at || "",
@@ -100,6 +104,37 @@ export function reviewModel({
             a.name.localeCompare(b.name, "ja"),
         )
       : [],
+  };
+}
+
+// 見送り・取消を除いた表示中の PBI とその下の作業のうち、Sprint 開始以降に起票したもの（開始ちょうどを含む）。
+function addedDuring(since, lanes, tasks) {
+  const start = typeof since === "string" ? Date.parse(since) : NaN;
+  if (!Number.isFinite(start)) return null;
+  const ids = new Set(lanes.map((l) => l.id));
+  const items = [
+    ...lanes.filter((l) => !canceled(l)).map((l) => ({ kind: "PBI", i: l })),
+    ...tasks
+      .filter((t) => ids.has(t.lane) && !canceled(t))
+      .map((t) => ({ kind: "タスク", i: t })),
+  ];
+  const at = (i) =>
+    typeof i.createdAt === "string" ? Date.parse(i.createdAt) : NaN;
+  const added = items
+    .filter(({ i }) => at(i) >= start)
+    .map(({ kind, i }) => ({
+      id: i.id,
+      kind,
+      number: i.number ?? null,
+      title: i.title,
+      url: i.url || "",
+    }));
+  return {
+    items: added,
+    pbis: added.filter((a) => a.kind === "PBI").length,
+    tasks: added.filter((a) => a.kind === "タスク").length,
+    unknown: items.filter(({ i }) => !Number.isFinite(at(i))).length,
+    total: items.length,
   };
 }
 
@@ -149,6 +184,24 @@ const personHoursText = (v) =>
     ? `残り ${hoursNumber(v.remaining)}h${v.unestimated ? `（未見積 ${v.unestimated}件）` : ""}${finite(v.done) && finite(v.tasks) ? `・完了 ${v.done}/${v.tasks}件` : ""}`
     : "確認できません";
 const PEOPLE_NOTE = "複数担当の作業は各人に全量を数える";
+const ADDED_LABEL = "途中で増えた作業";
+const ADDED_NOTE =
+  "Sprint 開始以降に起票した PBI・タスク。開始前に起票して途中で入れた作業は含まない";
+// 「3件（PBI 1件・タスク 2件）」。起票日時を読めない作業が 1 件でもあれば「以上」を付けて断定しない。
+// 1 件も読めなければ件数を出さない（「0件以上」と貼らせない）。
+const addedCount = (a) =>
+  a.unknown && a.unknown === a.total
+    ? "確認できません"
+    : `${a.items.length}件${a.unknown ? "以上" : ""}`;
+const addedBreakdown = (a) =>
+  [
+    a.items.length ? `PBI ${a.pbis}件・タスク ${a.tasks}件` : "",
+    a.unknown ? `起票日時を確認できない ${a.unknown}件` : "",
+  ]
+    .filter(Boolean)
+    .join("・");
+const addedText = (a) =>
+  `${addedCount(a)}${addedBreakdown(a) ? `（${addedBreakdown(a)}）` : ""}${a.items.length ? `: ${a.items.map((i) => ref(i.number) || i.title).join(" ")}` : ""}`;
 const tableHeads = (m) => [
   "#",
   "PBI",
@@ -184,6 +237,11 @@ export function reviewMarkdown(
     `- 今回のベロシティ（完了した PBI の SP）: ${spTotal(m, m.completedSp)}`,
     `- 前回のベロシティ: ${previous.trim() ? `${previous.trim()} SP` : "（記入）"}`,
     ...(trend ? [`- これまでのベロシティ: ${trend}`] : []),
+    ...(m.added
+      ? [
+          `- ${ADDED_LABEL}（Sprint 開始以降に起票）: ${cell(addedText(m.added))}`,
+        ]
+      : []),
     "",
     "### PBI 一覧",
     "",
@@ -304,7 +362,7 @@ export function reviewHtml(
     const text = (reflection[key] || "").trim();
     return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
   }).join("")}`;
-  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
+  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（Sprint 開始以降に起票）: ${escHtml(addedText(m.added))}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
     m,
   )
     .map((h) => `<th>${escHtml(h)}</th>`)
@@ -374,6 +432,22 @@ export function renderReview(root, m, notes) {
       }),
     ),
   );
+  // 途中で増えた作業は数字の下に 1 行で #番号のリンクを並べる（スライドの「計画との差」に使う）。
+  const added = m.added
+    ? el(
+        "p",
+        { id: "review-added", class: "review-added" },
+        el("span", { class: "review-stat-label" }, ADDED_LABEL),
+        " ",
+        el("strong", {}, addedCount(m.added)),
+        addedBreakdown(m.added) ? `（${addedBreakdown(m.added)}）` : "",
+        ...m.added.items.flatMap((i) => [
+          " ",
+          link(i.url, ref(i.number) || i.title),
+        ]),
+        el("span", { class: "review-added-note" }, `${ADDED_NOTE}。`),
+      )
+    : null;
   const table = el(
     "table",
     { class: "review-table" },
@@ -500,6 +574,7 @@ export function renderReview(root, m, notes) {
       class: "review-trend",
       hidden: true,
     }),
+    ...(added ? [added] : []),
     el("h3", {}, "PBI 一覧"),
     table,
     el("h3", {}, "デモゴールと受け入れ基準"),
