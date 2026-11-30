@@ -964,6 +964,8 @@ function boardPoints() {
     : null;
 }
 function boardTotals() {
+  const chosen = $("#assignee-filter").value;
+  if (chosen) return assigneeTotals(chosen);
   const parts = [],
     labels = [];
   const points = boardPoints();
@@ -992,6 +994,28 @@ function boardTotals() {
         label: `表示中の PBI 全体: ${labels.join("、")}`,
       }
     : null;
+}
+// 担当者で絞り込んでいる間の見出し（#138）: A で送った人の担当分の残り h と完了件数。
+// デイリーで話す人の負荷を、閉じた選択肢を開かずに見るため。計算は候補の横の数字（#52/#78）と
+// 同じで、確かめられない人・対象の無い人は出さない（0 と断定しない）。SP は PBI 単位なので出さない。
+function assigneeTotals(login) {
+  const value = assigneeHours().get(login);
+  if (!value) return null;
+  const option = $("#assignee-filter").selectedOptions[0],
+    who =
+      login === UNASSIGNED
+        ? "未割り当て"
+        : `${option?.textContent?.trim() || login}の担当分`;
+  const remaining = `残り ${hoursText(value.remaining)}h${value.unestimated ? `（未見積 ${value.unestimated}件）` : ""}`;
+  return {
+    // 棚を開いた 1920 の見出し（約 145px）で「残り 850h（未見積 12件）」まで省略せず収めるため、
+    // 誰の分かは 2 行目に短く置き、名前は aria-label / title とツールバーの選択に任せる。
+    parts: [
+      remaining,
+      `${login === UNASSIGNED ? "未割り当て" : "担当分"} 完了 ${value.done}/${value.tasks}件`,
+    ],
+    label: `${who}（表示中の PBI 全体）: 見積時間 残り${hoursText(value.remaining)}時間${value.unestimated ? `（未見積 ${value.unestimated}件を含まない）` : ""}、完了 ${value.done}/${value.tasks}件`,
+  };
 }
 // PBI 列の見出しに置く。デイリーの集計を出している間は同じ場所をそちらへ譲る
 // （見出しは 44px で 2 つを並べると切れる。デイリーは明示的に ON にしたときだけ）。
