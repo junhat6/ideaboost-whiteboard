@@ -445,7 +445,7 @@ test("確認済み0件は明示ON時だけ通知し、0h・親・PBI・対象外
   await page.clock.install();
   await shortcut(page);
   await expect(page.locator("#announcement.visible")).toHaveText(
-    "未見積もりのタスクは0件です",
+    "未見積もりのタスクと受け入れ条件 未記入の PBI は0件です",
   );
   await expect(page.locator(".unestimated-highlight")).toHaveCount(0);
   await page.clock.fastForward(4600);
@@ -458,7 +458,7 @@ test("確認済み0件は明示ON時だけ通知し、0h・親・PBI・対象外
   await expect(page.locator("#announcement")).not.toHaveClass(/visible/);
   await shortcut(page);
   await expect(page.locator("#announcement.visible")).toHaveText(
-    "未見積もりのタスクは0件です",
+    "未見積もりのタスクと受け入れ条件 未記入の PBI は0件です",
   );
   expect(f.posts()).toBe(0);
   expect(f.burndownReads()).toBe(0);
@@ -527,7 +527,7 @@ test("読取中と取得失敗後は0件通知を出さない", async ({ page })
   await shortcut(page);
   await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#announcement")).not.toHaveText(
-    "未見積もりのタスクは0件です",
+    "未見積もりのタスクと受け入れ条件 未記入の PBI は0件です",
   );
   expect(f.posts()).toBe(0);
   expect(f.burndownReads()).toBe(0);
@@ -626,7 +626,7 @@ for (const metadata of [undefined, "true"]) {
     await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator(".unestimated-highlight")).toHaveCount(0);
     await expect(page.locator("#announcement")).not.toHaveText(
-      "未見積もりのタスクは0件です",
+      "未見積もりのタスクと受け入れ条件 未記入の PBI は0件です",
     );
     expect(f.posts()).toBe(0);
   });
@@ -783,6 +783,54 @@ test("Uの強調でSP未設定のPBI行だけに静的な枠を付け、0・未�
   expect(f.burndownReads()).toBe(0);
 });
 
+// #132: リファインメントで埋める欄を U 一つで見せる。#129 の「受け入れ条件 未記入」を出している
+// PBI の Demo goal 欄にも、SP 未設定と同じ静的な枠を付け、残っている間は 0 件と言わない。
+test("Uの強調で受け入れ条件 未記入のPBIのDemo goal欄だけに静的な枠を付け、残っている間は0件と言わない", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  for (const task of f.board.tasks) (task as any).estimateHours = 0;
+  f.board.lanes[1].body = "## 詳細\n受け入れ条件の見出しが無い";
+  f.board.lanes[2].body = "";
+  (f.board.lanes[2] as any).status = "見送り";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const goalCell = (i: number) => page.locator("#board .goal-cell").nth(i);
+  await expect(page.locator(".goal-missing-highlight")).toHaveCount(0);
+  const rect = () =>
+    goalCell(1)
+      .locator(".goal-text")
+      .evaluate((n) => JSON.stringify(n.getBoundingClientRect()));
+  const before = await rect();
+  const posts = f.posts();
+  await shortcut(page);
+  await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".goal-missing-highlight")).toHaveCount(1);
+  await expect(goalCell(1)).toHaveClass(/goal-missing-highlight/);
+  expect(
+    await goalCell(1).evaluate((cell) => getComputedStyle(cell).boxShadow),
+  ).toContain("inset");
+  await expect(goalCell(1)).toHaveCSS("animation-name", "none");
+  // 原文のある PBI・見送りの PBI には付けない。文字の位置は動かない。
+  await expect(goalCell(0)).not.toHaveClass(/goal-missing-highlight/);
+  await expect(goalCell(2)).not.toHaveClass(/goal-missing-highlight/);
+  expect(await rect()).toEqual(before);
+  await expect(page.locator("#announcement")).not.toHaveText(/0件です/);
+  await shortcut(page);
+  await expect(page.locator(".goal-missing-highlight")).toHaveCount(0);
+  // 本文に受け入れ条件を書き足すと、U の 0 件通知に含めて言い切れる。
+  f.board.lanes[1].body = "## 受け入れ条件\n- 一覧で絞り込める";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await shortcut(page);
+  await expect(page.locator("#announcement.visible")).toHaveText(
+    "未見積もりのタスクと受け入れ条件 未記入の PBI は0件です",
+  );
+  await expect(page.locator(".goal-missing-highlight")).toHaveCount(0);
+  expect(f.posts()).toBe(posts);
+  expect(f.burndownReads()).toBe(0);
+});
+
 test("SPを扱うボードの0件通知は、タスクとPBIの両方が0件のときだけ対象を分かる文言で出す", async ({
   page,
 }) => {
@@ -797,7 +845,7 @@ test("SPを扱うボードの0件通知は、タスクとPBIの両方が0件の�
   await expect(page.locator(".pbi-title")).toHaveCount(6);
   await shortcut(page);
   await expect(page.locator("#announcement.visible")).toHaveText(
-    "未見積もりのタスクと Story points 未設定の PBI は0件です",
+    "未見積もりのタスク、Story points 未設定・受け入れ条件 未記入の PBI は0件です",
   );
   await expect(page.locator(".points-unset-highlight")).toHaveCount(0);
   await shortcut(page);

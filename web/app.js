@@ -1376,6 +1376,28 @@ function paintPointsUnset() {
     } else if (!active) cue?.remove();
   }
 }
+// 受け入れ条件 未記入の PBI（#132）: U の強調を ON にしている間だけ、#129 の「未記入」を出している
+// Demo goal 欄に SP 未設定と同じ静的な枠を付ける。リファインメントで埋める欄を U 一つで全部見せるため。
+// 対象の判定は #129 の goalMissing と同じで、サンプル・共有スナップショット・見送り/取消には付けない。
+function paintGoalMissing() {
+  for (const cell of $("#board").querySelectorAll(".goal-cell")) {
+    const active =
+      highlightUnestimated &&
+      !!adapter &&
+      !snapshotPending &&
+      !!cell.querySelector(".goal-missing");
+    cell.classList.toggle("goal-missing-highlight", active);
+  }
+}
+// 表示中の PBI 行の受け入れ条件が全て書かれている（見送り・取消は問わない）。本文が未取得なら断定しない。
+function confirmedNoGoalMissing() {
+  return [...$("#board").querySelectorAll("[data-pbi-row]")].every((cell) => {
+    const lane = state.lanes.find((l) => l.id === cell.dataset.pbiRow);
+    if (!lane || lane.type !== "PBI") return false;
+    if (canceledLane(lane)) return true;
+    return typeof lane.body === "string" && !!goal(lane.body);
+  });
+}
 // 表示中の PBI 行の SP が全て確かめられ、未設定が無い。SP を扱わないボードでは問わない。
 function confirmedNoPointsUnset() {
   if (!pointsFeature()) return true;
@@ -1488,6 +1510,7 @@ function paintUnestimatedHighlights() {
     }
   }
   paintPointsUnset();
+  paintGoalMissing();
 }
 const dailyKinds = {
   added: { cue: "追加", label: "前の学校日の後に追加" },
@@ -5996,12 +6019,13 @@ $("#highlight-unestimated").onclick = () => {
   if (
     highlightUnestimated &&
     confirmedNoUnestimated() &&
-    confirmedNoPointsUnset()
+    confirmedNoPointsUnset() &&
+    confirmedNoGoalMissing()
   )
     announce(
       pointsFeature()
-        ? "未見積もりのタスクと Story points 未設定の PBI は0件です"
-        : "未見積もりのタスクは0件です",
+        ? "未見積もりのタスク、Story points 未設定・受け入れ条件 未記入の PBI は0件です"
+        : "未見積もりのタスクと受け入れ条件 未記入の PBI は0件です",
     );
 };
 $("#highlight-daily").onclick = () => {
