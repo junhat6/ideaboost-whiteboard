@@ -161,6 +161,16 @@
                 id="current-sprint-dates"
                 class="current-sprint-period"
               ></span>
+              <button
+                id="current-sprint-goal"
+                class="current-sprint-goal"
+                type="button"
+                aria-haspopup="dialog"
+                aria-keyshortcuts="G"
+                hidden
+              >
+                目標
+              </button>
             </div>
             <div
               id="type-legend"
@@ -919,6 +929,33 @@
       </div>
       <div id="issue-list"></div>
     </dialog>
+    <dialog
+      id="sprint-goal-dialog"
+      class="sprint-goal-dialog"
+      aria-labelledby="sprint-goal-heading"
+    >
+      <div class="dialog-top">
+        <h2 id="sprint-goal-heading">Sprint の目標</h2>
+        <button class="icon-button close-dialog" aria-label="目標を閉じる">
+          ×
+        </button>
+      </div>
+      <p id="sprint-goal-period" class="sprint-goal-period"></p>
+      <p id="sprint-goal-text" class="sprint-goal-text"></p>
+      <div class="sprint-goal-foot">
+        <p class="sprint-goal-source">
+          GitHub の milestone の説明をそのまま表示しています。
+        </p>
+        <a
+          id="sprint-goal-edit"
+          class="sprint-goal-edit"
+          target="_blank"
+          rel="noopener noreferrer"
+          hidden
+          >GitHub で書く ↗</a
+        >
+      </div>
+    </dialog>
     <dialog id="about-dialog" aria-labelledby="about-heading">
       <div class="dialog-top">
         <h2 id="about-heading">ボードの使い方</h2>
@@ -962,7 +999,11 @@
         </p>
       </section>
       <section class="help-section">
-        <h3>デイリーで話す人を送る</h3>
+        <h3>デイリーで目標を見て、話す人を送る</h3>
+        <p>
+          <kbd>G</kbd> で今の Sprint の目標（GitHub の milestone
+          の説明）を開きます。
+        </p>
         <p>
           <kbd>A</kbd> で担当者の絞り込みを次の人へ、<kbd>Shift</kbd>+<kbd
             >A</kbd

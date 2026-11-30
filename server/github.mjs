@@ -28,6 +28,7 @@ import {
   currentSprintAssignmentWindow,
   currentSprintSelection,
   sprintAssignmentWindow,
+  sprintGoal,
   validCatalogMilestone,
 } from "./sprint-boundary.mjs";
 import { endedSprints, sprintVelocity } from "./velocity.mjs";
@@ -580,6 +581,7 @@ export function createHandler({
                 hasAssignmentMetadata:
                   milestone.description?.includes("idea-boost-sprint:") ??
                   false,
+                goal: sprintGoal(milestone.description),
               }
             : {}),
         });

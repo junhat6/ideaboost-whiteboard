@@ -2020,6 +2020,70 @@ dialog dt,
   color: var(--muted);
   white-space: nowrap;
 }
+/* Sprint の目標（#119）。期間の横の小さな文字ボタン。G でも開く。 */
+.current-sprint-goal {
+  min-height: 0;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+}
+.current-sprint-goal[hidden] {
+  display: none;
+}
+/* デイリーの画面共有で読み上げるので、本文はボードより大きく、原文の改行を保つ。 */
+.sprint-goal-dialog {
+  width: min(760px, calc(100vw - 48px));
+  padding: 24px 32px 28px;
+}
+.sprint-goal-dialog h2 {
+  margin: 0;
+  font-size: 22px;
+}
+.sprint-goal-dialog .sprint-goal-period {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.sprint-goal-dialog .sprint-goal-text {
+  margin: 16px 0 0;
+  padding-left: 16px;
+  border-left: 4px solid var(--accent);
+  font-size: 18px;
+  line-height: 1.7;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sprint-goal-dialog .sprint-goal-text:not([data-state="goal"]) {
+  border-left-color: var(--line);
+  font-size: 15px;
+  color: var(--muted);
+}
+.sprint-goal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 20px;
+}
+.sprint-goal-dialog .sprint-goal-source {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.sprint-goal-edit {
+  font-size: 14px;
+}
+.sprint-goal-edit[hidden] {
+  display: none;
+}
 .type-legend {
   display: flex;
   align-items: center;
