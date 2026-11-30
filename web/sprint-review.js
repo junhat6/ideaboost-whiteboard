@@ -991,3 +991,218 @@ export function storeNotes(saved, key, notes, now) {
   entries.sort((a, b) => b.at - a.at);
   return { entries: entries.slice(0, SAVED_NOTES_LIMIT) };
 }
+
+// ボードの画像（#118）。スライドの「ボードのスクショ」を OS のスクリーンショットで切り抜かずに貼るため、
+// まとめと同じ PBI の集合 × ボードの状態列を 1 枚の SVG に描く（PNG への変換は burndown.js の svgToPng）。
+// ページ送り・担当者の絞り込み・全画面に関係なく、まとめに渡した全作業から描く。テーマに関係なく白地の明るい配色。
+export const BOARD_IMAGE_WIDTH = 1440;
+// 1 セルに並べる付箋の数（ボードの 4 枚/セル）。超えたら先頭の (上限 - 1) 件と「ほか N件」。
+export const BOARD_IMAGE_CELL = 4;
+const boardPalette = {
+  background: "#ffffff",
+  ink: "#182b49",
+  muted: "#475569",
+  line: "#c9d5e7",
+  lane: "#f2f6fc",
+  head: "#eef2f8",
+};
+// 付箋の色はボードと同じ Issue type の固定対応（Task 黄・競合調査 青・それ以外 灰）。
+const cardColor = (type) =>
+  type === "Task"
+    ? { fill: "#fbdf7f", stroke: "#8a7130" }
+    : type === "競合調査"
+      ? { fill: "#9eccfa", stroke: "#456b91" }
+      : { fill: "#e7e9ee", stroke: "#7b8290" };
+const xml = (s) =>
+  String(s ?? "").replace(
+    /[<>&"]/g,
+    (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c],
+  );
+// SVG の文字は折り返されないので、幅を見積もって切る（全角は文字の大きさ、半角はその 0.6 倍）。
+const glyph = (ch, size) => {
+  const code = ch.codePointAt(0);
+  return code <= 0xff || (code >= 0xff61 && code <= 0xff9f) ? size * 0.6 : size;
+};
+function fit(text, width, size) {
+  const chars = [...String(text ?? "").replace(/\s+/g, " ")];
+  let used = 0;
+  for (let i = 0; i < chars.length; i++) {
+    used += glyph(chars[i], size);
+    if (used > width) {
+      const rest = [];
+      let w = glyph("…", size);
+      for (const ch of chars.slice(0, i)) {
+        w += glyph(ch, size);
+        if (w > width) break;
+        rest.push(ch);
+      }
+      return {
+        line: rest.join("") + "…",
+        rest: chars.slice(rest.length).join(""),
+      };
+    }
+  }
+  return { line: chars.join(""), rest: "" };
+}
+// 先頭行は切らずに折り返し、最後の行だけ「…」で切る。
+function wrap(text, width, size, max) {
+  const out = [];
+  let rest = String(text ?? "");
+  while (rest && out.length < max) {
+    if (out.length === max - 1) {
+      out.push(fit(rest, width, size).line);
+      break;
+    }
+    const chars = [...rest];
+    let used = 0,
+      n = 0;
+    while (n < chars.length && used + glyph(chars[n], size) <= width)
+      used += glyph(chars[n++], size);
+    out.push(chars.slice(0, n).join(""));
+    rest = chars.slice(n).join("").trimStart();
+  }
+  return out;
+}
+
+/**
+ * まとめの PBI（m.pbis の順）× 状態列の 1 枚の SVG。
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {any[]} tasks まとめに渡したのと同じ全作業（絞り込み前）
+ * @param {{columns: string[], column: (status: any) => string|null}} board ボードの列と、Status から列を決める関数
+ * @returns {{markup: string, width: number, height: number}}
+ */
+export function boardImageSvg(m, tasks, { columns, column }) {
+  const W = BOARD_IMAGE_WIDTH,
+    pad = 24,
+    pbiWidth = 380,
+    colWidth = (W - pad * 2 - pbiWidth) / columns.length,
+    top = 92,
+    headHeight = 40,
+    itemHeight = 24,
+    itemGap = 4,
+    cellPad = 10,
+    rowHeight =
+      cellPad * 2 +
+      BOARD_IMAGE_CELL * itemHeight +
+      (BOARD_IMAGE_CELL - 1) * itemGap;
+  const H = top + headHeight + m.pbis.length * rowHeight + pad;
+  const text = (x, y, size, weight, fill, value, extra = "") =>
+    `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}" font-family="sans-serif"${extra}>${xml(value)}</text>`;
+  const cells = m.pbis.map((p) =>
+    columns.map((c) =>
+      tasks.filter((t) => t.lane === p.id && column(t.status) === c),
+    ),
+  );
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="${boardPalette.background}"/>`,
+    text(
+      pad,
+      42,
+      24,
+      700,
+      boardPalette.ink,
+      `${m.sprint || "スプリント"} ボード${m.period ? `（${m.period}）` : ""}`,
+    ),
+    text(
+      pad,
+      70,
+      15,
+      400,
+      boardPalette.muted,
+      [
+        `PBI ${m.pbis.length}件`,
+        `計画 ${spTotal(m, m.plannedSp)}`,
+        `完了 ${spTotal(m, m.completedSp)}`,
+      ].join("・"),
+    ),
+    `<rect x="${pad}" y="${top}" width="${W - pad * 2}" height="${headHeight}" fill="${boardPalette.head}"/>`,
+    text(pad + 12, top + 26, 16, 700, boardPalette.ink, "PBI"),
+    ...columns.map((c, i) =>
+      text(
+        pad + pbiWidth + colWidth * i + 12,
+        top + 26,
+        16,
+        700,
+        boardPalette.ink,
+        `${c}  ${cells.reduce((n, row) => n + row[i].length, 0)}`,
+      ),
+    ),
+  ];
+  m.pbis.forEach((p, r) => {
+    const y = top + headHeight + rowHeight * r;
+    out.push(
+      `<g data-board-pbi="${xml(p.id)}">`,
+      `<rect x="${pad}" y="${y}" width="${pbiWidth}" height="${rowHeight}" fill="${boardPalette.lane}"/>`,
+      ...wrap(`${ref(p.number)} ${p.title}`.trim(), pbiWidth - 24, 17, 3).map(
+        (line, i) =>
+          text(pad + 12, y + 30 + i * 24, 17, 700, boardPalette.ink, line),
+      ),
+      text(
+        pad + 12,
+        y + rowHeight - 14,
+        14,
+        400,
+        boardPalette.muted,
+        `${spHeading(p)}・${statusText(p)}・タスク完了 ${p.taskDone}/${p.taskTotal}`,
+      ),
+    );
+    cells[r].forEach((list, i) => {
+      const x = pad + pbiWidth + colWidth * i;
+      const over = list.length > BOARD_IMAGE_CELL;
+      const shown = over ? list.slice(0, BOARD_IMAGE_CELL - 1) : list;
+      out.push(
+        `<g data-board-cell="${xml(columns[i])}" data-count="${list.length}">`,
+      );
+      shown.forEach((t, k) => {
+        const color = cardColor(t.type);
+        const cy = y + cellPad + k * (itemHeight + itemGap);
+        out.push(
+          `<rect x="${x + 8}" y="${cy}" width="${colWidth - 16}" height="${itemHeight}" rx="4" fill="${color.fill}" stroke="${color.stroke}"/>`,
+          text(
+            x + 16,
+            cy + 17,
+            14,
+            500,
+            boardPalette.ink,
+            fit(
+              `${ref(t.number ?? null)} ${t.title || ""}`.trim(),
+              colWidth - 32,
+              14,
+            ).line,
+          ),
+        );
+      });
+      if (over)
+        out.push(
+          text(
+            x + 16,
+            y + cellPad + (BOARD_IMAGE_CELL - 1) * (itemHeight + itemGap) + 17,
+            14,
+            700,
+            boardPalette.muted,
+            `ほか ${list.length - shown.length}件（計 ${list.length}件）`,
+            ` data-board-more="${list.length - shown.length}"`,
+          ),
+        );
+      out.push("</g>");
+    });
+    out.push("</g>");
+  });
+  // 罫線は最後に重ねる（付箋の枠と区別できる細い線）。
+  const grid = [];
+  for (let r = 0; r <= m.pbis.length; r++) {
+    const y = top + headHeight + rowHeight * r;
+    grid.push(`<line x1="${pad}" x2="${W - pad}" y1="${y}" y2="${y}"/>`);
+  }
+  for (let i = 0; i <= columns.length; i++) {
+    const x = pad + pbiWidth + colWidth * i;
+    grid.push(`<line x1="${x}" x2="${x}" y1="${top}" y2="${H - pad}"/>`);
+  }
+  grid.push(`<line x1="${pad}" x2="${pad}" y1="${top}" y2="${H - pad}"/>`);
+  out.push(
+    `<g stroke="${boardPalette.line}" stroke-width="1">${grid.join("")}</g>`,
+    "</svg>",
+  );
+  return { markup: out.join(""), width: W, height: H };
+}

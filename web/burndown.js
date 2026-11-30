@@ -91,7 +91,8 @@ export function chartImageSvg(svg, { title, remaining, legend }) {
   return `<svg xmlns="${ns}" viewBox="0 0 720 490" width="720" height="490"><rect width="720" height="490" fill="${imagePalette.background}"/>${text(24, 34, 20, 700, imagePalette.ink, title)}${text(696, 34, 20, 700, imagePalette.ink, remaining).replace("<text ", '<text text-anchor="end" ')}${chartMarkup}${legendMarkup}</svg>`;
 }
 // SVG 文字列を PNG にする。blob: の画像を canvas へ描くだけで、通信はしない。
-async function svgToPng(markup, scale = 2) {
+// レビュー用まとめのボード画像（#118）も同じ変換を使う。
+export async function svgToPng(markup, scale = 2, width = 720, height = 490) {
   const url = URL.createObjectURL(
     new Blob([markup], { type: "image/svg+xml;charset=utf-8" }),
   );
@@ -104,11 +105,11 @@ async function svgToPng(markup, scale = 2) {
       image.src = url;
     });
     const canvas = document.createElement("canvas");
-    canvas.width = 720 * scale;
-    canvas.height = 490 * scale;
+    canvas.width = width * scale;
+    canvas.height = height * scale;
     const context = canvas.getContext("2d");
     context.scale(scale, scale);
-    context.drawImage(image, 0, 0, 720, 490);
+    context.drawImage(image, 0, 0, width, height);
     // canvas.toBlob（と convertToBlob）は Chromium では idle 時間に符号化するため、ボードの
     // アニメーションで idle が無いと開始まで 1 秒、遅い端末では完了まで 5 秒以上待つ。
     // クリック 1 回の処理なので、同期の toDataURL で符号化して待たせない。
