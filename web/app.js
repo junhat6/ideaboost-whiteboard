@@ -6728,6 +6728,13 @@ window.Whiteboard = {
   /** 付箋から Issue を作った後に、ボードへ早めに出すための静かな再取得。 */
   refreshAfterNoteIssue: () =>
     adapter ? refreshBoard(undefined, { silent: true }) : null,
+  // 会議まとめのPBIチップから、ボード上と同じエディターを開く。
+  openPbi(number) {
+    const lane = state.lanes?.find((l) => l.number === number);
+    if (!lane || document.querySelector("dialog[open]")) return false;
+    openIssue("PBI", lane.id);
+    return true;
+  },
   beginConnection,
   setConnectionError(message) {
     initialLoading = false;

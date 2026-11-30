@@ -1,6 +1,7 @@
 import { authenticate, AccessError, type AuthConfig } from "./auth";
 import { handleApi, githubWritesDisabled } from "../server/github.mjs";
 import { handleMcp, MCP_BODY_MAX } from "./mcp";
+import { handleMeetings } from "../server/meetings.mjs";
 export interface Env extends AuthConfig {
   ASSETS: Fetcher;
   AUTH_MODE?: string;
@@ -23,6 +24,8 @@ export interface Env extends AuthConfig {
   MCP_LIMITER?: RateLimit;
   /** 付箋からの Issue 作成の上限（ADR 019）。無ければ作成は閉じる（503）。 */
   NOTE_ISSUE_LIMITER?: RateLimit;
+  /** 会議まとめの AI 生成（有料 API）の、利用者ごとの上限（ADR 015）。AI が有効で無ければ生成は閉じる（503）。 */
+  MEETINGS_LIMITER?: RateLimit;
   /** 未設定（本番）だけ GitHub へ書ける。dev は "disabled"。"enabled" 以外の値は全て書き込みを止める。 */
   GITHUB_WRITES?: string;
   ESTIMATE_HOURS_READ_ENABLED?: string;
@@ -33,6 +36,10 @@ export interface Env extends AuthConfig {
   GITHUB_APP_ID?: string;
   GITHUB_INSTALLATION_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  MEETINGS_AI_ENABLED?: string;
+  MEETINGS_LOGGER_READ_ENABLED?: string;
+  MEETINGS_MODEL?: string;
+  OPENAI_API_KEY?: string;
 }
 function secure(response: Response) {
   const r = new Response(response.body, response);
@@ -130,7 +137,11 @@ async function routeMcp(request: Request, env: Env, user: { id: string }) {
   for (const key of cors) headers.delete(key);
   return new Response(response.body, { status: response.status, headers });
 }
-export function createWorker(auth = authenticate, api = handleApi) {
+export function createWorker(
+  auth = authenticate,
+  api = handleApi,
+  meetings = handleMeetings,
+) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       try {
@@ -484,6 +495,25 @@ export function createWorker(auth = authenticate, api = handleApi) {
             );
           }
         }
+        // 会議まとめの生成は有料の AI を呼ぶ。isolate ごとの同時実行 409 だけでは上限にならないので、
+        // AI が有効なチームモードでは利用者ごとの枠で数え、binding が無い構成では閉じる。
+        if (
+          new URL(request.url).pathname === "/api/meetings/digest" &&
+          request.method === "POST" &&
+          env.AUTH_MODE !== "public-temporary" &&
+          env.MEETINGS_AI_ENABLED === "true"
+        ) {
+          if (!env.MEETINGS_LIMITER)
+            throw new AccessError(503, "rate_limit_not_configured");
+          if (
+            !(await env.MEETINGS_LIMITER.limit({ key: "meetings:" + user.id }))
+              .success
+          )
+            throw new AccessError(429, "rate_limited");
+        }
+        // 会議まとめは読み取り専用でIssue mutationを持たないため、DO queueを通さない。
+        const meeting = await meetings(internal, env);
+        if (meeting) return secure(meeting);
         const result = await api(internal, env);
         if (result) return secure(result);
         if (request.method === "POST")

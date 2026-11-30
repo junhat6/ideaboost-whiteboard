@@ -20,13 +20,13 @@
 - 見積とバーンダウン: 作業見積の読み取り、学校日基準のバーンダウン（観測履歴 DO）、最近 Close した PBI の明示 opt-in。
 - 開発の仕組み: develop＝幹 / main＝本番の列車方式、リリース時だけの full CI、`npm run release`、Orca automation のループ（[loop/README.md](loop/README.md)）。
 
-v1 で**出さない**もの: 会議まとめ（PR #5、未 merge・本番有効化に承認が必要）、チーム付箋（実装中）、ログイン必須化。
+v1 で**出さない**もの: 会議まとめ（本番有効化に承認が必要、#9）、チーム付箋（実装中）、ログイン必須化。
 
 ## v2 — 会議とチームの「Issue にならない仕事」を扱う
 
 | 項目 | 状態 | 本番で有効にする条件（人の判断） |
 | --- | --- | --- |
-| 会議まとめ（議事録・文字起こしの AI 整理、ADR 015 予定） | PR #5（別セッション、`feature/meeting-digest`）。main と衝突中。develop 向けに付け替えて取り込む | `OPENAI_API_KEY` の Worker secret 登録、GitHub App への `Contents: Read-only` 追加と meeting-logger のインストール |
+| 会議まとめ（議事録・文字起こしの AI 整理、ADR 015） | 2026-12-01: PR #5 を develop へ取り込んだ（#7）。設定が揃うまで本番では「会議まとめ」は無効表示で、外部 API を呼ばない（fail closed）。公開モードでは 404 | `OPENAI_API_KEY` の Worker secret 登録、GitHub App への `Contents: Read-only` 追加と meeting-logger のインストール |
 | チーム付箋（棚に一言で貼る・TeamNotes DO・リモート MCP で手元の AI が読み、赤ペン/提案を返す） | 2026-11-25: 棚は本番で有効（匿名の間は作者 `public-anonymous`）。MCP のフラグも本番で有効で、ログイン必須化と同時に開く | 本番 MCP はログイン必須化だけが前提（コード側は済み） |
 | アプリ全体のログイン必須化（Preview 許可メンバーだけ） | 2026-11-25 オーナー方針で前倒し・承認済み。コード側（runbook 2 章 (1)）は本番に出した | **権限待ち**: 本番アカウントの Zero Trust（無料）の有効化を人が dashboard で行う（#10）。その後の Access 設定・allowlist・secret は権限があれば agent が進める。メールはファイル・git・ログに書かない |
 | 付箋の Issue 化（ボード上の編集画面で必須欄を書き、Task / PBI を作る。親 PBI・Status・Project まで、ADR 019） | 2026-11-25 オーナー方針で v3 から前倒し。本番に出す（付箋が有効なら使える） | なし（既存の App 権限の範囲） |
