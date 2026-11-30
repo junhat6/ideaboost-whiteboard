@@ -5258,3 +5258,27 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
   margin-left: auto;
   min-width: 44px;
 }
+
+/* 全画面（F）の閲覧モード（#100）。詳細は読むだけにし、書き込みの手段を出さない。
+   下書きは隠すだけで捨てない。全画面を抜けると同じ詳細がそのまま編集に戻る。 */
+.view-only-note {
+  display: none;
+  margin: 0 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.detail-dialog.view-only .view-only-note {
+  display: block;
+}
+.detail-dialog.view-only #rename-issue,
+.detail-dialog.view-only .editor-statusbar .dialog-actions,
+.detail-dialog.view-only #recover-edit,
+.detail-dialog.view-only .editor-hint,
+.detail-dialog.view-only .form-row > label,
+.detail-dialog.view-only #estimate-hours-editor,
+.detail-dialog.view-only #parent-editor,
+.detail-dialog.view-only #story-point-editor,
+.detail-dialog.view-only #comment-form,
+.detail-dialog.view-only .detail-footer {
+  display: none;
+}

@@ -184,3 +184,71 @@ test("公開を確かめられない見積は書けず、押すと従来どお�
   await expect(popover(page)).toBeHidden();
   expect(f.posts()).toBe(0);
 });
+
+// 全画面（F）の閲覧モード（#100）。今後守る契約: デイリーで映している間は付箋のドラッグ・
+// 見積 h の入力・詳細の保存/Status/担当者/Close/コメント投稿を出さず、GitHub へ何も送らない。
+// 全画面を抜けると、入る前に書いていた詳細の下書きがそのまま編集に戻る。
+test("全画面は閲覧モード: ドラッグ・見積入力・保存を出さず、抜けると下書きのまま編集に戻る", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  const full = (on: boolean) =>
+    expect
+      .poll(() => page.evaluate(() => !!document.fullscreenElement))
+      .toBe(on);
+  await page.locator("#operations").click();
+  await page.locator("#fullscreen").click();
+  await full(true);
+  const card = page.locator('[data-task="t0-0-0"]');
+  await expect(card).toHaveAttribute("draggable", "false");
+  await card.dragTo(page.locator('[data-lane="p0"][data-status="Doing"]'));
+  await expect(hours(page)).toHaveAttribute("aria-disabled", "true");
+  await hours(page).click({ force: true });
+  await expect(popover(page)).toBeHidden();
+  const details = page.locator("#details");
+  await expect(details).toBeVisible();
+  await expect(details).toHaveClass(/view-only/);
+  await expect(page.locator(".view-only-note")).toBeVisible();
+  for (const hidden of [
+    "#save-issue",
+    "#rename-issue",
+    "#status-choices",
+    "#assignee-tiles",
+    "#comment-form",
+    "#close-issue",
+  ])
+    await expect(page.locator(hidden)).toBeHidden();
+  await expect(page.locator(".cm-content")).toHaveAttribute(
+    "contenteditable",
+    "false",
+  );
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.keyboard.press("Escape");
+  await expect(details).toBeHidden();
+  await page.evaluate(() => document.exitFullscreen());
+  await full(false);
+  expect(f.writes).toEqual([]);
+  expect(f.posts()).toBe(0);
+
+  // 通常モードで書いた下書きは、全画面の間は隠れて送られず、抜けると残っている。
+  await page.locator('[data-open="t0-0-0"]').click();
+  await expect(details).toBeVisible();
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText("全画面の前に書いた下書き");
+  await expect(page.locator("#save-issue")).toBeEnabled();
+  await page.evaluate(() => document.documentElement.requestFullscreen());
+  await full(true);
+  await expect(details).toHaveClass(/view-only/);
+  await expect(page.locator("#save-issue")).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.evaluate(() => document.exitFullscreen());
+  await full(false);
+  await expect(details).not.toHaveClass(/view-only/);
+  await expect(page.locator(".cm-content")).toContainText(
+    "全画面の前に書いた下書き",
+  );
+  await expect(page.locator("#save-issue")).toBeEnabled();
+  expect(f.writes).toEqual([]);
+});

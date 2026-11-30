@@ -1917,9 +1917,16 @@ function render() {
 let saveBlocked = false,
   confirmedSaveEpoch = 0,
   mutationEpoch = 0;
+// 全画面（F）は閲覧モード（#100）。デイリーで画面を映している間の誤操作で Status・見積・本文を
+// 書き換えないよう、ドラッグ・ボード上の数値入力・詳細の書き込みを止め、読むだけにする。
+// 下書きは捨てずに隠すだけで、全画面を抜ければ同じ下書きのまま編集を続けられる。
+function viewOnly() {
+  return !!document.fullscreenElement;
+}
 function canDragTask(t) {
   return !!(
     adapter &&
+    !viewOnly() &&
     t &&
     !pending &&
     !scopeSwitchPending &&
@@ -1966,6 +1973,7 @@ const estimateFieldNames = {
 function boardEstimateEditable(kind, item) {
   if (
     !adapter ||
+    viewOnly() ||
     typeof adapter.saveIssue !== "function" ||
     !item ||
     pending ||
@@ -2392,7 +2400,9 @@ function syncEditorControls() {
   $("#cancel-edit").disabled = editorPosting;
   $("#detail-fields").disabled = false;
   $("#detail-title").disabled = false;
-  composer?.disabled(false);
+  $("#details").classList.toggle("view-only", viewOnly());
+  $("#detail-body").readOnly = viewOnly();
+  composer?.disabled(viewOnly());
   $("#recover-edit").hidden = !editorOutcome && !lastReadError;
   $("#recover-edit").disabled = editorBusy || loading;
   $("#recover-edit").textContent = editorOutcome?.durable
@@ -2564,6 +2574,7 @@ function canCloseIssue() {
   return !!(
     editing &&
     adapter &&
+    !viewOnly() &&
     editorLatest?.state === "OPEN" &&
     !editorBusy &&
     !composing &&
@@ -2668,6 +2679,7 @@ async function ensureComposer() {
     );
 
     composer.source(sourceVisible);
+    composer.disabled(viewOnly());
     $("#detail-body").hidden = true;
   } catch {
     composerPromise = null;
@@ -4059,6 +4071,7 @@ $("#comment-form").onsubmit = async (e) => {
   e.preventDefault();
   const entry = commentEntry();
   if (
+    viewOnly() ||
     !$("#details").open ||
     $("#details").classList.contains("closing") ||
     !entry?.body.trim() ||
@@ -4175,6 +4188,7 @@ function openIssue(kind, id) {
   restoreSave(activeSave());
   setupComments();
   setEdit(false);
+  $("#details").classList.toggle("view-only", viewOnly());
   $("#details").showModal();
   $("#markdown-editor").hidden = false;
   $("#detail-body").hidden = !!composer;
@@ -4825,6 +4839,7 @@ $("#detail-form").addEventListener("keydown", (e) => {
 $("#detail-form").onsubmit = async (e) => {
   e.preventDefault();
   if (
+    viewOnly() ||
     !$("#details").open ||
     $("#details").classList.contains("closing") ||
     (!editMode && !activeSave()?.retryReady) ||
@@ -5789,6 +5804,8 @@ document.addEventListener("fullscreenchange", () => {
     ? "全画面を終了（F）"
     : "全画面（F）";
   render();
+  // 詳細を開いたまま全画面を抜けた・入ったときも、閲覧モードの表示を合わせる（下書きは保つ）。
+  if ($("#details").open) syncEditorControls();
 });
 // スプリントレビューのまとめ。ボードで表示中の PBI（バーンダウンと同じ集合）を読むだけ。
 // 理由・前回のベロシティ・反省は GitHub へ保存しない。表示範囲 × Sprint ごとに、この端末の
