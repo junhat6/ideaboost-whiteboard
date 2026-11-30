@@ -5223,7 +5223,8 @@ main > #board-scroll {
 }
 
 /* デイリー用: 前の学校日からの変化。付箋の地色は変えず、左の帯と短い語で示す。 */
-.daily-toggle[aria-pressed="true"] {
+.daily-toggle[aria-pressed="true"],
+.daily-timer-toggle[aria-pressed="true"] {
   color: var(--accent);
   background: var(--selected);
   border-color: var(--accent);
@@ -5943,4 +5944,79 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
   .meeting-topic {
     transition: none;
   }
+}
+
+/* デイリーの経過時間（D、#142）。共有画面で全員が同じ時計を見るため、全画面でも残る右下に固定で
+   置く（右下は Demo goal 列の下端で、付箋に重なりにくい）。バーンダウンの入口があればその上へ積む。
+   毎秒変わる数字は等幅にして幅を揺らさない。15 分を超えたら赤の面に「超過」の文言を添える
+   （色だけにしない）。 */
+.daily-timer {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 20;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: min(360px, calc(100vw - 24px));
+  box-sizing: border-box;
+  padding: 6px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 18px;
+  background: var(--selected);
+  color: var(--ink);
+  box-shadow: 0 3px 10px #203e2318;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.daily-timer[hidden],
+.daily-timer-lap[hidden],
+.daily-timer:not(.over) .daily-timer-over,
+.daily-timer.over .daily-timer-limit {
+  display: none;
+}
+body:has(#burndown-open:not([hidden])) .daily-timer {
+  bottom: 56px;
+}
+.daily-timer-caption,
+.daily-timer-limit {
+  color: var(--muted);
+  font-size: 11px;
+}
+.daily-timer-total {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+}
+.daily-timer-lap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+/* 担当者名だけは省略してよい（DESIGN: 担当者名のみ省略可能）。全文は読み上げ名に残す。 */
+.daily-timer-speaker {
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.daily-timer-lap-time {
+  font-size: 16px;
+  line-height: 1;
+}
+.daily-timer.over {
+  border-color: var(--error);
+  background: var(--error-surface);
+  color: var(--error);
+}
+/* 赤の面の上では、補助の文字も同じ赤にして暗い配色でも読めるようにする。 */
+.daily-timer.over .daily-timer-caption,
+.daily-timer.over .daily-timer-lap {
+  color: var(--error);
 }
