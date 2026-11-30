@@ -5655,6 +5655,79 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   $("#fullscreen").click();
 });
+// デイリーで話す人の順に担当者の絞り込みを送る（A / Shift+A、#94）。表示だけで GitHub へは書かない。
+// 送る先は表示中の PBI の作業に担当として出てくる人だけ（作業の無い候補者で空のボードを映さない）。
+let cycleAssignee = null;
+void import("./assignee-cycle.js")
+  .then((module) => {
+    cycleAssignee = module.cycleAssignee;
+  })
+  .catch(() => {}); // 読めなければ A は効かず、担当者の選択肢はそのまま使える。
+function assigneesOnBoard() {
+  const lanes = new Set(selectedLanes().map((l) => l.id));
+  const logins = new Set();
+  for (const t of state.tasks) {
+    if (!lanes.has(t.lane)) continue;
+    if (Array.isArray(t.assignees)) {
+      for (const a of t.assignees) if (a?.login) logins.add(a.login);
+    } else if (t.assignee && t.assignee !== "none") logins.add(t.assignee);
+  }
+  return logins;
+}
+function handleAssigneeShortcut(e) {
+  if (
+    e.key?.toLowerCase() !== "a" ||
+    e.defaultPrevented ||
+    e.repeat ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.isComposing ||
+    composing ||
+    commentComposing ||
+    dragged ||
+    !adapter ||
+    !cycleAssignee
+  )
+    return;
+  const writing = (node) =>
+    node?.closest?.(
+      'input,textarea,select,option,[role="combobox"],[role="textbox"],[role="slider"],[role="spinbutton"],[contenteditable],.cm-editor',
+    );
+  if (writing(e.target) || writing(document.activeElement)) return;
+  const overlays = document.querySelectorAll(
+    'dialog[open],[popover]:popover-open,[data-toolbar-popover]:not([hidden]),[role="dialog"],[role="menu"],[role="listbox"]',
+  );
+  if ([...overlays].some((el) => !el.hidden && el.getClientRects().length))
+    return;
+  const select = $("#assignee-filter");
+  if (select.disabled) return;
+  const order = [...select.options].map((o) => o.value).filter(Boolean);
+  const next = cycleAssignee(
+    order,
+    assigneesOnBoard(),
+    select.value,
+    e.shiftKey ? -1 : 1,
+  );
+  e.preventDefault();
+  if (!next) {
+    announce("担当者: 表示中の PBI に担当者の付いた作業がありません");
+    return;
+  }
+  if (next.value !== select.value) {
+    select.value = next.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  const name = next.value
+    ? select.selectedOptions[0]?.textContent || next.value
+    : "全員";
+  announce(
+    next.value
+      ? `担当者: ${name}（${next.index}/${next.total}人目）`
+      : "担当者: 全員",
+  );
+}
+document.addEventListener("keydown", handleAssigneeShortcut);
 document.addEventListener("fullscreenchange", () => {
   $("#fullscreen").setAttribute(
     "aria-pressed",

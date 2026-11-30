@@ -11,6 +11,7 @@ const allowed = new Map([
   ["/toolbar-select.js", "toolbar-select.js"],
   ["/page-navigation.js", "page-navigation.js"],
   ["/estimate-input.js", "estimate-input.js"],
+  ["/assignee-cycle.js", "assignee-cycle.js"],
   ["/icons.js", "icons.js"],
   ["/ui-tools.js", "ui-tools.js"],
   ["/editor-bundle.js", "editor-bundle.js"],

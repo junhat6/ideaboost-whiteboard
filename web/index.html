@@ -27,7 +27,11 @@
             id="search"
             placeholder="検索"
             aria-label="タスク・PBIを検索"
-          /><select id="assignee-filter" aria-label="担当者で絞り込み">
+          /><select
+            id="assignee-filter"
+            aria-label="担当者で絞り込み"
+            aria-keyshortcuts="A Shift+A"
+          >
             <option value="">担当者</option></select
           ><select
             id="milestone-filter"
@@ -927,6 +931,13 @@
           付箋の「Issue に」（付箋の上で <kbd>I</kbd>）で、必須の欄を書いて Task
           か PBI を作れます。親 PBI と Status
           も選べます。作ると付箋は済みになり、Issue へのリンクが付きます。
+        </p>
+      </section>
+      <section class="help-section">
+        <h3>デイリーで話す人を送る</h3>
+        <p>
+          <kbd>A</kbd> で担当者の絞り込みを次の人へ、<kbd>Shift</kbd>+<kbd>A</kbd>
+          で前の人へ送ります。表示中の PBI に作業がある人だけを順に回り、最後の次は「全員」に戻ります。
         </p>
       </section>
       <section class="help-section">

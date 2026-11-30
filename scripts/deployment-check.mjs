@@ -20,6 +20,7 @@ const assets = [
   "toolbar-select.js",
   "page-navigation.js",
   "estimate-input.js",
+  "assignee-cycle.js",
   "styles.css",
   "editor-bundle.js",
   "diagram-worker.js",
