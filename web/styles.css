@@ -3249,6 +3249,20 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 
+/* Sprint の目標（#122）。目標ダイアログ（#119）と同じ accent 帯で、PBI 一覧の前に原文を置く。 */
+.sprint-review-dialog .review-sprint-goal {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 4px solid var(--accent);
+  font-size: 15px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sprint-review-dialog .review-sprint-goal.review-unset {
+  border-left-color: var(--line);
+}
+
 /* 前回決めた「次に変えること」（#115）。反省の 2 欄の上に読み取り専用で置き、入力欄と見分ける。 */
 .review-carried {
   display: grid;

@@ -620,3 +620,43 @@ test("carried change reads the previous sprint's next change on the same board o
   );
   assert.doesNotMatch(reviewMarkdown(m), /前回（/);
 });
+
+// Sprint の目標（#122）: レビューで目標と成果を見比べるため、PBI 一覧の前に milestone の説明を写す。
+// 未記入は未記入と書き、現在 Sprint が分からないときは節ごと出さない（推測しない）。
+test("sprint goal sits before the PBI list in both copies and is omitted when unknown", () => {
+  const base = {
+    lanes: [lane("p1", 1)],
+    tasks: [],
+    points: () => 3,
+    goal,
+    sprint: "Sprint 10",
+  };
+  const m = reviewModel({
+    ...base,
+    sprintGoal: "予約を 3 クリックで終える\n- デモ: 空き枠から予約",
+  });
+  assert.match(
+    reviewMarkdown(m),
+    /\n\n### Sprint の目標\n\n予約を 3 クリックで終える\n- デモ: 空き枠から予約\n\n### PBI 一覧/,
+  );
+  assert.match(
+    reviewHtml(m),
+    /<\/ul><h3>Sprint の目標<\/h3><p>予約を 3 クリックで終える<br>- デモ: 空き枠から予約<\/p><h3>PBI 一覧/,
+  );
+  assert.match(
+    reviewHtml(reviewModel({ ...base, sprintGoal: "<b>&</b>" })),
+    /<p>&lt;b&gt;&amp;&lt;\/b&gt;<\/p>/,
+  );
+  const unset = reviewModel({ ...base, sprintGoal: null });
+  assert.match(
+    reviewMarkdown(unset),
+    /### Sprint の目標\n\n（この Sprint の milestone に目標が書かれていません）\n/,
+  );
+  assert.match(
+    reviewHtml(unset),
+    /<h3>Sprint の目標<\/h3><p>（この Sprint の milestone に目標が書かれていません）<\/p>/,
+  );
+  const unknown = reviewModel(base);
+  assert.doesNotMatch(reviewMarkdown(unknown), /Sprint の目標/);
+  assert.doesNotMatch(reviewHtml(unknown), /Sprint の目標/);
+});

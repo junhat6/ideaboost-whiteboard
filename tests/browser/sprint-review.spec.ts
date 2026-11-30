@@ -163,7 +163,7 @@ test("previous velocity fills from ended sprints, keeps manual edits and never s
 });
 
 // 途中で増えた作業（#82）: 現在 Sprint の開始以降に起票した PBI・タスクを件数と #番号で画面とコピーに出す。
-// 現在 Sprint が無いときは出さない。読み取りだけで GitHub へ書かない。
+// Sprint の目標（#122）も同じ現在 Sprint から写す。現在 Sprint が無いときはどちらも出さない。読み取りだけで GitHub へ書かない。
 test("review summary lists work created after the current sprint started and hides it without a current sprint", async ({
   page,
   context,
@@ -186,6 +186,7 @@ test("review summary lists work created after the current sprint started and hid
                 startAt: "2026-10-27T15:00:00.000Z",
                 endAt: "2026-11-08T15:00:00.000Z",
                 policy: "sprint-v2-exclusive-jst",
+                goal: "予約を 3 クリックで終える\nデモ: 空き枠から予約",
               },
             }
           : { ok: true, status: "none", currentSprint: null, checkedAt: stamp },
@@ -217,6 +218,10 @@ test("review summary lists work created after the current sprint started and hid
   await expect(added).toContainText(
     "開始前に起票して途中で入れた作業は含まない",
   );
+  // Sprint の目標（#122）は PBI 一覧の前に milestone の説明の原文で出る。
+  await expect(dialog.locator("#review-sprint-goal")).toHaveText(
+    "予約を 3 クリックで終える\nデモ: 空き枠から予約",
+  );
   await expect(
     added.getByRole("link", { name: "#2", exact: true }),
   ).toHaveAttribute("href", f.board.lanes[1].url);
@@ -243,6 +248,12 @@ test("review summary lists work created after the current sprint started and hid
   expect(copied.html).toContain(
     "途中で増えた作業（Sprint 開始以降に起票）: 2件",
   );
+  expect(copied.text).toContain(
+    "### Sprint の目標\n\n予約を 3 クリックで終える\nデモ: 空き枠から予約\n\n### PBI 一覧",
+  );
+  expect(copied.html).toContain(
+    "<h3>Sprint の目標</h3><p>予約を 3 クリックで終える<br>デモ: 空き枠から予約</p>",
+  );
   await page.keyboard.press("Escape");
 
   // 現在 Sprint が無ければ基準が無いので出さない（0件と断定しない）。
@@ -256,6 +267,7 @@ test("review summary lists work created after the current sprint started and hid
   await page.locator("#sprint-review").click();
   await expect(dialog).toBeVisible();
   await expect(dialog.locator("#review-added")).toHaveCount(0);
+  await expect(dialog.locator("#review-sprint-goal")).toHaveCount(0);
   expect(f.posts()).toBe(before);
 });
 
