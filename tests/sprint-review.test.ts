@@ -338,3 +338,85 @@ test("PBI table carries the PBI's own assignees and never infers them from tasks
   assert.match(html, /<td>PBI 1<\/td><td>担当A・b\|c<\/td><td>1<\/td>/);
   assert.match(html, /<td>PBI 2<\/td><td>未割り当て<\/td>/);
 });
+
+// 途中で増えた作業（#82）: 現在 Sprint の開始以降（ちょうどを含む）に起票した PBI・タスクだけを数え、
+// 見送り・取消と表示外の PBI の作業は数えない。読めない起票日時は件数を断定しない。開始が分からなければ出さない。
+test("scope added during the sprint counts issues created at or after the sprint start", () => {
+  const since = "2026-10-27T15:00:00.000Z";
+  const input = (
+    tasks: any[],
+    lanes = [lane("p1", 1, { createdAt: "2026-10-20T00:00:00Z" })],
+  ) => ({
+    lanes,
+    tasks,
+    points: () => null,
+    goal,
+    since,
+  });
+  const m = reviewModel(
+    input(
+      [
+        task("t11", "p1", { createdAt: "2026-10-27T14:59:59Z" }),
+        task("t12", "p1", { createdAt: since }),
+        task("t13", "p1", {
+          createdAt: "2026-10-30T02:00:00Z",
+          status: "完了",
+        }),
+        task("t14", "p1", {
+          createdAt: "2026-10-30T02:00:00Z",
+          status: "見送り",
+        }),
+        task("t15", "p9", { createdAt: "2026-10-30T02:00:00Z" }),
+      ],
+      [
+        lane("p1", 1, { createdAt: "2026-10-20T00:00:00Z" }),
+        lane("p2", 2, { createdAt: "2026-10-28T00:00:00Z" }),
+      ],
+    ),
+  );
+  assert.deepEqual(
+    m.added?.items.map((i) => [i.kind, i.number]),
+    [
+      ["PBI", 2],
+      ["タスク", 12],
+      ["タスク", 13],
+    ],
+  );
+  assert.equal(m.added?.unknown, 0);
+  const md = reviewMarkdown(m);
+  assert.match(
+    md,
+    /- 途中で増えた作業（Sprint 開始以降に起票）: 3件（PBI 1件・タスク 2件）: #2 #12 #13\n/,
+  );
+  assert.match(
+    reviewHtml(m),
+    /<li>途中で増えた作業（Sprint 開始以降に起票）: 3件（PBI 1件・タスク 2件）: #2 #12 #13<\/li>/,
+  );
+
+  // 起票日時を読めない作業があれば「以上」と件数を添え、1 件も読めなければ件数を出さない。
+  const partial = reviewModel(
+    input([
+      task("t21", "p1", { createdAt: "2026-10-30T00:00:00Z" }),
+      task("t22", "p1"),
+    ]),
+  );
+  assert.match(
+    reviewMarkdown(partial),
+    /: 1件以上（PBI 0件・タスク 1件・起票日時を確認できない 1件）: #21\n/,
+  );
+  const none = reviewModel(input([task("t31", "p1")], [lane("p1", 1)]));
+  assert.match(
+    reviewMarkdown(none),
+    /: 確認できません（起票日時を確認できない 2件）\n/,
+  );
+  const zero = reviewModel(
+    input([task("t41", "p1", { createdAt: "2026-10-01T00:00:00Z" })]),
+  );
+  assert.match(reviewMarkdown(zero), /起票）: 0件\n/);
+
+  // 開始が分からない（過去の Sprint・現在 Sprint なし）ときは節ごと出さない。
+  const unknownStart = reviewModel({ ...input([]), since: undefined });
+  assert.equal(unknownStart.added, null);
+  assert.doesNotMatch(reviewMarkdown(unknownStart), /途中で増えた作業/);
+  assert.doesNotMatch(reviewHtml(unknownStart), /途中で増えた作業/);
+});

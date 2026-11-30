@@ -3028,6 +3028,21 @@ input[type="checkbox"] {
 .sprint-review-dialog .review-trend[hidden] {
   display: none;
 }
+/* 途中で増えた作業（#82）。数字の下に 1 行、#番号はリンク。説明は次の行に 12px muted。 */
+.sprint-review-dialog .review-added {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.sprint-review-dialog .review-added strong {
+  font-weight: 600;
+}
+.sprint-review-dialog .review-added-note {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
 .review-table {
   width: 100%;
   border-collapse: collapse;
