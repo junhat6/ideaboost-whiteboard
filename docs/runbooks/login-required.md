@@ -98,6 +98,13 @@ Workers の権限を足さない理由: Worker の secret とカスタムドメ�
 
 その後は agent が `node scripts/access-admin.mjs apply` を流す。何度流しても同じ結果になる（OTP・service token・ポリシー 2 つ・Access アプリ・Worker の secret `ACCESS_TEAM_DOMAIN`・`ACCESS_AUD`・`ACCESS_SERVICE_TOKEN_CLIENT_ID`・`MEMBER_DIRECTORY`）。service token の Client Secret は、作った応答から GitHub の production environment の secret とキーチェーンへ直接渡す。
 
+切り替え（2 章の (3)）は `node scripts/access-admin.mjs switch`。agent の `wrangler login` で足りる（Access の token は使わない）。
+
+- Worker の settings を 1 回の PATCH で替える: `AUTH_MODE`・`PUBLIC_PATH` を外し、`APP_ORIGIN` を新ホストに、`LEGACY_PUBLIC_PATH` に旧 path を入れる。変えない binding は全部 `inherit`（前の版から引き継ぐ。secret の値を読み書きしない）
+- 読み直して、外した 2 つ以外の binding が全部残っていることを確かめてから、GitHub の `PRODUCTION_BASE_URL` を新ホストのルートにする
+- 前提: 新ホストを受け入れる `deployment-check.mjs` が main（本番）に入っていること。入っていないと次の配信の guard で止まる
+- 2026-11-30 に使い捨ての Worker で予行した（対象 develop 7ef64a4 の同じ処理）: PATCH の後、外した 2 つ以外の vars・secret・DO・rate limit・assets が残り、その後の `wrangler deploy --keep-vars`（CI と同じ）でも残った。予行の Worker は消した
+
 ### 3.1 Zero Trust の組織とログイン方法（A1）
 
 1. Cloudflare ダッシュボードで Zero Trust を開き、組織（team domain `<team>.cloudflareaccess.com`）を作る。プランは Free を選び、支払い方法の登録を求められたら止めてオーナーに確認する

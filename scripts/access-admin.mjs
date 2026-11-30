@@ -263,7 +263,7 @@ async function claims() {
  * 本番 Worker の変数をチームモードへ替える（runbook 2 章の (3)）。変えない binding は全部 inherit にして、
  * 前の版からそのまま引き継ぐ（secret の値を読み書きしない）。
  * - AUTH_MODE を外す（チームモード）
- * - PUBLIC_PATH を外し、同じ値を LEGACY_PUBLIC_PATH（secret）に移す（旧 URL の転送。移行期間だけ）
+ * - PUBLIC_PATH を外し、同じ値を LEGACY_PUBLIC_PATH に移す（旧 URL の転送。移行期間だけ）
  * - APP_ORIGIN を新しいホストにする
  */
 async function switchToTeam() {
@@ -281,7 +281,9 @@ async function switchToTeam() {
     bindings.push({ name: binding.name, type: "inherit" });
   }
   bindings.push({ name: "APP_ORIGIN", type: "plain_text", text: `https://${host}` });
-  bindings.push({ name: "LEGACY_PUBLIC_PATH", type: "secret_text", text: publicPath.text });
+  // plain_text のまま移す。チームモードでは旧 path は転送の鍵でしかなく（能力ではない）、切り戻し（runbook 7 章）で
+  // 同じ path に戻すときに値を読み返せるようにする。
+  bindings.push({ name: "LEGACY_PUBLIC_PATH", type: "plain_text", text: publicPath.text });
   const form = new FormData();
   form.set("settings", new Blob([JSON.stringify({ bindings })], { type: "application/json" }));
   const response = await fetch(
@@ -297,7 +299,20 @@ async function switchToTeam() {
   const data = await response.json();
   if (!data.success)
     throw new Error(`switch failed: ${(data.errors ?? []).map((e) => `${e.code}:${e.message}`).join(", ")}`);
-  console.log(JSON.stringify({ switched: true, bindings: data.result.bindings.map((b) => `${b.name}:${b.type}`) }));
+  // 応答は変えた binding だけを返すので、読み直して全体を確かめる（値は出さない）。
+  const after = await api(token, "GET", `workers/scripts/${worker}/settings`);
+  const names = after.bindings.map((b) => b.name);
+  const missing = settings.bindings
+    .map((b) => b.name)
+    .filter((n) => !["AUTH_MODE", "PUBLIC_PATH"].includes(n) && !names.includes(n));
+  if (names.includes("AUTH_MODE") || names.includes("PUBLIC_PATH") || missing.length)
+    throw new Error(`switch の読み直しが想定と違う: missing=${missing.join(",")}`);
+  // CI のスモークの宛先を新ホストのルートにする（guard が受け入れるのは新ホストのルートか旧ホストの旧 path だけ）。
+  execFileSync("gh", ["secret", "set", "PRODUCTION_BASE_URL", "--env", "production", "--repo", repository], {
+    input: `https://${host}/`,
+    stdio: ["pipe", "ignore", "inherit"],
+  });
+  console.log(JSON.stringify({ switched: true, bindings: names.length, productionBaseUrl: "updated" }));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
