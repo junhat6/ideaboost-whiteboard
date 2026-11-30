@@ -3,6 +3,7 @@
 // 使い方（作業ツリーの直下で）:
 //   node scripts/access-admin.mjs status    何がそろっているかを数だけ出す（メール・秘密は出さない）
 //   node scripts/access-admin.mjs apply     OTP・CI 用 service token・ポリシー・Access アプリ・Worker の secret をそろえる
+//   node scripts/access-admin.mjs apply --dev   dev（ideaboost-whiteboard-dev）の Access アプリと secret をそろえる
 //   node scripts/access-admin.mjs claims    service token で入ったときの JWT の claim の名前と、sub が空かを出す
 //   node scripts/access-admin.mjs switch    本番 Worker をチームモードに切り替える（AUTH_MODE を外す）
 //
@@ -17,10 +18,16 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 const account = "29a0469ba7d11f29ac94e3ed41f388a8";
-const worker = "ideaboost-whiteboard";
 const repository = "junhat6/ideaboost-whiteboard";
-export const host = "ideaboost.junhat6.com";
-const appName = "ideaboost-board";
+/**
+ * 設定する先。本番と dev（ADR 017、runbook 9 章）は同じ Zero Trust の組織・同じメンバーのポリシーを使い、
+ * Access アプリ・Worker・ホストだけが別。dev には CI の service token を付けない（CI は dev を見ない）。
+ */
+export const targets = {
+  production: { worker: "ideaboost-whiteboard", env: "", host: "ideaboost.junhat6.com", appName: "ideaboost-board", ci: true },
+  dev: { worker: "ideaboost-whiteboard-dev", env: "dev", host: "ideaboost-dev.junhat6.com", appName: "ideaboost-board-dev", ci: false },
+};
+const { worker, host } = targets.production;
 const serviceTokenName = "ideaboost-ci-smoke";
 /** メンバーのグループ名。後ろはメンバーのキー（worker/auth.ts の MEMBER_KEY と同じ形）。 */
 export const MEMBER_GROUP = /^ideaboost:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)$/;
@@ -47,8 +54,11 @@ function keychainPut(service, accountName, value) {
     stdio: ["pipe", "ignore", "inherit"],
   });
 }
+// 手元の wrangler には 2 つのアカウントが見えるため、本番のアカウントを明示する（非対話では選べずに止まる）。
+const wranglerEnv = { ...process.env, CLOUDFLARE_ACCOUNT_ID: account };
 function wranglerToken() {
   return execFileSync("npx", ["--no-install", "wrangler", "auth", "token"], {
+    env: wranglerEnv,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   })
@@ -114,12 +124,18 @@ async function state(token) {
     directory: directoryFromGroups(memberGroups),
     serviceToken: tokens.find((t) => t.name === serviceTokenName),
     policies,
-    app: apps.find((a) => a.domain === host),
+    apps,
   };
 }
 
 async function status() {
   const s = await state(accessToken());
+  const apps = Object.fromEntries(
+    Object.entries(targets).map(([name, t]) => {
+      const app = s.apps.find((a) => a.domain === t.host);
+      return [name, app ? { policies: app.policies?.map((p) => p.name) ?? [], sessionDuration: app.session_duration } : null];
+    }),
+  );
   const emails = Object.values(s.directory).flat().length;
   console.log(
     JSON.stringify({
@@ -130,9 +146,7 @@ async function status() {
       memberEmails: emails,
       serviceToken: Boolean(s.serviceToken),
       serviceTokenSecretInKeychain: Boolean(keychain(keychainCi)),
-      app: Boolean(s.app),
-      appPolicies: s.app?.policies?.map((p) => p.name) ?? [],
-      sessionDuration: s.app?.session_duration ?? null,
+      apps,
     }),
   );
 }
@@ -157,6 +171,7 @@ function storeServiceToken(clientId, clientSecret) {
 }
 
 async function apply(options = {}) {
+  const target = targets[options.target ?? "production"];
   const token = accessToken();
   let s = await state(token);
   if (!s.teamDomain) throw new Error("Zero Trust の組織（team domain）が無い");
@@ -166,9 +181,11 @@ async function apply(options = {}) {
       type: "onetimepin",
       config: {},
     });
-  // CI 用 service token。Secret は作った時（と rotate の時）にしか読めないので、その場で GitHub とキーチェーンへ渡す。
-  let serviceToken = s.serviceToken;
-  if (!serviceToken) {
+  // CI 用 service token（本番だけ）。Secret は作った時（と rotate の時）にしか読めないので、その場で GitHub とキーチェーンへ渡す。
+  let serviceToken = target.ci ? s.serviceToken : undefined;
+  if (!target.ci) {
+    // dev は人のログインだけ。
+  } else if (!serviceToken) {
     serviceToken = await api(token, "POST", "access/service_tokens", {
       name: serviceTokenName,
       duration: "8760h",
@@ -178,10 +195,12 @@ async function apply(options = {}) {
     const rotated = await api(token, "POST", `access/service_tokens/${serviceToken.id}/rotate`);
     storeServiceToken(serviceToken.client_id, rotated.client_secret);
   }
-  const ci = await ensurePolicy(token, s.policies, "ideaboost-ci-smoke", {
-    decision: "non_identity",
-    include: [{ service_token: { token_id: serviceToken.id } }],
-  });
+  const ci = serviceToken
+    ? await ensurePolicy(token, s.policies, "ideaboost-ci-smoke", {
+        decision: "non_identity",
+        include: [{ service_token: { token_id: serviceToken.id } }],
+      })
+    : undefined;
   // メンバーのグループが 1 つも無ければ、members ポリシーを付けない（誰も入れない＝fail closed）。
   let members;
   if (s.memberGroups.length)
@@ -191,8 +210,8 @@ async function apply(options = {}) {
       session_duration: sessionDuration,
     });
   const appBody = {
-    name: appName,
-    domain: host,
+    name: target.appName,
+    domain: target.host,
     type: "self_hosted",
     session_duration: sessionDuration,
     app_launcher_visible: false,
@@ -201,25 +220,27 @@ async function apply(options = {}) {
     auto_redirect_to_identity: true,
     policies: [ci, members].filter(Boolean).map((p, i) => ({ id: p.id, precedence: i + 1 })),
   };
-  const app = s.app
-    ? await api(token, "PUT", `access/apps/${s.app.id}`, appBody)
+  const existing = s.apps.find((a) => a.domain === target.host);
+  const app = existing
+    ? await api(token, "PUT", `access/apps/${existing.id}`, appBody)
     : await api(token, "POST", "access/apps", appBody);
   // Worker の secret。値は標準入力で wrangler に渡し、画面に出さない。
-  const secrets = {
-    ACCESS_TEAM_DOMAIN: s.teamDomain,
-    ACCESS_AUD: app.aud,
-    ACCESS_SERVICE_TOKEN_CLIENT_ID: serviceToken.client_id,
-  };
+  const secrets = { ACCESS_TEAM_DOMAIN: s.teamDomain, ACCESS_AUD: app.aud };
+  if (serviceToken) secrets.ACCESS_SERVICE_TOKEN_CLIENT_ID = serviceToken.client_id;
+  // dev は vars を wrangler.jsonc が正本にしていて（deploy で消える）、APP_ORIGIN も secret で持つ（runbook 9.3）。
+  // 本番の APP_ORIGIN は switch で替える（public-temporary の間は旧ホストのまま）。
+  if (!target.ci) secrets.APP_ORIGIN = `https://${target.host}`;
   if (Object.keys(s.directory).length) secrets.MEMBER_DIRECTORY = JSON.stringify(s.directory);
-  execFileSync("npx", ["--no-install", "wrangler", "secret", "bulk", "--name", worker, "--env", ""], {
+  execFileSync("npx", ["--no-install", "wrangler", "secret", "bulk", "--name", target.worker, "--env", target.env], {
+    env: wranglerEnv,
     input: JSON.stringify(secrets),
     stdio: ["pipe", "ignore", "inherit"],
   });
   s = await state(token);
   console.log(
     JSON.stringify({
-      app: Boolean(s.app),
-      policies: s.app?.policies?.map((p) => p.name),
+      target: options.target ?? "production",
+      policies: s.apps.find((a) => a.domain === target.host)?.policies?.map((p) => p.name),
       members: Object.keys(s.directory).length,
       workerSecrets: Object.keys(secrets),
     }),
@@ -317,9 +338,15 @@ async function switchToTeam() {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const command = process.argv[2];
-  const run = { status, apply: () => apply({ rotate: process.argv.includes("--rotate") }), claims, switch: switchToTeam }[command];
+  const target = process.argv.includes("--dev") ? "dev" : "production";
+  const run = {
+    status,
+    apply: () => apply({ target, rotate: process.argv.includes("--rotate") }),
+    claims,
+    switch: switchToTeam,
+  }[command];
   if (!run) {
-    console.error("usage: node scripts/access-admin.mjs status|apply [--rotate]|claims|switch");
+    console.error("usage: node scripts/access-admin.mjs status|apply [--dev] [--rotate]|claims|switch");
     process.exit(2);
   }
   run().catch((error) => {

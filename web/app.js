@@ -5849,6 +5849,32 @@ async function loadReviewEntered(sprint) {
       title = Array.isArray(data?.milestones)
         ? data.milestones.find((m) => m?.number === data.milestone)?.title
         : null;
+    const titles = new Map(
+      (Array.isArray(data?.milestones) ? data.milestones : []).map((m) => [
+        m?.number,
+        m?.title,
+      ]),
+    );
+    // 途中で抜けた作業（#91）。形が合わなければ出さないだけで、途中で増えた作業は使う。
+    const left =
+      data?.left &&
+      Array.isArray(data.left.items) &&
+      typeof data.left.planDay === "string" &&
+      typeof data.left.baselineDay === "string"
+        ? {
+            planDay: data.left.planDay,
+            baselineDay: data.left.baselineDay,
+            items: data.left.items.map((i) => ({
+              kind: i?.kind,
+              number: i?.number ?? null,
+              to:
+                i?.kind === "moved" &&
+                typeof titles.get(i.milestone) === "string"
+                  ? titles.get(i.milestone)
+                  : "",
+            })),
+          }
+        : null;
     if (
       response.ok &&
       data?.ok === true &&
@@ -5863,6 +5889,7 @@ async function loadReviewEntered(sprint) {
         ids: entered.ids,
         planDay: entered.planDay,
         baselineDay: entered.baselineDay,
+        left,
       };
   } catch {
     value = null;
@@ -5933,10 +5960,13 @@ async function openSprintReview() {
   // 記録が届いたら、コピーの元（reviewModel）と画面の 1 行を同じ数え方に揃える。
   // 同じ model を書き換え、途中のコピーの完了表示を取り消さない。
   if (recorded) {
-    model.added = reviewModule.reviewModel({
+    const next = reviewModule.reviewModel({
       ...reviewInput,
       entered: recorded,
-    }).added;
+      left: recorded.left ?? undefined,
+    });
+    model.added = next.added;
+    model.left = next.left;
     reviewModule.renderAdded($("#sprint-review-body"), model);
   }
 }

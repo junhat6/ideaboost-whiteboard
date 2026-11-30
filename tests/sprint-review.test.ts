@@ -486,3 +486,59 @@ test("scope added during the sprint counts tasks missing from the first-day reco
   );
   assert.equal(fallback.added?.unknown, 1);
 });
+
+// 途中で抜けた作業（#91）: 記録があるときだけ、別の Sprint へ・見送り/取消・Sprint 外の順に件数と #番号を出す。
+test("scope removed during the sprint lists tasks that left after the first-day record", () => {
+  const base = {
+    lanes: [lane("p1", 1)],
+    tasks: [task("t11", "p1")],
+    points: () => null,
+    goal,
+    since: "2026-10-27T15:00:00.000Z",
+  };
+  const m = reviewModel({
+    ...base,
+    left: {
+      planDay: "2026-10-28",
+      baselineDay: "2026-10-28",
+      items: [
+        { kind: "out", number: null },
+        { kind: "cancelled", number: 12 },
+        { kind: "moved", number: 13, to: "Sprint 11" },
+        { kind: "bogus", number: 14 } as any,
+      ],
+    },
+  });
+  assert.deepEqual(
+    m.left?.items.map((i) => [i.kind, i.number]),
+    [
+      ["moved", 13],
+      ["cancelled", 12],
+      ["out", null],
+    ],
+  );
+  assert.match(
+    reviewMarkdown(m),
+    /- 途中で抜けた作業（初日 10\/28 の記録で Sprint にあったタスク）: 3件（別の Sprint へ 1件・見送り・取消 1件・Sprint 外 1件）: #13→Sprint 11 #12\n/,
+  );
+  assert.match(
+    reviewHtml(m),
+    /<li>途中で抜けた作業（初日 10\/28 の記録で Sprint にあったタスク）: 3件/,
+  );
+  // 0 件は記録で確かめたときだけ「0件」と出す。
+  const none = reviewModel({
+    ...base,
+    left: { planDay: "2026-10-28", baselineDay: "2026-10-30", items: [] },
+  });
+  assert.match(
+    reviewMarkdown(none),
+    /- 途中で抜けた作業（10\/30 の記録で Sprint にあったタスク）: 0件\n/,
+  );
+  // 記録が無い・過去の Sprint（since なし）では出さない（0件と断定しない）。
+  assert.equal(reviewModel(base).left, null);
+  assert.equal(
+    reviewModel({ ...base, since: undefined, left: none.left as any }).left,
+    null,
+  );
+  assert.doesNotMatch(reviewMarkdown(reviewModel(base)), /途中で抜けた作業/);
+});

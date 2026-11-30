@@ -284,6 +284,10 @@ Worker が既に行っていること（設定は不要）:
 
 ## 9. dev 環境
 
+> 2026-11-30 更新: dev は agent が進める（オーナー方針）。済み: 初回 deploy（dry-run の bindings 表が下の dev の列と一致することを確かめてから）と、自分のドメインのサブドメイン（`scripts/access-admin.mjs` の `targets.dev.host`）の付与。Access がそろうまで全ルート 503（`access_not_configured`）。
+> Access と secret は 9.2・9.3 の手作業ではなく `node scripts/access-admin.mjs apply --dev` で流す（3.0 の token が要る）。本番と同じメンバーのポリシーを使い、`ALLOWED_EMAILS` の代わりに `MEMBER_DIRECTORY` を入れる。workers.dev ではなくサブドメインに載せたので、9.2 の「workers.dev の行で Enable Cloudflare Access」は使わない。
+> wrangler を非対話で使うときは `CLOUDFLARE_ACCOUNT_ID` を本番のアカウントにする（手元に 2 つのアカウントが見えるため、無いと止まる）。
+
 付箋とリモート MCP を、実際の AI クライアントから試すための別 Worker（`ideaboost-whiteboard-dev`）。設計と理由は [ADR 017](../adr/017-dev-environment.md)。この章は人がやる手順で、agent は deploy・Access・secret の登録をしない。
 
 dev の性質（設定ファイル `wrangler.jsonc` の `env.dev` で固定済み）:

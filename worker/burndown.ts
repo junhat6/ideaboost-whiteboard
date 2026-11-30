@@ -22,6 +22,9 @@ export type BurnSource = {
   }[];
   tasks: BurnTask[];
   excludedChildren?: { milestone: number; count: number }[];
+  // 作業 ID → Issue 番号。応答の表示（途中で抜けた作業の #番号）にだけ使い、
+  // 観測の signature・snapshot・保存 summary には入れない（保存形を変えない）。
+  refs?: Record<string, number>;
 };
 export type SchoolSchedule = { schoolDays: string[]; revision: string };
 const sprint9Days = [
@@ -171,7 +174,8 @@ export function validateBurnSource(value: unknown): value is BurnSource {
         ))) &&
     Array.isArray(v.tasks) &&
     v.tasks.length <= 500 &&
-    new TextEncoder().encode(JSON.stringify(v)).length < 100000 &&
+    new TextEncoder().encode(JSON.stringify({ ...v, refs: undefined })).length <
+      100000 &&
     new Set(v.tasks.map((t) => t.id)).size === v.tasks.length &&
     v.tasks.every(
       (t) =>
@@ -382,6 +386,46 @@ export function dailyComments(
       return at !== null && Date.parse(at) > Date.parse(since);
     })
     .map((task) => task.id);
+}
+// スプリントレビュー用: 基準の記録で Sprint にあり（見送り・取消を除く）、今は別の Sprint（moved）・
+// 見送り/取消（cancelled）・観測に無い（out: Milestone を外した・Project から外した・閉じて範囲外など）
+// になった末端作業。基準の後に入れて抜いた作業は記録の差では分からないので数えない。
+export function sprintLeaves(
+  milestone: number,
+  all: BurnTask[],
+  baseline: BurnTask[],
+  refs: Map<string, number>,
+) {
+  const now = new Map(all.map((task) => [task.id, task]));
+  return baseline
+    .filter((task) => !cancelledBurnTask(task))
+    .flatMap((task) => {
+      const current = now.get(task.id);
+      const kind = !current
+        ? "out"
+        : current.milestone !== milestone
+          ? "moved"
+          : cancelledBurnTask(current)
+            ? "cancelled"
+            : null;
+      if (!kind) return [];
+      return [
+        {
+          id: task.id,
+          kind,
+          number: refs.get(task.id) ?? null,
+          ...(kind === "moved" ? { milestone: current!.milestone } : {}),
+        },
+      ];
+    });
+}
+// 壊れた refs は表示に使わないだけで、観測そのものは失敗にしない。
+function burnRefs(source: BurnSource) {
+  const refs = new Map<string, number>();
+  if (!source.refs || typeof source.refs !== "object") return refs;
+  for (const [id, number] of Object.entries(source.refs))
+    if (Number.isSafeInteger(number) && number > 0) refs.set(id, number);
+  return refs;
 }
 // 前の学校日（設定が無ければ今日より前で最後に観測した日）を選ぶ。
 export function previousSchoolDay(
@@ -981,6 +1025,20 @@ export class BurnHistory {
                 baselineDay: baselineRecord.day,
                 baselineAt: baselineRecord.observedAt,
                 ids: sprintEntries(filter(source.tasks), filter(baselineTasks)),
+              }
+            : null,
+        left:
+          planDay && baselineRecord && baselineTasks && milestone !== null
+            ? {
+                planDay,
+                baselineDay: baselineRecord.day,
+                baselineAt: baselineRecord.observedAt,
+                items: sprintLeaves(
+                  milestone,
+                  source.tasks,
+                  filter(baselineTasks),
+                  burnRefs(source),
+                ),
               }
             : null,
         timezone: "Asia/Tokyo",

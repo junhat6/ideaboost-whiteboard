@@ -291,12 +291,24 @@ test("review summary adds tasks missing from the first-day record and ignores an
       json: {
         ok: true,
         milestone: 10,
-        milestones: [{ number: 10, title: recordTitle, dueOn: null }],
+        milestones: [
+          { number: 10, title: recordTitle, dueOn: null },
+          { number: 11, title: "Sprint 11", dueOn: null },
+        ],
         entered: {
           planDay: "2026-10-28",
           baselineDay: "2026-10-28",
           baselineAt: "2026-10-28T01:00:00.000Z",
           ids: ["t0-0-1"],
+        },
+        left: {
+          planDay: "2026-10-28",
+          baselineDay: "2026-10-28",
+          baselineAt: "2026-10-28T01:00:00.000Z",
+          items: [
+            { id: "gone", kind: "out", number: null },
+            { id: "moved", kind: "moved", number: 301, milestone: 11 },
+          ],
         },
       },
     }),
@@ -321,6 +333,17 @@ test("review summary adds tasks missing from the first-day record and ignores an
   await expect(
     added.getByRole("link", { name: "#101", exact: true }),
   ).toHaveAttribute("href", f.board.tasks[1].url);
+  // 途中で抜けた作業（#91）: 記録が届いたら、増えた作業の下に件数と移った先を出す。
+  const left = dialog.locator("#review-left");
+  await expect(left).toContainText(
+    "途中で抜けた作業 2件（別の Sprint へ 1件・Sprint 外 1件） #301→Sprint 11",
+  );
+  await expect(
+    left.getByRole("link", { name: "#301", exact: true }),
+  ).toHaveAttribute(
+    "href",
+    "https://github.com/engineer-first/idea-boost/issues/301",
+  );
   await dialog.locator("#sprint-review-copy").click();
   await expect(dialog.locator("#sprint-review-status")).toContainText(
     "コピーしました",
@@ -328,6 +351,9 @@ test("review summary adds tasks missing from the first-day record and ignores an
   const text = await page.evaluate(() => navigator.clipboard.readText());
   expect(text).toContain(
     "- 途中で増えた作業（PBI は Sprint 開始以降に起票・タスクは初日 10/28 の記録に無かったもの）: 1件（PBI 0件・タスク 1件）: #101",
+  );
+  expect(text).toContain(
+    "- 途中で抜けた作業（初日 10/28 の記録で Sprint にあったタスク）: 2件（別の Sprint へ 1件・Sprint 外 1件）: #301→Sprint 11",
   );
   await page.keyboard.press("Escape");
 
@@ -344,6 +370,8 @@ test("review summary adds tasks missing from the first-day record and ignores an
   await expect(added).toContainText(
     "開始前に起票して途中で入れた作業は含まない",
   );
+  // 別の Sprint の記録なら、抜けた作業も 0件と断定せず出さない。
+  await expect(dialog.locator("#review-left")).toHaveCount(0);
   expect(f.posts()).toBe(before);
 });
 

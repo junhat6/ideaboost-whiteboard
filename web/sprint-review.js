@@ -6,6 +6,7 @@
 // PBI の担当者は PBI 自身の担当者を写すだけ（子 Task から推測しない）。
 // 残りの見積時間（PBI ごと・担当者別）と担当者別の完了件数は、ボードの PBI 行・担当者候補と同じ値を受け取って写すだけ。
 // 途中で増えた作業（#82）は Issue の作成日時が現在 Sprint の開始以降のものを数える。Sprint へ入れた時刻は GitHub から読めないため推測しない。
+// 途中で抜けた作業（#91）は記録でだけ数える（初日の終わりに Sprint にあり、今は別の Sprint・見送り/取消・Sprint 外のタスク）。
 // タスクはバーンダウンの記録（#85）が使えるとき、Sprint 初日の終わりの記録に無かったもので数え、開始前に起票して途中で入れた作業も拾う。
 
 const canceled = (t) =>
@@ -31,9 +32,12 @@ const people = (t) =>
  * since は現在 Sprint の開始（ISO）。分からない（過去の Sprint・現在 Sprint なし）ときは渡さず、途中で増えた作業を出さない。
  * entered はバーンダウンの記録で初日（planDay）の終わり（baselineDay の記録）に無く、今は Sprint にある末端作業の ID。
  * 渡すとタスクはこれで数える（起票日時は使わない）。渡さなければ従来どおり起票日時だけで数える。
+ * left は同じ記録の基準で Sprint にあり、今は抜けたタスク（kind: moved/cancelled/out、to は移った先の Sprint 名）。
+ * 渡さなければ途中で抜けた作業は出さない（記録が無いときに 0件と断定しない）。
  * @param {{lanes: any[], tasks: any[], points: (lane: any) => number|null|undefined,
  *   goal: (body: string) => string, sprint?: string, period?: string, at?: string, since?: string,
  *   entered?: {ids: string[], planDay: string, baselineDay: string},
+ *   left?: {items: {kind: "moved"|"cancelled"|"out", number: number|null, to?: string}[], planDay: string, baselineDay: string},
  *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
  *     people: {login: string, name: string, value: {remaining: number, unestimated: number, done?: number, tasks?: number}|null}[]}}} input
  */
@@ -47,6 +51,7 @@ export function reviewModel({
   at,
   since,
   entered,
+  left,
   hours,
 }) {
   const pbis = lanes.map((lane) => {
@@ -88,6 +93,7 @@ export function reviewModel({
   const unknownSp = planned.filter((p) => p.spUnknown).length;
   return {
     added: addedDuring(since, lanes, tasks, entered),
+    left: leftDuring(since, left),
     sprint: sprint || "",
     period: period || "",
     at: at || "",
@@ -109,6 +115,41 @@ export function reviewModel({
             a.name.localeCompare(b.name, "ja"),
         )
       : [],
+  };
+}
+
+const ISSUE_URL = "https://github.com/engineer-first/idea-boost/issues/";
+const LEFT_KINDS = ["moved", "cancelled", "out"];
+// 途中で抜けたタスク。記録が使える現在 Sprint のときだけ返し、別の Sprint へ・見送り/取消・Sprint 外の順に並べる。
+function leftDuring(since, left) {
+  if (
+    typeof since !== "string" ||
+    !left ||
+    !Array.isArray(left.items) ||
+    typeof left.planDay !== "string" ||
+    typeof left.baselineDay !== "string"
+  )
+    return null;
+  const items = left.items
+    .filter((i) => i && LEFT_KINDS.includes(i.kind))
+    .map((i) => {
+      const number =
+        Number.isSafeInteger(i.number) && i.number > 0 ? i.number : null;
+      return {
+        kind: i.kind,
+        number,
+        url: number ? `${ISSUE_URL}${number}` : "",
+        to: i.kind === "moved" && typeof i.to === "string" ? i.to : "",
+      };
+    })
+    .sort((a, b) => LEFT_KINDS.indexOf(a.kind) - LEFT_KINDS.indexOf(b.kind));
+  const count = (kind) => items.filter((i) => i.kind === kind).length;
+  return {
+    items,
+    moved: count("moved"),
+    cancelled: count("cancelled"),
+    out: count("out"),
+    basis: { planDay: left.planDay, baselineDay: left.baselineDay },
   };
 }
 
@@ -227,6 +268,32 @@ const addedBreakdown = (a) =>
   ]
     .filter(Boolean)
     .join("・");
+const LEFT_LABEL = "途中で抜けた作業";
+const leftDay = (l) =>
+  l.basis.baselineDay === l.basis.planDay
+    ? `初日 ${shortDay(l.basis.planDay)}`
+    : shortDay(l.basis.baselineDay);
+const leftHow = (l) => `${leftDay(l)} の記録で Sprint にあったタスク`;
+const leftNote = (l) =>
+  `タスクだけ。バーンダウンの記録で Sprint 初日（${shortDay(l.basis.planDay)}）の終わりに Sprint にあり、今は別の Sprint・見送り/取消・Sprint 外（Milestone や Project から外したなど）のもの。初日より後に入れて抜いた作業と PBI は含まない${l.basis.baselineDay === l.basis.planDay ? "" : `。初日の記録が無いため ${shortDay(l.basis.baselineDay)} の記録と比べた`}`;
+const leftBreakdown = (l) =>
+  [
+    l.moved ? `別の Sprint へ ${l.moved}件` : "",
+    l.cancelled ? `見送り・取消 ${l.cancelled}件` : "",
+    l.out ? `Sprint 外 ${l.out}件` : "",
+  ]
+    .filter(Boolean)
+    .join("・");
+const leftRef = (i) => `${ref(i.number)}${i.to ? `→${i.to}` : ""}`;
+const leftText = (l) =>
+  `${l.items.length}件${leftBreakdown(l) ? `（${leftBreakdown(l)}）` : ""}${
+    l.items.some((i) => i.number)
+      ? `: ${l.items
+          .filter((i) => i.number)
+          .map(leftRef)
+          .join(" ")}`
+      : ""
+  }`;
 const addedText = (a) =>
   `${addedCount(a)}${addedBreakdown(a) ? `（${addedBreakdown(a)}）` : ""}${a.items.length ? `: ${a.items.map((i) => ref(i.number) || i.title).join(" ")}` : ""}`;
 const tableHeads = (m) => [
@@ -268,6 +335,9 @@ export function reviewMarkdown(
       ? [
           `- ${ADDED_LABEL}（${addedHow(m.added)}）: ${cell(addedText(m.added))}`,
         ]
+      : []),
+    ...(m.left
+      ? [`- ${LEFT_LABEL}（${leftHow(m.left)}）: ${cell(leftText(m.left))}`]
       : []),
     "",
     "### PBI 一覧",
@@ -389,7 +459,7 @@ export function reviewHtml(
     const text = (reflection[key] || "").trim();
     return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
   }).join("")}`;
-  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（${escHtml(addedHow(m.added))}）: ${escHtml(addedText(m.added))}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
+  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（${escHtml(addedHow(m.added))}）: ${escHtml(addedText(m.added))}</li>` : ""}${m.left ? `<li>${LEFT_LABEL}（${escHtml(leftHow(m.left))}）: ${escHtml(leftText(m.left))}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
     m,
   )
     .map((h) => `<th>${escHtml(h)}</th>`)
@@ -436,13 +506,41 @@ function addedElement(m) {
       )
     : null;
 }
-// 記録（#85）が後から届いたとき、入力中の理由・反省を作り直さずにこの 1 行だけ差し替える。
+// 途中で抜けた作業は記録が届いてから、途中で増えた作業の下に 1 行で出す（#番号の分かるものはリンク）。
+function leftElement(m) {
+  return m.left
+    ? el(
+        "p",
+        { id: "review-left", class: "review-added" },
+        el("span", { class: "review-stat-label" }, LEFT_LABEL),
+        " ",
+        el("strong", {}, `${m.left.items.length}件`),
+        leftBreakdown(m.left) ? `（${leftBreakdown(m.left)}）` : "",
+        ...m.left.items
+          .filter((i) => i.number)
+          .flatMap((i) => [
+            " ",
+            link(i.url, ref(i.number)),
+            ...(i.to ? [`→${i.to}`] : []),
+          ]),
+        el("span", { class: "review-added-note" }, `${leftNote(m.left)}。`),
+      )
+    : null;
+}
+// 記録（#85・#91）が後から届いたとき、入力中の理由・反省を作り直さずにこの 2 行だけ差し替える。
 export function renderAdded(root, m) {
-  const current = root.querySelector("#review-added"),
-    next = addedElement(m);
-  if (current && next) current.replaceWith(next);
-  else if (current) current.remove();
-  else if (next) root.querySelector("#review-velocity-trend")?.after(next);
+  const swap = (selector, next, after) => {
+    const current = root.querySelector(selector);
+    if (current && next) current.replaceWith(next);
+    else if (current) current.remove();
+    else if (next) root.querySelector(after())?.after(next);
+  };
+  swap("#review-added", addedElement(m), () => "#review-velocity-trend");
+  swap("#review-left", leftElement(m), () =>
+    root.querySelector("#review-added")
+      ? "#review-added"
+      : "#review-velocity-trend",
+  );
 }
 export function renderReview(root, m, notes) {
   const stat = (label, value, hint = "") =>
@@ -485,7 +583,8 @@ export function renderReview(root, m, notes) {
       }),
     ),
   );
-  const added = addedElement(m);
+  const added = addedElement(m),
+    leftLine = leftElement(m);
   const table = el(
     "table",
     { class: "review-table" },
@@ -613,6 +712,7 @@ export function renderReview(root, m, notes) {
       hidden: true,
     }),
     ...(added ? [added] : []),
+    ...(leftLine ? [leftLine] : []),
     el("h3", {}, "PBI 一覧"),
     table,
     el("h3", {}, "デモゴールと受け入れ基準"),
