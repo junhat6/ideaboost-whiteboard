@@ -186,3 +186,62 @@ test("確かめられない値があれば見出しの合計を断定しない",
     0,
   );
 });
+
+// 担当者で絞り込んでいる間の見出し（#138）。A で話す人を送るたびに、その人の担当分の
+// 残り h と完了件数へ切り替わり、「全員」に戻すと全体の合計へ戻る。
+test("担当者で絞り込むと、見出しをその人の残り h と完了件数に替え、見出しの中に収める", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  const alice = { login: "alice", name: "アリス", avatarUrl: "" };
+  f.board.assigneeOptions = [...f.board.assigneeOptions, alice];
+  const p0 = (f.board.tasks as any[]).filter((t) => t.lane === "p0");
+  // アリス: 未整理 2.5h・未見積 1件・完了列 1h。
+  p0[0].assignees = [alice];
+  p0[0].estimateHours = 2.5;
+  p0[1].assignees = [alice];
+  p0[1].estimateHours = null;
+  p0[13].assignees = [alice];
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await expect(totals(page)).toHaveText("残り 78.5h（未見積 1件）");
+  const reads = f.reads();
+  await page.locator("#board").focus();
+  await page.keyboard.press("a");
+  await expect(page.locator("#assignee-filter")).toHaveValue("tester");
+  // 6 PBI × 17 件のうちアリスへ移した 3 件を除く 99 件。完了は 24 - 1 件。
+  await expect(totals(page)).toHaveText("残り 76h · 担当分 完了 23/99件");
+  await page.keyboard.press("a");
+  await expect(page.locator("#assignee-filter")).toHaveValue("alice");
+  await expect(totals(page)).toHaveText(
+    "残り 2.5h（未見積 1件） · 担当分 完了 1/3件",
+  );
+  await expect(totals(page)).toHaveAttribute(
+    "aria-label",
+    "アリスの担当分（表示中の PBI 全体）: 見積時間 残り2.5時間（未見積 1件を含まない）、完了 1/3件",
+  );
+  const box = await page
+    .locator(".board-head .cell")
+    .first()
+    .evaluate((cell) => {
+      const own = cell.getBoundingClientRect();
+      const t = cell.querySelector(".board-totals")!;
+      return {
+        cell: own.toJSON(),
+        totals: t.getBoundingClientRect().toJSON(),
+        clipped: t.scrollHeight > t.clientHeight + 0.5,
+        rowHeight: cell.parentElement!.getBoundingClientRect().height,
+      };
+    });
+  expect(box.clipped).toBe(false);
+  expect(box.totals.left).toBeGreaterThanOrEqual(box.cell.left);
+  expect(box.totals.right).toBeLessThanOrEqual(box.cell.right + 0.5);
+  expect(box.totals.bottom).toBeLessThanOrEqual(box.cell.bottom + 0.5);
+  expect(box.rowHeight).toBeLessThanOrEqual(44.5);
+  await page.keyboard.press("a");
+  await expect(page.locator("#assignee-filter")).toHaveValue("");
+  await expect(totals(page)).toHaveText("残り 78.5h（未見積 1件）");
+  // 表示だけで、読み取り・書き込みを増やさない。
+  expect(f.reads()).toBe(reads);
+  expect(f.posts()).toBe(0);
+});
