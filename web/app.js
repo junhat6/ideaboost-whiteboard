@@ -1067,6 +1067,59 @@ function unestimatedEligible(t) {
     t.estimateHours === null
   );
 }
+// SP 未設定の PBI（#102）: U の強調を ON にしている間だけ、公開確認済みで Story points が
+// null の PBI 行に静的な枠を付ける。リファインメントで見積もる PBI を 6 行から目で探さないため。
+// 0・未取得・非公開・見送り/取消は未設定と断定しない。追加の読取はしない。
+function pointsFeature() {
+  return (
+    !!adapter &&
+    ((state.storyPoints && Object.hasOwn(state.storyPoints, "values")) ||
+      typeof adapter.loadStoryPoints === "function")
+  );
+}
+function pointsUnsetEligible(lane) {
+  return (
+    highlightUnestimated &&
+    !!adapter &&
+    !snapshotPending &&
+    state.scope?.estimateHoursField === true &&
+    pointsSnapshot === state &&
+    lane?.type === "PBI" &&
+    !canceledLane(lane) &&
+    Object.hasOwn(pointsValues, lane.number) &&
+    pointsValues[lane.number] === null
+  );
+}
+function paintPointsUnset() {
+  for (const cell of $("#board").querySelectorAll("[data-pbi-row]")) {
+    const lane = state.lanes.find((l) => l.id === cell.dataset.pbiRow);
+    const active = pointsUnsetEligible(lane);
+    cell.classList.toggle("points-unset-highlight", active);
+    let cue = cell.querySelector(".points-unset-cue");
+    if (active && !cue) {
+      cue = document.createElement("span");
+      cue.className = "points-unset-cue";
+      cue.textContent = "Story points 未設定";
+      cell.append(cue);
+    } else if (!active) cue?.remove();
+  }
+}
+// 表示中の PBI 行の SP が全て確かめられ、未設定が無い。SP を扱わないボードでは問わない。
+function confirmedNoPointsUnset() {
+  if (!pointsFeature()) return true;
+  if (pointsSnapshot !== state) return false;
+  return [...$("#board").querySelectorAll("[data-pbi-row]")].every((cell) => {
+    const lane = state.lanes.find((l) => l.id === cell.dataset.pbiRow);
+    if (!lane || lane.type !== "PBI") return false;
+    if (canceledLane(lane)) return true;
+    const value = pointsValues[lane.number];
+    return (
+      Object.hasOwn(pointsValues, lane.number) &&
+      typeof value === "number" &&
+      Number.isFinite(value)
+    );
+  });
+}
 function confirmedNoUnestimated() {
   if (
     !adapter ||
@@ -1162,6 +1215,7 @@ function paintUnestimatedHighlights() {
       motion?.remove();
     }
   }
+  paintPointsUnset();
 }
 const dailyKinds = {
   added: { cue: "追加", label: "前の学校日の後に追加" },
@@ -2859,6 +2913,7 @@ function paintStoryPoints() {
   }
   reconcilePointValue();
   paintBoardTotals();
+  paintPointsUnset();
 }
 function hoursAvailable() {
   return (
@@ -5635,8 +5690,16 @@ $("#highlight-unestimated").onclick = () => {
   highlightUnestimated = !highlightUnestimated;
   unestimatedScope = highlightUnestimated ? unestimatedScopeKey() : null;
   paintUnestimatedHighlights();
-  if (highlightUnestimated && confirmedNoUnestimated())
-    announce("未見積もりのタスクは0件です");
+  if (
+    highlightUnestimated &&
+    confirmedNoUnestimated() &&
+    confirmedNoPointsUnset()
+  )
+    announce(
+      pointsFeature()
+        ? "未見積もりのタスクと Story points 未設定の PBI は0件です"
+        : "未見積もりのタスクは0件です",
+    );
 };
 $("#highlight-daily").onclick = () => {
   const button = $("#highlight-daily");
