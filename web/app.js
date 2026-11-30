@@ -684,6 +684,28 @@ function goal(body) {
   }
   return "";
 }
+// 受け入れ条件が未記入の PBI（#129）: リファインメントで「スプリントに入れられる状態か」を
+// 6 行から見分けるため、goal() が節を取り出せない PBI の Demo goal 欄に「未記入」と出す。
+// 空白のままだと読み込み途中と区別できない。サンプル・共有スナップショットの間と、
+// 見送り・取消の PBI では断定しない。本文以外は読まず、GitHub への読み書きも増やさない。
+const GOAL_MISSING_LABEL =
+  "受け入れ条件が未記入です。PBI 本文に「ユーザーに提供する体験」または「受け入れ条件」の見出しで書くと、ここに出ます";
+function goalMissing(lane, text) {
+  return (
+    !text &&
+    !!adapter &&
+    !snapshotPending &&
+    lane?.type === "PBI" &&
+    typeof lane.body === "string" &&
+    !canceledLane(lane)
+  );
+}
+function goalButton(lane) {
+  const text = goal(lane.body || "");
+  return goalMissing(lane, text)
+    ? `<button class="goal-text goal-missing" data-pbi="${esc(lane.id)}" aria-label="${esc(`${GOAL_MISSING_LABEL}（#${lane.number}）`)}">受け入れ条件 未記入</button>`
+    : `<button class="goal-text" data-pbi="${esc(lane.id)}">${esc(text)}</button>`;
+}
 // 担当者の絞り込みの「未割り当て」（#127）。GitHub の login に ":" は使えないので、人と衝突しない。
 const UNASSIGNED = ":unassigned";
 function unassignedTask(t) {
@@ -2215,7 +2237,7 @@ function render() {
           })
           .join(
             "",
-          )}<div class="cell goal-cell" role="cell"><button class="goal-text" data-pbi="${esc(l.id)}">${esc(goal(l.body))}</button></div></div>`;
+          )}<div class="cell goal-cell" role="cell">${goalButton(l)}</div></div>`;
       })
       .join("");
   restoreCells();
