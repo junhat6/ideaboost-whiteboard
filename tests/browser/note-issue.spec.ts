@@ -83,9 +83,9 @@ test("キーボードだけで付箋から Task を作る: 必須欄を示し、
     "会場の電源を確認する",
   );
   // 残した添付は補足へ引き継ぐ。
-  await expect(page.locator('textarea[name="notes"]')).toHaveValue(
-    "- 会場図: https://example.com/plan",
-  );
+  await expect(
+    page.locator('#note-issue-form textarea[name="notes"]'),
+  ).toHaveValue("- 会場図: https://example.com/plan");
   // ボードに出ている PBI が先に並ぶ。
   await expect(
     page.locator('#note-issue-parent optgroup[label="ボードに表示中"] option'),
@@ -96,11 +96,12 @@ test("キーボードだけで付箋から Task を作る: 必須欄を示し、
     process.platform === "darwin" ? "Meta+Enter" : "Control+Enter",
   );
   await expect(page.locator("#note-issue-error")).toContainText("Why");
-  await expect(page.locator('textarea[name="why"]')).toBeFocused();
-  await expect(page.locator('textarea[name="why"]')).toHaveAttribute(
-    "aria-invalid",
-    "true",
-  );
+  await expect(
+    page.locator('#note-issue-form textarea[name="why"]'),
+  ).toBeFocused();
+  await expect(
+    page.locator('#note-issue-form textarea[name="why"]'),
+  ).toHaveAttribute("aria-invalid", "true");
   expect(posts).toHaveLength(0);
 
   await page.keyboard.type("当日の電源が足りるか分からない。");
@@ -112,7 +113,7 @@ test("キーボードだけで付箋から Task を作る: 必須欄を示し、
   await page.waitForTimeout(200);
   await expect(dialog(page)).toBeVisible();
   expect(posts).toHaveLength(0);
-  await page.locator('textarea[name="why"]').focus();
+  await page.locator('#note-issue-form textarea[name="why"]').focus();
   await page.keyboard.press(
     process.platform === "darwin" ? "Meta+Enter" : "Control+Enter",
   );
@@ -130,7 +131,8 @@ test("キーボードだけで付箋から Task を作る: 必須欄を示し、
     notes: "- 会場図: https://example.com/plan",
   });
   expect(posts[0].body).not.toHaveProperty("story");
-  expect(shelf.notePosts.map((p) => p.op)).toEqual(["issue"]);
+  // 付箋への結び付けはダイアログを閉じた後に送る。届くまで待ってから数える。
+  await expect.poll(() => shelf.notePosts.map((p) => p.op)).toEqual(["issue"]);
   const link = page.locator("#team-note-done .team-note-issue-link");
   await expect(link).toHaveText("Issue #42");
   await expect(link).toHaveAttribute(
@@ -154,10 +156,16 @@ test("PBI に切り替えるとユーザーストーリーが必須になり、�
   );
   await page.locator(".team-note-issue").first().click({ force: true });
   await page.locator('input[name="type"][value="PBI"]').check();
-  await expect(page.locator('textarea[name="story"]')).toBeVisible();
-  await expect(page.locator('textarea[name="how"]')).toBeHidden();
+  await expect(
+    page.locator('#note-issue-form textarea[name="story"]'),
+  ).toBeVisible();
+  await expect(
+    page.locator('#note-issue-form textarea[name="how"]'),
+  ).toBeHidden();
   await expect(page.locator("#note-issue-parent")).toBeHidden();
-  await page.locator('textarea[name="why"]').fill("入力の流れが止まる。");
+  await page
+    .locator('#note-issue-form textarea[name="why"]')
+    .fill("入力の流れが止まる。");
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toBeHidden();
   await expect(
@@ -166,9 +174,9 @@ test("PBI に切り替えるとユーザーストーリーが必須になり、�
 
   await page.keyboard.press("i");
   await expect(page.locator('input[name="type"][value="PBI"]')).toBeChecked();
-  await expect(page.locator('textarea[name="why"]')).toHaveValue(
-    "入力の流れが止まる。",
-  );
+  await expect(
+    page.locator('#note-issue-form textarea[name="why"]'),
+  ).toHaveValue("入力の流れが止まる。");
   await page.locator("#note-issue-submit").click();
   await expect(page.locator("#note-issue-error")).toContainText(
     "ユーザーストーリー",
@@ -192,7 +200,7 @@ test("結果不明は再送せず、この付箋からの作成を止めて GitH
     }),
   );
   await page.locator(".team-note-issue").first().click({ force: true });
-  await page.locator('textarea[name="why"]').fill("理由");
+  await page.locator('#note-issue-form textarea[name="why"]').fill("理由");
   await page.locator("#note-issue-submit").click();
   await expect(page.locator("#note-issue-error")).toContainText(
     "作られたか確認できません",
@@ -222,7 +230,7 @@ test("部分保存は Issue を付箋に結び付け、済んでいない段を�
     }),
   );
   await page.locator(".team-note-issue").first().click({ force: true });
-  await page.locator('textarea[name="why"]').fill("理由");
+  await page.locator('#note-issue-form textarea[name="why"]').fill("理由");
   await page.locator("#note-issue-submit").click();
   await expect(page.locator("#team-note-status")).toContainText(
     "Project への追加、Status",

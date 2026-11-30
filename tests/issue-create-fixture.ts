@@ -1,0 +1,138 @@
+// Issue を作る経路（付箋からの Issue 化 ADR 019・PBI からのタスク作成 ADR 025）の試験で共有する偽物。
+import { webcrypto } from "node:crypto";
+import { createHandler } from "../server/github.mjs";
+import type { Ledger, LedgerValues } from "../worker/coordinator.ts";
+
+export class MemoryLedger implements Ledger {
+  rows = new Map<string, unknown>();
+  async get<T>(key: string) {
+    return structuredClone(this.rows.get(key)) as T | undefined;
+  }
+  async put<T>(key: string, value: T) {
+    this.rows.set(key, structuredClone(value));
+  }
+  async delete(key: string) {
+    return this.rows.delete(key);
+  }
+  async transaction<T>(f: (tx: LedgerValues) => Promise<T>) {
+    const before = new Map(this.rows);
+    try {
+      return await f(this);
+    } catch (e) {
+      this.rows = before;
+      throw e;
+    }
+  }
+}
+
+/** Issue 作成に関わる GitHub の最小の偽物。各段の失敗を差し込める。 */
+export function github({
+  createFailure = null as null | "network" | 422,
+  projectFailure = false,
+  parentType = "PBI",
+  parentState = "open" as "open" | "closed" | "missing",
+  dropType = false,
+} = {}) {
+  const calls: { url: string; method: string; body: any }[] = [];
+  let created: any = null;
+  let item: any = null;
+  const fetch = async (url: string, opt: any) => {
+    const body = opt.body ? JSON.parse(opt.body) : null;
+    calls.push({ url, method: opt.method ?? "GET", body });
+    if (url.includes("/access_tokens"))
+      return Response.json({
+        token: "SECRET",
+        expires_at: "2099-01-01T00:00:00Z",
+      });
+    if (url.endsWith("/repos/engineer-first/idea-boost/issues")) {
+      if (createFailure === "network") throw new TypeError("network");
+      if (createFailure === 422)
+        return Response.json({ message: "Validation Failed" }, { status: 422 });
+      created = {
+        number: 42,
+        node_id: "I_new",
+        type: body.type,
+        parent: body.parent_issue_id === 1001 ? 7 : null,
+      };
+      return Response.json(
+        { number: 42, node_id: "I_new", html_url: "x" },
+        { status: 201 },
+      );
+    }
+    if (url.endsWith("/repos/engineer-first/idea-boost/issues/7")) {
+      if (parentState === "missing")
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      return Response.json({
+        id: 1001,
+        number: 7,
+        html_url: "https://github.com/engineer-first/idea-boost/issues/7",
+        state: parentState,
+        type: { name: parentType },
+      });
+    }
+    const q: string = body?.query ?? "";
+    if (q.includes("NoteIssueContext"))
+      return Response.json({
+        data: {
+          repository: { isPrivate: false },
+          organization: {
+            projectV2: {
+              id: "P1",
+              public: true,
+              field: {
+                id: "F1",
+                options: [
+                  { id: "O1", name: "未整理" },
+                  { id: "O2", name: "作業中" },
+                ],
+              },
+            },
+          },
+        },
+      });
+    if (q.includes("AddNoteIssue")) {
+      if (projectFailure)
+        return Response.json({ errors: [{ message: "nope" }] });
+      item = { id: "ITEM42", status: null };
+      return Response.json({
+        data: { addProjectV2ItemById: { item: { id: "ITEM42" } } },
+      });
+    }
+    if (q.includes("SetNoteIssueStatus")) {
+      const option = body.variables.input.value.singleSelectOptionId;
+      item.status = option === "O2" ? "作業中" : "未整理";
+      return Response.json({ data: {} });
+    }
+    if (q.includes("NoteIssueReadback"))
+      return Response.json({
+        data: {
+          repository: {
+            issue: {
+              id: created.node_id,
+              issueType: dropType ? null : { name: created.type },
+              parent: created.parent ? { number: created.parent } : null,
+              projectItems: {
+                nodes: item
+                  ? [
+                      {
+                        isArchived: false,
+                        project: { id: "P1" },
+                        fieldValueByName: item.status
+                          ? { name: item.status }
+                          : null,
+                      },
+                    ]
+                  : [],
+              },
+            },
+          },
+        },
+      });
+    throw new Error("unexpected " + url + " " + q.slice(0, 40));
+  };
+  return {
+    calls,
+    handler: createHandler({ fetch: fetch as any, crypto: webcrypto as any }),
+    creates: () => calls.filter((c) => c.url.endsWith("/idea-boost/issues")),
+  };
+}

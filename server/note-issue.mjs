@@ -121,3 +121,29 @@ export function buildNoteIssueBody({ type, values }) {
     )
     .join("\n\n");
 }
+
+const PBI_TASK_KEYS = new Set([
+  "requestId",
+  "title",
+  "status",
+  ...NOTE_ISSUE_FIELDS.Task.map((f) => f.key),
+]);
+
+/**
+ * PBI からその場で子タスクを作る要求（ADR 025）。経路の PBI 番号が親になり、種類は Task に固定する。
+ * 欄と本文の形は付箋からの Task と同じ（validateNoteIssue に任せる）。親・種類・付箋 ID は
+ * 本文で受け付けない（経路と食い違う親を黙って選ばない）。
+ */
+export function validatePbiTask(v, pbi) {
+  if (!Number.isSafeInteger(pbi) || pbi < 1) fail("invalid_parent");
+  if (!v || typeof v !== "object" || Array.isArray(v)) fail("invalid_fields");
+  if (Object.keys(v).some((k) => !PBI_TASK_KEYS.has(k))) fail("invalid_fields");
+  // noteId は付箋の検証を通すための仮の値。受領や本文には使わない。
+  const input = validateNoteIssue({
+    ...v,
+    noteId: "n_pbitask0",
+    type: "Task",
+    parent: pbi,
+  });
+  return { ...input, noteId: null };
+}

@@ -1754,7 +1754,7 @@ function render() {
             (t) => t.lane === l.id && t.status !== "見送り",
           ),
           done = all.filter((t) => t.status === "完了").length;
-        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
+        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -4205,6 +4205,12 @@ $("#board").addEventListener("click", (e) => {
     openEstimateEditor("estimateHours", "Task", hoursEdit.dataset.editHours);
     return;
   }
+  // PBI 行の「＋タスク」は詳細を開かず、その PBI を親にしたタスクの作成画面を開く（ADR 025）。
+  const taskFor = e.target.closest("[data-task-for-pbi]");
+  if (taskFor) {
+    window.PbiTask?.open?.(Number(taskFor.dataset.taskForPbi));
+    return;
+  }
   // PBI 行の「＋付箋」は詳細を開かず、その PBI を選んだ状態で棚の一言入力へ移る（ADR 020）。
   const noteFor = e.target.closest("[data-note-for-pbi]");
   if (noteFor) {
@@ -5909,6 +5915,15 @@ window.Whiteboard = {
     })),
   /** 今ボードに出している PBI の ID（付箋の Issue 化で親 PBI の候補を並べる順に使う）。 */
   visibleLaneIds: () => [...selectedIds()],
+  /** 画面下の短い通知（読み上げ対象）。 */
+  announce,
+  /** サンプル表示か（GitHub に接続していない）。PBI からのタスク作成はサンプルでは作らない。 */
+  isSample: () => !adapter,
+  /** PBI からその場で子タスクを作る（ADR 025）。接続先が作成に対応していなければ null。 */
+  createTask: (pbi, body) =>
+    typeof adapter?.createTask === "function"
+      ? adapter.createTask(pbi, body)
+      : null,
   /** 付箋から Issue を作った後に、ボードへ早めに出すための静かな再取得。 */
   refreshAfterNoteIssue: () =>
     adapter ? refreshBoard(undefined, { silent: true }) : null,

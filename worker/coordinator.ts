@@ -1,9 +1,11 @@
 import { validateComment } from "../server/comments.mjs";
 import { validateMutation } from "../server/github.mjs";
-import { validateNoteIssue } from "../server/note-issue.mjs";
+import { validateNoteIssue, validatePbiTask } from "../server/note-issue.mjs";
 import { validateLaneMove } from "../server/lane-order.mjs";
 /** 付箋の Issue 化（ADR 019）。この DO は付箋ごとに 1 つ（名前に付箋 ID を含む）。 */
 const NOTE_ISSUE_PATH = /^\/api\/team-notes\/(n_[a-z0-9]{8,32})\/issue$/;
+/** PBI からの子タスク作成（ADR 025）。この DO は PBI ごとに 1 つ。1 つの PBI から何件でも作れる。 */
+const PBI_TASK_PATH = /^\/api\/issues\/([1-9]\d{0,8})\/tasks$/;
 interface IssueReceipt {
   number: number;
   url: string;
@@ -93,10 +95,13 @@ export class MutationCoordinator {
     if (!user) return json("sign_in_required", 401);
     const path = new URL(request.url).pathname;
     const noteIssue = NOTE_ISSUE_PATH.exec(path);
+    const pbiTask = PBI_TASK_PATH.exec(path);
+    // 作成の受領（番号・URL）を requestId ごとに残す経路。
+    const creates = !!(noteIssue || pbiTask);
     if (
       new URL(request.url).search ||
       request.method !== "POST" ||
-      (!noteIssue &&
+      (!creates &&
         !/^\/api\/issues\/[1-9]\d{0,8}(?:\/comments|\/position)?$/.test(path))
     )
       return json("not_found", 404);
@@ -122,7 +127,8 @@ export class MutationCoordinator {
       if (noteIssue) {
         if (validateNoteIssue(data).noteId !== noteIssue[1])
           throw new Error("invalid_note");
-      } else if (path.endsWith("/comments")) validateComment(data);
+      } else if (pbiTask) validatePbiTask(data, Number(pbiTask[1]));
+      else if (path.endsWith("/comments")) validateComment(data);
       else if (path.endsWith("/position")) validateLaneMove(data);
       else validateMutation(data);
     } catch (error) {
@@ -213,7 +219,7 @@ export class MutationCoordinator {
     // An upstream timeout can still complete after our readback. Keep the fence on uncertainty.
     if (outcome.ambiguous) return response;
     const issued =
-      noteIssue &&
+      creates &&
       Number.isSafeInteger(outcome.issue?.number) &&
       typeof outcome.issue?.url === "string"
         ? // Issue の内容（タイトルなど）は残さない。番号と URL だけ。
@@ -232,8 +238,8 @@ export class MutationCoordinator {
               },
             }
           : {}),
-        ...(noteIssue && issued ? { issueReceipt: issued } : {}),
-        ...(noteIssue && issued && !response.ok
+        ...(creates && issued ? { issueReceipt: issued } : {}),
+        ...(creates && issued && !response.ok
           ? {
               issueOutcome: {
                 error: String(outcome.error ?? "partial_issue").slice(0, 64),
@@ -247,7 +253,8 @@ export class MutationCoordinator {
           : {}),
       });
       // 部分保存（Project への追加の失敗など）でも Issue はできているので、受領を残す。
-      if (issued) await tx.put("issued", issued);
+      // 「この付箋の Issue」は付箋だけ。PBI からは何件でも作るので requestId ごとの受領だけ残す。
+      if (noteIssue && issued) await tx.put("issued", issued);
       await tx.delete("active");
     });
     return response;

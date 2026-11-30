@@ -773,6 +773,111 @@
         </div>
       </form>
     </dialog>
+    <dialog
+      id="pbi-task-dialog"
+      class="note-issue-dialog"
+      aria-labelledby="pbi-task-heading"
+      aria-describedby="pbi-task-lead"
+    >
+      <form id="pbi-task-form" method="dialog" novalidate>
+        <div class="dialog-top">
+          <h2 id="pbi-task-heading">PBI からタスクを作る</h2>
+          <button
+            type="button"
+            class="icon-button"
+            id="pbi-task-close"
+            aria-label="閉じる（書いた内容はこの画面を開いている間残ります）"
+          >
+            ×
+          </button>
+        </div>
+        <p id="pbi-task-lead" class="note-issue-lead">
+          親 PBI の下に Task を作り、ボードの未整理の列に出します。
+        </p>
+        <div
+          id="pbi-task-error"
+          class="note-issue-error"
+          role="alert"
+          hidden
+        ></div>
+        <label class="note-issue-field">
+          <span class="note-issue-label"
+            >タイトル<em class="note-issue-required">必須</em></span
+          >
+          <input
+            id="pbi-task-title"
+            name="title"
+            maxlength="256"
+            required
+            autocomplete="off"
+          />
+        </label>
+        <div class="note-issue-row">
+          <label class="note-issue-field">
+            <span class="note-issue-label">親 PBI</span>
+            <select id="pbi-task-parent" name="parent"></select>
+          </label>
+          <label class="note-issue-field">
+            <span class="note-issue-label">Status</span>
+            <select id="pbi-task-status" name="status">
+              <option>未整理</option>
+              <option>壁打ち中</option>
+              <option>着手可能</option>
+              <option>作業中</option>
+              <option>レビュー中</option>
+            </select>
+          </label>
+        </div>
+        <label class="note-issue-field">
+          <span class="note-issue-label"
+            >Why<em class="note-issue-required">必須</em></span
+          >
+          <textarea
+            name="why"
+            rows="3"
+            placeholder="この PBI のために、なぜこの作業が要るか。"
+          ></textarea>
+        </label>
+        <label class="note-issue-field">
+          <span class="note-issue-label">How</span>
+          <textarea
+            name="how"
+            rows="2"
+            placeholder="分かっている方針や仮説（仮と明記）。未定なら空で構いません。"
+          ></textarea>
+        </label>
+        <label class="note-issue-field">
+          <span class="note-issue-label">作業完了条件</span>
+          <textarea
+            name="acceptance"
+            rows="2"
+            placeholder="完成を判断する主要な結果を少数だけ。"
+          ></textarea>
+        </label>
+        <label class="note-issue-field">
+          <span class="note-issue-label">関連Issue・補足</span>
+          <textarea name="notes" rows="2"></textarea>
+        </label>
+        <p class="note-issue-guide">
+          書き方は
+          <a
+            href="https://github.com/engineer-first/idea-boost/blob/develop/docs/team/issue-writing.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            referrerpolicy="no-referrer"
+            >Issue記述ルール</a
+          >。⌘/Ctrl+Enter で作成、Escape で閉じます。
+        </p>
+        <div class="note-issue-actions">
+          <button type="button" id="pbi-task-cancel" class="secondary">
+            キャンセル
+          </button>
+          <button type="submit" id="pbi-task-submit" class="primary">
+            タスクを作る
+          </button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="list-dialog" aria-labelledby="list-heading">
       <div class="dialog-top">
         <h2 id="list-heading"></h2>
@@ -896,5 +1001,6 @@
     <script src="ui-tools.js"></script>
     <script src="api-adapter.js"></script>
     <script src="team-notes.js"></script>
+    <script src="pbi-task.js"></script>
   </body>
 </html>
