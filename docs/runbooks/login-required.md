@@ -8,7 +8,9 @@
     - 旧 URL の転送は **2 週間**（2026-12-14 まで）。その後に `LEGACY_PUBLIC_PATH` と workers.dev を外す（別 Issue）
     - メンバー対応表（6 章）は**ログイン必須化と同時に入れる**。正本は Access のグループ（1 人 1 グループ）
     - Access のセッションは **1 週間**（`168h`）
-  - 設定は `scripts/access-admin.mjs`（3.0）で agent が流す。**止まっている所:** wrangler の OAuth には Access の権限が無い（`wrangler login` の scope にも無い）。オーナーが 3.0 の API token を発行し、キーチェーンに入れる
+  - 設定は `scripts/access-admin.mjs`（3.0）で agent が流す。2026-11-30 に本番と dev へ `apply` 済み: One-time PIN、CI 用 service token（GitHub の production environment の secret にも登録）、ポリシー `ideaboost-ci-smoke`、Access アプリ 2 つ（セッション 1 週間）、Worker の secret。新ホストは Access の背後になり、旧 workers.dev の旧 path は今までどおり public-temporary で動く
+  - 4.3 の未確認事項は実機で確かめた（dev で一時的に service token を許可し、確認後に戻した）: service token の JWT で `/api/health` が 200（`accessMode: team`）、POST と `/mcp` が 403（`service_token_read_only`）。service token の分岐は `sub` を要求しないので、`sub` が空かどうかは結果に効かない。Access は service token の要求に `CF_Authorization` の Cookie を返さなかったため、claim の中身は見ていない
+  - **止まっている所:** メンバーのグループ（6 章）が 0 件。グループが無いと members ポリシーを付けられず、切り替えると誰もログインできないので、`switch` はグループができてから行う
   - 有料契約はしない（Zero Trust の Free は 50 人まで）。
 - 関連: [../OPERATIONS.md](../OPERATIONS.md)（public-temporary の承認と境界）、[../ACTIONS-DEPLOYMENT.md](../ACTIONS-DEPLOYMENT.md)（CI 配信経路）、[../RELEASE.md](../RELEASE.md)（昇格の流れ）
 

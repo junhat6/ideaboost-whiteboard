@@ -231,7 +231,10 @@ async function apply(options = {}) {
   // 本番の APP_ORIGIN は switch で替える（public-temporary の間は旧ホストのまま）。
   if (!target.ci) secrets.APP_ORIGIN = `https://${target.host}`;
   if (Object.keys(s.directory).length) secrets.MEMBER_DIRECTORY = JSON.stringify(s.directory);
-  execFileSync("npx", ["--no-install", "wrangler", "secret", "bulk", "--name", target.worker, "--env", target.env], {
+  // --env dev に --name を足すと、wrangler が名前の後ろにさらに -dev を付けた別の Worker を作る（2026-11-30 に踏んだ）。
+  // env を使う先は名前を wrangler.jsonc から決めさせ、本番だけ名前を明示する。
+  const where = target.env ? ["--env", target.env] : ["--name", target.worker, "--env", ""];
+  execFileSync("npx", ["--no-install", "wrangler", "secret", "bulk", ...where], {
     env: wranglerEnv,
     input: JSON.stringify(secrets),
     stdio: ["pipe", "ignore", "inherit"],
