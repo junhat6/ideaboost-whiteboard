@@ -34,6 +34,26 @@ const serviceTokenName = "ideaboost-ci-smoke";
 export const MEMBER_GROUP = /^ideaboost:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)$/;
 // 1 週間。学生のチームで毎日メールの PIN を打つ手間を避ける。退会は Zero Trust の画面でセッションを取り消す（runbook 6 章）。
 const sessionDuration = "168h";
+/**
+ * リモート MCP（ADR 018、runbook 8.1）の Access managed OAuth。未ログインの MCP クライアントに 401 と OAuth の案内を返し、
+ * ログイン後はブラウザと同じ Access の JWT がオリジンに届く（Worker の認証と対応表をそのまま使う）。
+ * redirect URI は、使う AI クライアントの callback だけ。Claude Code・Codex などの手元のクライアントはループバックで受ける。
+ */
+const oauthConfiguration = {
+  enabled: true,
+  dynamic_client_registration: {
+    enabled: true,
+    allow_any_on_localhost: true,
+    allow_any_on_loopback: true,
+    allowed_uris: [
+      "https://claude.ai/api/mcp/auth_callback",
+      "https://claude.com/api/mcp/auth_callback",
+      "https://chatgpt.com/connector_platform_oauth_redirect",
+    ],
+  },
+  // grant はセッションと同じ 1 週間。access token は短くし、退会の反映を早める。
+  grant: { session_duration: sessionDuration, access_token_lifetime: "15m" },
+};
 const keychainAccess = "ideaboost-cloudflare-access";
 const keychainCi = "ideaboost-ci-smoke";
 
@@ -269,6 +289,7 @@ async function apply(options = {}) {
     // One-time PIN だけでログインさせる（runbook 3.1）。選択画面を出さずに PIN へ進む。
     allowed_idps: [(s.otp ?? (await state(token)).otp).id],
     auto_redirect_to_identity: true,
+    ...(options.oauth === false ? {} : { oauth_configuration: oauthConfiguration }),
     policies: [ci, members].filter(Boolean).map((p, i) => ({ id: p.id, precedence: i + 1 })),
   };
   const existing = s.apps.find((a) => a.domain === target.host);

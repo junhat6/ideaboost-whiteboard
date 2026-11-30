@@ -266,6 +266,16 @@ Worker が既に行っていること（設定は不要）:
 - `@cloudflare/workers-oauth-provider` で Worker が DCR・CIMD・トークン発行を担い、ログインは Access for SaaS（OIDC）に任せる。8.1 で通らないクライアントがあるときに切り替える
 - 代償: コードが大きい（同意画面・トークンの保存・上流との連携）。Access for SaaS の client secret など、新しい secret と承認が要る
 
+### 8.2.1 2026-11-30 の実機の結果（dev → 本番の順で有効化済み）
+
+`access-admin.mjs apply` が両方の Access アプリに managed OAuth（`oauth_configuration`）を入れる。redirect URI は claude.ai・claude.com・ChatGPT の callback と、ループバック・localhost（Claude Code・Codex）。grant は 1 週間、access token は 15 分。
+
+- 未ログインの MCP クライアント（`/mcp` への POST）: 401 と `WWW-Authenticate: Bearer … resource_metadata="https://<host>/.well-known/cloudflare-access-protected-resource/mcp"`。その文書の `resource` は `https://<host>/mcp` と一致し、`authorization_servers` は team domain。Worker に `/.well-known/oauth-protected-resource` を足す必要は無い（Access が返す）
+- authorization server metadata: DCR（`registration_endpoint`）あり、PKCE は S256、`grant_types` は authorization_code と refresh_token。CIMD は metadata に記載なし
+- ブラウザ（`Accept: text/html` と `Sec-Fetch-Mode: navigate`）は今までどおり 302 でログインへ。ヘッダーの無い curl は 401 になった（以前は 302）
+- CI の service token の読み取りは変わらず 200
+- 未確認: 実際の AI クライアント（claude.ai・Claude Code・Codex・ChatGPT）からのログインと `notes_list`。メンバーが One-time PIN でログインする必要があり、agent はできない
+
 ### 8.3 未確認事項（実機の Access で確かめるまで決めない）
 
 - managed OAuth が workers.dev のホストで使えるか
