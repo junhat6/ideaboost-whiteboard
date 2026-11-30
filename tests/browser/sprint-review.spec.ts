@@ -642,3 +642,91 @@ test("review notes survive reload per sprint, stay apart across scopes and vanis
   expect(await saved()).toBeNull();
   expect(f.posts()).toBe(before);
 });
+
+// レトロで前回の Try を見返す（#115）: 前回の Sprint（前回のベロシティと同じ選び方）に同じボード（Milestone の選択は問わない）で書いた
+// 「次に変えること」を、反省の上に読み取り専用で出し、コピーにも入れる。前回の Sprint 自身のまとめには出さない。
+test("retro shows the previous sprint's next change above the reflection and copies it", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  Object.assign(f.board.scope, {
+    milestones: [
+      { number: 9, title: "Sprint 9" },
+      { number: 10, title: "Sprint 10" },
+    ],
+    selectedMilestone: "9",
+  });
+  f.velocity.json = {
+    ok: true,
+    sprints: [
+      {
+        number: 9,
+        title: "Sprint 9",
+        startAt: "2026-10-13T15:00:00.000Z",
+        endAt: "2026-10-20T15:00:00.000Z",
+        velocity: 12,
+        pbis: 3,
+        unpointed: 0,
+      },
+    ],
+    checkedAt: "2026-10-26T00:00:00Z",
+  };
+  await page.route("**/api/board?milestone=10", (r) => {
+    Object.assign(f.board.scope, { selectedMilestone: "10" });
+    return r.fulfill({ json: f.board });
+  });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const before = f.posts();
+  const dialog = page.locator("#sprint-review-dialog");
+  const carried = dialog.locator("#review-carried");
+  await openReview(page);
+  await expect(dialog.locator("#review-previous-hint")).toHaveText(
+    "終わった Sprint がありません",
+  );
+  await expect(carried).toBeHidden();
+  await dialog.locator('[data-review-reflection="change"]').focus();
+  await page.keyboard.type("見積を先に書く");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("Wait を毎朝見る");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  if (
+    (await page.locator("#operations").getAttribute("aria-expanded")) !== "true"
+  )
+    await page.locator("#operations").click();
+  await chooseToolbarOption(page, "milestone-filter", "10");
+  await expect(page.locator("#milestone-filter")).toHaveValue("10");
+  await openReview(page);
+  await expect(carried).toBeVisible();
+  await expect(carried).toContainText(
+    "前回（Sprint 9）に決めた「次に変えること」",
+  );
+  await expect(carried.locator(".review-carried-text")).toHaveText(
+    "見積を先に書く\nWait を毎朝見る",
+  );
+  await expect(dialog.locator('[data-review-reflection="change"]')).toHaveValue(
+    "",
+  );
+  await dialog.locator("#sprint-review-copy").click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "コピーしました",
+  );
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return {
+      text: await (await item.getType("text/plain")).text(),
+      html: await (await item.getType("text/html")).text(),
+    };
+  });
+  expect(copied.text).toContain(
+    "### 反省\n\n#### 前回（Sprint 9）に決めた「次に変えること」\n\n見積を先に書く\nWait を毎朝見る\n\n#### 良かったこと",
+  );
+  expect(copied.html).toContain(
+    "<h3>反省</h3><h4>前回（Sprint 9）に決めた「次に変えること」</h4><p>見積を先に書く<br>Wait を毎朝見る</p>",
+  );
+  expect(f.posts()).toBe(before);
+});

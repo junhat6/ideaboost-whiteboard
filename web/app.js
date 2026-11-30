@@ -6162,6 +6162,8 @@ const reviewNotes = {
   reviewing: "",
   reasons: new Map(),
   reflection: { good: "", change: "" },
+  // 前回の Sprint で書いた「次に変えること」（#115）。前回の Sprint は velocity から決まる。
+  carried: null,
   velocity: { state: "unavailable", sprints: [] },
 };
 let velocityLoaded = { adapter: null, scope: "", until: 0 };
@@ -6190,6 +6192,15 @@ function saveReviewNotes() {
   } catch {
     // 保存できなくても、タブの中の欄はそのまま使える。
   }
+}
+// 前回の Sprint が velocity で分かってから読む。保存は読むだけで書き換えない。
+function renderReviewVelocity() {
+  reviewNotes.carried = reviewModule.carriedChange(
+    readSavedReviewNotes(),
+    displayScope(),
+    reviewNotes,
+  );
+  reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
 }
 function velocityHistory() {
   return reviewNotes.velocity.state === "ok"
@@ -6430,14 +6441,14 @@ async function openSprintReview() {
   reviewModule.renderReview($("#sprint-review-body"), reviewModel, reviewNotes);
   const velocity = loadReviewVelocity(),
     entered = reviewModel.added ? loadReviewEntered(sprint) : null;
-  reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
+  renderReviewVelocity();
   $("#sprint-review-copy").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
   const model = reviewModel;
   const [, recorded] = await Promise.all([velocity, entered]);
   if (model !== reviewModel || !$("#sprint-review-dialog").open) return;
-  reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
+  renderReviewVelocity();
   // 記録が届いたら、コピーの元（reviewModel）と画面の 1 行を同じ数え方に揃える。
   // 同じ model を書き換え、途中のコピーの完了表示を取り消さない。
   if (recorded) {
@@ -6467,6 +6478,7 @@ function clearSprintReview() {
   reviewNotes.previous.edited = false;
   reviewNotes.reasons.clear();
   reviewNotes.reflection = { good: "", change: "" };
+  reviewNotes.carried = null;
   velocityEpoch++;
   velocityFlight = null;
   velocityLoaded = { adapter: null, scope: "", until: 0 };
@@ -6489,6 +6501,7 @@ $("#sprint-review-copy").onclick = async () => {
     previous: reviewNotes.previous.value,
     reasons: reviewNotes.reasons,
     reflection: reviewNotes.reflection,
+    carried: reviewNotes.carried,
     history: velocityHistory(),
   };
   const markdown = reviewModule.reviewMarkdown(model, notes);
