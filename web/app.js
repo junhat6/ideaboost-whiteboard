@@ -6295,6 +6295,9 @@ function renderReviewVelocity() {
     reviewNotes,
   );
   reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
+  // ベロシティの画像（#125）は、終わった Sprint の値が読めてから押せる（読み込み中・取得できないは押せない）。
+  $("#sprint-review-copy-velocity").disabled =
+    !reviewModel?.pbis.length || reviewNotes.velocity.state !== "ok";
 }
 function velocityHistory() {
   return reviewNotes.velocity.state === "ok"
@@ -6634,15 +6637,9 @@ $("#sprint-review-copy").onclick = async () => {
     delete status.dataset.state;
   }, 4000);
 };
-// ボードを 1 枚の画像でコピーする（#118）。まとめと同じ PBI の集合を、絞り込み前の全作業から描く。
+// ボード（#118）とベロシティの推移（#125）を 1 枚の画像でコピーする。
 // ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。
-$("#sprint-review-copy-board").onclick = () => {
-  if (!reviewModule || !reviewModel) return;
-  const model = reviewModel;
-  const image = reviewModule.boardImageSvg(model, state.tasks, {
-    columns,
-    column: statusColumn,
-  });
+function copyReviewImage(model, image, done) {
   const status = $("#sprint-review-status");
   let written;
   try {
@@ -6665,7 +6662,7 @@ $("#sprint-review-copy-board").onclick = () => {
       if (model !== reviewModel || !$("#sprint-review-dialog").open) return;
       status.dataset.state = copied ? "done" : "error";
       status.textContent = copied
-        ? "ボードを画像でコピーしました。スライドに貼り付けられます。"
+        ? done
         : "画像をコピーできませんでした。ブラウザのクリップボード許可を確かめてください。";
       clearTimeout(reviewCopyTimer);
       reviewCopyTimer = setTimeout(() => {
@@ -6673,6 +6670,28 @@ $("#sprint-review-copy-board").onclick = () => {
         delete status.dataset.state;
       }, 4000);
     });
+}
+// ボードはまとめと同じ PBI の集合を、絞り込み前の全作業から描く。
+$("#sprint-review-copy-board").onclick = () => {
+  if (!reviewModule || !reviewModel) return;
+  copyReviewImage(
+    reviewModel,
+    reviewModule.boardImageSvg(reviewModel, state.tasks, {
+      columns,
+      column: statusColumn,
+    }),
+    "ボードを画像でコピーしました。スライドに貼り付けられます。",
+  );
+};
+// ベロシティは既に読んだ終わった Sprint の値と、まとめの「今回のベロシティ」だけで描く（通信しない）。
+$("#sprint-review-copy-velocity").onclick = () => {
+  if (!reviewModule || !reviewModel || reviewNotes.velocity.state !== "ok")
+    return;
+  copyReviewImage(
+    reviewModel,
+    reviewModule.velocityImageSvg(reviewModel, reviewNotes),
+    "ベロシティの推移を画像でコピーしました。スライドに貼り付けられます。",
+  );
 };
 $("#about").onclick = () => {
   $("#about-mode").hidden = !!adapter;

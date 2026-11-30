@@ -810,3 +810,90 @@ test("board image copies every displayed PBI regardless of the assignee filter",
     "error",
   );
 });
+
+// ベロシティの推移を 1 枚の画像でコピーする（#125）。終わった Sprint の値が届くまでは押せず、
+// 届いたら古い順＋今回の棒グラフを PNG でクリップボードへ入れる。取得できないときは押せない。GitHub へは書かない。
+test("velocity image waits for ended sprints and copies them oldest first with this sprint", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: 5, 3: 2, 4: 1, 5: 8, 6: 2 },
+  };
+  f.board.lanes[0].status = "完了";
+  const sprint = (number: number, velocity: number | null) => ({
+    number,
+    title: `Sprint ${number}`,
+    startAt: "2026-10-13T15:00:00.000Z",
+    endAt: "2026-10-20T15:00:00.000Z",
+    ...(velocity === null ? { velocity } : { velocity, pbis: 3, unpointed: 0 }),
+  });
+  f.velocity.json = {
+    ok: true,
+    sprints: [sprint(9, 12), sprint(8, null), sprint(7, 10)],
+    checkedAt: "2026-10-26T00:00:00Z",
+  };
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/velocity", async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob: Blob) => {
+      if (blob.type.startsWith("image/svg"))
+        (window as any).velocitySvg = blob.text();
+      return create(blob);
+    };
+  });
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  const copy = dialog.getByRole("button", { name: "ベロシティを画像でコピー" });
+  await expect(copy).toBeDisabled();
+  release();
+  await expect(copy).toBeEnabled();
+  await copy.click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "ベロシティの推移を画像でコピーしました",
+  );
+  const image = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await item.getType("image/png"));
+    return {
+      types: item.types,
+      width: bitmap.width,
+      svg: (await (window as any).velocitySvg) as string,
+    };
+  });
+  expect(image.types).toContain("image/png");
+  expect(image.width).toBe(1920);
+  const order = ["Sprint 7", "Sprint 8", "Sprint 9", "今回"].map((s) =>
+    image.svg.indexOf(`>${s}<`),
+  );
+  expect(order.every((i) => i > 0)).toBe(true);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
+  expect(image.svg).toContain(">10 SP<");
+  expect(image.svg).toContain(">12 SP<");
+  expect(image.svg).toContain(">取得できません<");
+  // 今回は「今回のベロシティ」と同じ値（完了した PBI #1 の 3 SP）。
+  expect(image.svg).toContain(">3 SP<");
+  expect(f.posts()).toBe(before);
+  await page.keyboard.press("Escape");
+
+  // 読めないときは押せない（0 の棒にしない）。
+  f.velocity.status = 503;
+  f.velocity.json = { ok: false, error: "story_points_unavailable" };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openReview(page);
+  await expect(dialog.locator("#review-previous-hint")).toHaveText(
+    "取得できません（手入力）",
+  );
+  await expect(copy).toBeDisabled();
+});
