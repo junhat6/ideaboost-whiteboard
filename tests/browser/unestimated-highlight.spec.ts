@@ -860,3 +860,66 @@ test("SPを扱うボードの0件通知は、タスクとPBIの両方が0件の�
   await expect(page.locator("#announcement")).not.toHaveText(/0件です/);
   expect(f.posts()).toBe(0);
 });
+
+// #136: プランニングで分解し忘れた PBI を Sprint 前に見つける。U の間だけ、子タスク（sub-issue）が
+// 0 件と読めた PBI 行に「未分解」の文字を出す。件数を読めなかった PBI・見送りには出さない。
+test("Uの間だけ子タスク0件のPBI行に「未分解」を出し、件数不明・見送りには出さず行の高さを変えない", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  for (const task of f.board.tasks) (task as any).estimateHours = 0;
+  const lanes = f.board.lanes as any[];
+  // p1=子タスク 0 件、p2=件数を読めなかった、p4=見送りの 0 件、ほかは子タスクあり。
+  f.board.tasks = f.board.tasks.filter(
+    (t: any) => !["p1", "p2", "p4"].includes(t.lane),
+  );
+  for (const lane of lanes)
+    lane.subIssueCount = f.board.tasks.filter(
+      (t: any) => t.lane === lane.id,
+    ).length;
+  delete lanes[2].subIssueCount;
+  lanes[4].status = "見送り";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const row = (id: string) => page.locator(`#board [data-pbi-row="${id}"]`);
+  await expect(page.locator(".undecomposed-cue")).toHaveCount(0);
+  const heights = () =>
+    page
+      .locator("#board .board-row")
+      .evaluateAll((rows) =>
+        rows.map((r) => Math.round(r.getBoundingClientRect().height)),
+      );
+  const before = await heights();
+  const reads = f.reads(),
+    posts = f.posts();
+  await shortcut(page);
+  await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".undecomposed-cue")).toHaveCount(1);
+  const cue = row("p1").locator(".undecomposed-cue");
+  await expect(cue).toBeVisible();
+  // 色だけでなく文字で示し、読み上げでは件数を添える。
+  await expect(cue).toHaveText("未分解（子タスク 0 件）");
+  await expect(cue.locator(".undecomposed-detail")).toHaveCSS(
+    "position",
+    "absolute",
+  );
+  expect(
+    await cue.evaluate((n) => {
+      const c = n.closest(".pbi-cell")!.getBoundingClientRect(),
+        r = n.getBoundingClientRect();
+      return r.width > 0 && r.left >= c.left && r.right <= c.right;
+    }),
+  ).toBe(true);
+  for (const id of ["p0", "p2", "p3", "p4", "p5"])
+    await expect(row(id).locator(".undecomposed-cue")).toHaveCount(0);
+  // 既存の ＋タスク から子タスク作成へ進める。
+  await expect(row("p1").locator(".pbi-task-add")).toBeAttached();
+  expect(await heights()).toEqual(before);
+  // 未分解の PBI が残っている間は 0 件と言わない。
+  await expect(page.locator("#announcement")).not.toHaveText(/0件です/);
+  await shortcut(page);
+  await expect(page.locator(".undecomposed-cue")).toHaveCount(0);
+  expect(f.reads()).toBe(reads);
+  expect(f.posts()).toBe(posts);
+  expect(f.burndownReads()).toBe(0);
+});

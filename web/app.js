@@ -1413,6 +1413,42 @@ function paintGoalMissing() {
     cell.classList.toggle("goal-missing-highlight", active);
   }
 }
+// 子タスクが 0 件の PBI（#136）: U の強調を ON にしている間だけ、GitHub の sub-issue 件数が
+// 0 と読めた PBI 行に「未分解」の文字を出す。プランニングで分解し忘れた PBI を Sprint 前に見つけるため。
+// 件数が読めない（関係の取得失敗）・行に作業が見えている・Close 済み・見送り/取消の PBI には付けない。
+// SP 未設定と同じ枠だけだと区別できないので、枠ではなく見える文字にする。追加の読取はしない。
+function undecomposedEligible(lane) {
+  return (
+    highlightUnestimated &&
+    !!adapter &&
+    !snapshotPending &&
+    state.scope?.estimateHoursField === true &&
+    lane?.type === "PBI" &&
+    lane.state !== "CLOSED" &&
+    !canceledLane(lane) &&
+    lane.subIssueCount === 0 &&
+    !state.tasks.some((t) => t.lane === lane.id)
+  );
+}
+function paintUndecomposed() {
+  for (const cell of $("#board").querySelectorAll("[data-pbi-row]")) {
+    const lane = state.lanes.find((l) => l.id === cell.dataset.pbiRow);
+    const active = undecomposedEligible(lane);
+    let cue = cell.querySelector(".undecomposed-cue");
+    if (active && !cue) {
+      cue = document.createElement("span");
+      cue.className = "undecomposed-cue";
+      cue.title = "子タスクがまだ 1 件もありません。＋タスクで作れます";
+      cue.textContent = "未分解";
+      const detail = document.createElement("span");
+      detail.className = "undecomposed-detail";
+      detail.textContent = "（子タスク 0 件）";
+      cue.append(detail);
+      const context = cell.querySelector(".pbi-context");
+      context?.insertBefore(cue, context.querySelector(".pbi-assignees"));
+    } else if (!active) cue?.remove();
+  }
+}
 // 表示中の PBI 行の受け入れ条件が全て書かれている（見送り・取消は問わない）。本文が未取得なら断定しない。
 function confirmedNoGoalMissing() {
   return [...$("#board").querySelectorAll("[data-pbi-row]")].every((cell) => {
@@ -1535,6 +1571,7 @@ function paintUnestimatedHighlights() {
   }
   paintPointsUnset();
   paintGoalMissing();
+  paintUndecomposed();
 }
 const dailyKinds = {
   added: { cue: "追加", label: "前の学校日の後に追加" },
@@ -6044,7 +6081,8 @@ $("#highlight-unestimated").onclick = () => {
     highlightUnestimated &&
     confirmedNoUnestimated() &&
     confirmedNoPointsUnset() &&
-    confirmedNoGoalMissing()
+    confirmedNoGoalMissing() &&
+    !$("#board .undecomposed-cue")
   )
     announce(
       pointsFeature()
