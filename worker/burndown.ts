@@ -341,6 +341,15 @@ export function dailyChanges(
   }
   return changes;
 }
+// スプリントレビュー用: Sprint 開始以降の最初の記録（基準）に無く、今はその Sprint にある
+// 末端作業。開始前に起票して途中で Sprint へ入れた作業も拾う。見送り・取消は数えない。
+// 基準の記録が無い・照合できないときは呼び出し側で null にし、推測しない。
+export function sprintEntries(current: BurnTask[], baseline: BurnTask[]) {
+  const before = new Set(baseline.map((task) => task.id));
+  return current
+    .filter((task) => !cancelledBurnTask(task) && !before.has(task.id))
+    .map((task) => task.id);
+}
 // 前の学校日（設定が無ければ今日より前で最後に観測した日）を選ぶ。
 export function previousSchoolDay(
   today: string,
@@ -821,6 +830,33 @@ export class BurnHistory {
             previousRecord,
           )
         : null;
+      // 途中で Sprint に入った作業の基準: 進行中（終了境界なし）で正式な割当期間がある Sprint の
+      // 初日（学校日程があれば開始以降の最初の学校日）以降で最初の日の記録。日別 index はその日の
+      // 最後の観測なので、初日のプランニングで入れた作業は計画に含まれる。
+      const sprintWindow =
+        boundary || milestone === null
+          ? null
+          : assignmentWindow(
+              source.milestones.find((m) => m.number === milestone)!,
+            );
+      const startDay = sprintWindow ? jstDay(sprintWindow.start) : null,
+        planDay =
+          startDay === null
+            ? null
+            : (schedule.schoolDays.filter((day) => day >= startDay).sort()[0] ??
+              startDay),
+        baselineRecord =
+          planDay === null
+            ? undefined
+            : visibleRecords
+                .filter((record) => record.day >= planDay)
+                .sort((a, b) => a.day.localeCompare(b.day))[0],
+        baselineTasks = baselineRecord
+          ? observationTasks(
+              await this.storage.get(baselineRecord.snapshotKey),
+              baselineRecord,
+            )
+          : null;
       const rebasedObservations = visibleRecords.map((record) => ({
         at: record.observedAt,
         day: record.day,
@@ -872,6 +908,15 @@ export class BurnHistory {
           observedAt: previousTasks ? previousRecord!.observedAt : null,
           changes: dailyChanges(source.tasks, previousTasks),
         },
+        entered:
+          planDay && baselineRecord && baselineTasks
+            ? {
+                planDay,
+                baselineDay: baselineRecord.day,
+                baselineAt: baselineRecord.observedAt,
+                ids: sprintEntries(filter(source.tasks), filter(baselineTasks)),
+              }
+            : null,
         timezone: "Asia/Tokyo",
         retentionDays: 180,
         recordingLimited,

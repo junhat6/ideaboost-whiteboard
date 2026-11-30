@@ -259,6 +259,94 @@ test("review summary lists work created after the current sprint started and hid
   expect(f.posts()).toBe(before);
 });
 
+// 途中で Sprint に入れた作業（#85）: バーンダウンの記録で初日に無かったタスクを、開始前に起票したものも含めて出す。
+// 記録の Sprint がまとめの現在 Sprint と違えば使わず、起票日時だけの数え方に戻る。読み取りだけで GitHub へ書かない。
+test("review summary adds tasks missing from the first-day record and ignores another sprint's record", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const stamp = "2026-10-28T02:00:00.000Z";
+  await page.clock.install({ time: new Date(stamp) });
+  await page.route("**/api/current-sprint", (r) =>
+    r.fulfill({
+      json: {
+        ok: true,
+        status: "current",
+        checkedAt: stamp,
+        currentSprint: {
+          number: 10,
+          title: "Sprint 10",
+          startAt: "2026-10-27T15:00:00.000Z",
+          endAt: "2026-11-08T15:00:00.000Z",
+          policy: "sprint-v2-exclusive-jst",
+        },
+      },
+    }),
+  );
+  const f = await setup(page, { customCurrentSprint: true });
+  let recordTitle = "Sprint 10";
+  await page.route(/\/api\/burndown(?:\?.*)?$/, (r) =>
+    r.fulfill({
+      json: {
+        ok: true,
+        milestone: 10,
+        milestones: [{ number: 10, title: recordTitle, dueOn: null }],
+        entered: {
+          planDay: "2026-10-28",
+          baselineDay: "2026-10-28",
+          baselineAt: "2026-10-28T01:00:00.000Z",
+          ids: ["t0-0-1"],
+        },
+      },
+    }),
+  );
+  for (const issue of [...f.board.lanes, ...f.board.tasks])
+    (issue as any).createdAt = "2026-10-20T00:00:00Z";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.locator("#operations").click();
+  await expect(page.locator("#current-sprint-label")).toHaveText(
+    "現在：Sprint 10",
+  );
+  const before = f.posts();
+  await page.locator("#sprint-review").click();
+  const dialog = page.locator("#sprint-review-dialog");
+  const added = dialog.locator("#review-added");
+  // 開始前（10/20）に起票した #101 も、初日の記録に無ければ途中で増えた作業。
+  await expect(added).toContainText(
+    "途中で増えた作業 1件（PBI 0件・タスク 1件）",
+  );
+  await expect(added).toContainText("開始前に起票して途中で入れた作業も含む");
+  await expect(
+    added.getByRole("link", { name: "#101", exact: true }),
+  ).toHaveAttribute("href", f.board.tasks[1].url);
+  await dialog.locator("#sprint-review-copy").click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "コピーしました",
+  );
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text).toContain(
+    "- 途中で増えた作業（PBI は Sprint 開始以降に起票・タスクは初日 10/28 の記録に無かったもの）: 1件（PBI 0件・タスク 1件）: #101",
+  );
+  await page.keyboard.press("Escape");
+
+  // 別の Sprint の記録は使わない（起票日時だけで数え、開始前起票の #101 は出ない）。
+  recordTitle = "Sprint 9";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.locator("#operations").click();
+  await expect(page.locator("#current-sprint-label")).toHaveText(
+    "現在：Sprint 10",
+  );
+  await page.locator("#sprint-review").click();
+  await expect(added).toContainText("途中で増えた作業 0件");
+  await expect(added).toContainText(
+    "開始前に起票して途中で入れた作業は含まない",
+  );
+  expect(f.posts()).toBe(before);
+});
+
 // 残りの見積時間: ボードの PBI 行・担当者候補と同じ値を、まとめの表・担当者別・コピーへ写す。
 test("review summary copies remaining hours per PBI and per person matching the board", async ({
   page,
