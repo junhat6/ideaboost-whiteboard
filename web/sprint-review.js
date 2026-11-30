@@ -6,6 +6,7 @@
 // PBI の担当者は PBI 自身の担当者を写すだけ（子 Task から推測しない）。
 // 残りの見積時間（PBI ごと・担当者別）と担当者別の完了件数は、ボードの PBI 行・担当者候補と同じ値を受け取って写すだけ。
 // 途中で増えた作業（#82）は Issue の作成日時が現在 Sprint の開始以降のものを数える。Sprint へ入れた時刻は GitHub から読めないため推測しない。
+// タスクはバーンダウンの記録（#85）が使えるとき、Sprint 初日の終わりの記録に無かったもので数え、開始前に起票して途中で入れた作業も拾う。
 
 const canceled = (t) =>
   t.status === "見送り" ||
@@ -28,8 +29,11 @@ const people = (t) =>
  * points は number（値）・null（公開確認済みの未設定）・undefined（読めていない）を返す。
  * 読めていない PBI を未設定に数えない。1 件でもあれば計画とベロシティは数字で断定しない（spKnown: false）。
  * since は現在 Sprint の開始（ISO）。分からない（過去の Sprint・現在 Sprint なし）ときは渡さず、途中で増えた作業を出さない。
+ * entered はバーンダウンの記録で初日（planDay）の終わり（baselineDay の記録）に無く、今は Sprint にある末端作業の ID。
+ * 渡すとタスクはこれで数える（起票日時は使わない）。渡さなければ従来どおり起票日時だけで数える。
  * @param {{lanes: any[], tasks: any[], points: (lane: any) => number|null|undefined,
  *   goal: (body: string) => string, sprint?: string, period?: string, at?: string, since?: string,
+ *   entered?: {ids: string[], planDay: string, baselineDay: string},
  *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
  *     people: {login: string, name: string, value: {remaining: number, unestimated: number, done?: number, tasks?: number}|null}[]}}} input
  */
@@ -42,6 +46,7 @@ export function reviewModel({
   period,
   at,
   since,
+  entered,
   hours,
 }) {
   const pbis = lanes.map((lane) => {
@@ -82,7 +87,7 @@ export function reviewModel({
   const pointed = planned.filter((p) => p.sp !== null);
   const unknownSp = planned.filter((p) => p.spUnknown).length;
   return {
-    added: addedDuring(since, lanes, tasks),
+    added: addedDuring(since, lanes, tasks, entered),
     sprint: sprint || "",
     period: period || "",
     at: at || "",
@@ -108,10 +113,13 @@ export function reviewModel({
 }
 
 // 見送り・取消を除いた表示中の PBI とその下の作業のうち、Sprint 開始以降に起票したもの（開始ちょうどを含む）。
-function addedDuring(since, lanes, tasks) {
+// 記録（entered）があればタスクは記録で判定し、起票日時を読めなくても「確認できない」に数えない。
+function addedDuring(since, lanes, tasks, entered) {
   const start = typeof since === "string" ? Date.parse(since) : NaN;
   if (!Number.isFinite(start)) return null;
   const ids = new Set(lanes.map((l) => l.id));
+  const record =
+    entered && Array.isArray(entered.ids) ? new Set(entered.ids) : null;
   const items = [
     ...lanes.filter((l) => !canceled(l)).map((l) => ({ kind: "PBI", i: l })),
     ...tasks
@@ -120,8 +128,11 @@ function addedDuring(since, lanes, tasks) {
   ];
   const at = (i) =>
     typeof i.createdAt === "string" ? Date.parse(i.createdAt) : NaN;
+  const byRecord = (kind) => record !== null && kind === "タスク";
   const added = items
-    .filter(({ i }) => at(i) >= start)
+    .filter(({ kind, i }) =>
+      byRecord(kind) ? record.has(i.id) : at(i) >= start,
+    )
     .map(({ kind, i }) => ({
       id: i.id,
       kind,
@@ -133,8 +144,13 @@ function addedDuring(since, lanes, tasks) {
     items: added,
     pbis: added.filter((a) => a.kind === "PBI").length,
     tasks: added.filter((a) => a.kind === "タスク").length,
-    unknown: items.filter(({ i }) => !Number.isFinite(at(i))).length,
+    unknown: items.filter(
+      ({ kind, i }) => !byRecord(kind) && !Number.isFinite(at(i)),
+    ).length,
     total: items.length,
+    basis: record
+      ? { planDay: entered.planDay, baselineDay: entered.baselineDay }
+      : null,
   };
 }
 
@@ -185,8 +201,19 @@ const personHoursText = (v) =>
     : "確認できません";
 const PEOPLE_NOTE = "複数担当の作業は各人に全量を数える";
 const ADDED_LABEL = "途中で増えた作業";
-const ADDED_NOTE =
-  "Sprint 開始以降に起票した PBI・タスク。開始前に起票して途中で入れた作業は含まない";
+const shortDay = (day) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(day || "")
+    ? `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`
+    : "";
+// まとめの見出しに添える数え方。画面・Markdown・HTML で同じ文言にする。
+const addedHow = (a) =>
+  a.basis
+    ? `PBI は Sprint 開始以降に起票・タスクは${a.basis.baselineDay === a.basis.planDay ? `初日 ${shortDay(a.basis.planDay)}` : ` ${shortDay(a.basis.baselineDay)}`} の記録に無かったもの`
+    : "Sprint 開始以降に起票";
+const addedNote = (a) =>
+  a.basis
+    ? `PBI は Sprint 開始以降に起票したもの。タスクはバーンダウンの記録で Sprint 初日（${shortDay(a.basis.planDay)}）の終わりに無く、今は Sprint にあるもので、開始前に起票して途中で入れた作業も含む${a.basis.baselineDay === a.basis.planDay ? "" : `。初日の記録が無いため ${shortDay(a.basis.baselineDay)} の記録と比べた`}`
+    : "Sprint 開始以降に起票した PBI・タスク。開始前に起票して途中で入れた作業は含まない";
 // 「3件（PBI 1件・タスク 2件）」。起票日時を読めない作業が 1 件でもあれば「以上」を付けて断定しない。
 // 1 件も読めなければ件数を出さない（「0件以上」と貼らせない）。
 const addedCount = (a) =>
@@ -239,7 +266,7 @@ export function reviewMarkdown(
     ...(trend ? [`- これまでのベロシティ: ${trend}`] : []),
     ...(m.added
       ? [
-          `- ${ADDED_LABEL}（Sprint 開始以降に起票）: ${cell(addedText(m.added))}`,
+          `- ${ADDED_LABEL}（${addedHow(m.added)}）: ${cell(addedText(m.added))}`,
         ]
       : []),
     "",
@@ -362,7 +389,7 @@ export function reviewHtml(
     const text = (reflection[key] || "").trim();
     return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
   }).join("")}`;
-  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（Sprint 開始以降に起票）: ${escHtml(addedText(m.added))}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
+  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（${escHtml(addedHow(m.added))}）: ${escHtml(addedText(m.added))}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
     m,
   )
     .map((h) => `<th>${escHtml(h)}</th>`)
@@ -391,6 +418,32 @@ const link = (url, text) =>
  * @param {ReturnType<typeof reviewModel>} m
  * @param {{previous: {value: string}, reasons: Map<string,string>, reflection: {good: string, change: string}}} notes 人が書く欄（GitHub へは送らない）
  */
+// 途中で増えた作業は数字の下に 1 行で #番号のリンクを並べる（スライドの「計画との差」に使う）。
+function addedElement(m) {
+  return m.added
+    ? el(
+        "p",
+        { id: "review-added", class: "review-added" },
+        el("span", { class: "review-stat-label" }, ADDED_LABEL),
+        " ",
+        el("strong", {}, addedCount(m.added)),
+        addedBreakdown(m.added) ? `（${addedBreakdown(m.added)}）` : "",
+        ...m.added.items.flatMap((i) => [
+          " ",
+          link(i.url, ref(i.number) || i.title),
+        ]),
+        el("span", { class: "review-added-note" }, `${addedNote(m.added)}。`),
+      )
+    : null;
+}
+// 記録（#85）が後から届いたとき、入力中の理由・反省を作り直さずにこの 1 行だけ差し替える。
+export function renderAdded(root, m) {
+  const current = root.querySelector("#review-added"),
+    next = addedElement(m);
+  if (current && next) current.replaceWith(next);
+  else if (current) current.remove();
+  else if (next) root.querySelector("#review-velocity-trend")?.after(next);
+}
 export function renderReview(root, m, notes) {
   const stat = (label, value, hint = "") =>
     el(
@@ -432,22 +485,7 @@ export function renderReview(root, m, notes) {
       }),
     ),
   );
-  // 途中で増えた作業は数字の下に 1 行で #番号のリンクを並べる（スライドの「計画との差」に使う）。
-  const added = m.added
-    ? el(
-        "p",
-        { id: "review-added", class: "review-added" },
-        el("span", { class: "review-stat-label" }, ADDED_LABEL),
-        " ",
-        el("strong", {}, addedCount(m.added)),
-        addedBreakdown(m.added) ? `（${addedBreakdown(m.added)}）` : "",
-        ...m.added.items.flatMap((i) => [
-          " ",
-          link(i.url, ref(i.number) || i.title),
-        ]),
-        el("span", { class: "review-added-note" }, `${ADDED_NOTE}。`),
-      )
-    : null;
+  const added = addedElement(m);
   const table = el(
     "table",
     { class: "review-table" },

@@ -104,6 +104,8 @@
       e.ambiguous = !!data.ambiguous;
       e.latestBoard = data.board || null;
       e.latestIssue = data.issue || null;
+      // 部分保存で済んでいない段の名前（PBI からのタスク作成、ADR 025）。
+      e.failed = Array.isArray(data.failed) ? data.failed : [];
       throw e;
     }
     return data;
@@ -191,6 +193,18 @@
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ body, requestId }),
+          });
+        },
+        // PBI を親にした Task を作る（ADR 025）。PBI ごとの DO を通る。サーバーは GitHub を数回
+        // 続けて呼ぶので長く待ち、待ちきれなければ結果不明（request が ambiguous にする）。
+        async createTask(pbi, body) {
+          if (!Number.isSafeInteger(pbi) || pbi < 1)
+            throw new Error("PBIを確認できません。最新を取得してください。");
+          return request(`/api/issues/${pbi}/tasks`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(90000),
           });
         },
         // PBI の優先順を 1 つ動かす（ADR 023）。expectedOrder は表示中の PBI の順（Project 内のものだけ）。

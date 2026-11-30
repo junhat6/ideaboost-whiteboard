@@ -19,7 +19,11 @@ import {
 } from "./story-points.mjs";
 import { normalizeLinkedPrs } from "./linked-prs.mjs";
 import { createComments, validateComment } from "./comments.mjs";
-import { buildNoteIssueBody, validateNoteIssue } from "./note-issue.mjs";
+import {
+  buildNoteIssueBody,
+  validateNoteIssue,
+  validatePbiTask,
+} from "./note-issue.mjs";
 import {
   currentSprintAssignmentWindow,
   currentSprintSelection,
@@ -2041,6 +2045,7 @@ export function createHandler({
   }
   /**
    * 付箋から Issue を作る（ADR 019）。必ず付箋ごとの MutationCoordinator を経由して呼ばれる。
+   * PBI からの子タスク作成（ADR 025）も同じ処理で、PBI ごとの MutationCoordinator を経由する。
    * 作成（種類・親 PBI を同時に指定）→ Project へ追加 → Status の順。作成より後の失敗は
    * 「Issue はできた・一部未完了」として番号を返し、自動でやり直さない（部分保存）。
    */
@@ -2766,6 +2771,32 @@ export function createHandler({
         }
         if (input.noteId !== noteIssue[1])
           throw new ApiError(400, "invalid_note");
+        const result = await createFromNote(env, input);
+        return reply(result.data, result.status);
+      }
+      const pbiTask = url.pathname.match(
+        /^\/api\/issues\/([1-9]\d{0,8})\/tasks$/,
+      );
+      if (pbiTask) {
+        if (request.method !== "POST" || url.search)
+          throw new ApiError(404, "not_found");
+        // PBI からの子タスク作成（ADR 025）も GitHub への書き込み。停止中（dev）は GitHub を読む前に止める。
+        assertGithubWritable(env);
+        if (
+          !/^application\/json(?:;|$)/i.test(
+            request.headers.get("content-type") ?? "",
+          )
+        )
+          throw new ApiError(415, "json_required");
+        const raw = await request.text();
+        if (raw.length > 70000) throw new ApiError(413, "body_too_large");
+        let input;
+        try {
+          input = validatePbiTask(JSON.parse(raw), Number(pbiTask[1]));
+        } catch (e) {
+          throw new ApiError(400, e.code ?? "invalid_json");
+        }
+        // 作成・Project・Status・親の確かめは付箋からの作成と同じ処理を使う。
         const result = await createFromNote(env, input);
         return reply(result.data, result.status);
       }

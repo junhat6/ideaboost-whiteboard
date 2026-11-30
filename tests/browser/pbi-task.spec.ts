@@ -1,0 +1,204 @@
+// PBI からその場で子タスクを作る（ADR 025）。キーボードだけで開く・書く・作る・閉じること、
+// 親 PBI の初期値、作れたらボードを読み直して未整理に出ること、結果不明・部分保存を再送しないことを守る。
+import { test, expect, type Page, type Route } from "@playwright/test";
+import { setup } from "./fixtures";
+
+/** setup の後に呼ぶ（後に登録した route が先に当たる）。 */
+async function fakeCreate(
+  page: Page,
+  respond: (route: Route, body: any) => Promise<void>,
+) {
+  const posts: { path: string; body: any }[] = [];
+  await page.route("**/api/issues/*/tasks", async (route) => {
+    const body = route.request().postDataJSON();
+    posts.push({ path: new URL(route.request().url()).pathname, body });
+    return respond(route, body);
+  });
+  return posts;
+}
+const dialog = (page: Page) => page.locator("#pbi-task-dialog");
+const created = (number: number) => ({
+  number,
+  url: `https://github.com/engineer-first/idea-boost/issues/${number}`,
+});
+/** hover で幅が戻ってから押す（見えない間は幅 0）。 */
+async function clickAdd(page: Page, number: number) {
+  await page.locator(`[data-pbi-row="p${number - 1}"]`).hover();
+  await page.locator(`[data-task-for-pbi="${number}"]`).click();
+}
+const submitKey =
+  process.platform === "darwin" ? "Meta+Enter" : "Control+Enter";
+
+test("キーボードだけで PBI から Task を作る: 親は開いた PBI、Status は未整理、作れたらその PBI の未整理に出る", async ({
+  page,
+}) => {
+  const { board, reads } = await setup(page);
+  const posts = await fakeCreate(page, async (route, body) => {
+    board.tasks.push({
+      ...board.tasks[0],
+      id: "t-new",
+      nodeId: "t-new",
+      number: 900,
+      url: created(900).url,
+      title: body.title,
+      status: "未整理",
+      lane: "p1",
+    });
+    return route.fulfill({ json: { ok: true, issue: created(900) } });
+  });
+  const add = page.locator('[data-task-for-pbi="2"]');
+  await add.focus();
+  await expect(add).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toBeVisible();
+  await expect(page.locator("#pbi-task-title")).toBeFocused();
+  await expect(page.locator("#pbi-task-parent")).toHaveValue("2");
+  await expect(page.locator("#pbi-task-status")).toHaveValue("未整理");
+  // 押しても詳細は開かない。
+  await expect(page.locator("#details")).not.toHaveAttribute("open", "");
+
+  // 必須欄が空なら送らずに欄を示してその欄へ移る。
+  await page.keyboard.press(submitKey);
+  await expect(page.locator("#pbi-task-error")).toContainText("タイトル、Why");
+  await expect(page.locator("#pbi-task-title")).toBeFocused();
+  await expect(page.locator("#pbi-task-title")).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+  await page.keyboard.type("会場の電源を確認する");
+  // タイトル欄の Enter（IME の確定など）では作らない。
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  expect(posts).toHaveLength(0);
+  await page.locator('#pbi-task-form textarea[name="why"]').focus();
+  await page.keyboard.type("当日の電源が足りるか分からない。");
+  const before = reads();
+  await page.keyboard.press(submitKey);
+
+  await expect(dialog(page)).toBeHidden();
+  expect(posts).toHaveLength(1);
+  expect(posts[0].path).toMatch(/\/api\/issues\/2\/tasks$/);
+  expect(posts[0].body).toEqual({
+    requestId: expect.stringMatching(/^[A-Za-z0-9_-]{16,100}$/),
+    title: "会場の電源を確認する",
+    status: "未整理",
+    why: "当日の電源が足りるか分からない。",
+  });
+  await expect(page.locator("#announcement")).toContainText(
+    "#2 の下にタスク #900 を作りました",
+  );
+  await expect.poll(() => reads()).toBeGreaterThan(before);
+  const row = page.locator(".board-row").filter({
+    has: page.locator('[data-pbi-row="p1"]'),
+  });
+  await expect(row.locator('[data-task="t-new"]')).toHaveCount(1);
+  await expect(add).toBeFocused();
+});
+
+test("Escape で閉じても下書きは残り、親を選び直して別の PBI の下に作れる", async ({
+  page,
+}) => {
+  await setup(page);
+  const posts = await fakeCreate(page, (route) =>
+    route.fulfill({ json: { ok: true, issue: created(901) } }),
+  );
+  await page.locator('[data-task-for-pbi="1"]').focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("下書きのタスク");
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toBeHidden();
+  await expect(page.locator('[data-task-for-pbi="1"]')).toBeFocused();
+  expect(posts).toHaveLength(0);
+
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#pbi-task-title")).toHaveValue("下書きのタスク");
+  // ボードに出ている PBI が候補に並ぶ。
+  await expect(
+    page.locator('#pbi-task-parent optgroup[label="ボードに表示中"] option'),
+  ).toHaveCount(6);
+  await page.locator("#pbi-task-parent").selectOption("3");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由");
+  await page
+    .locator('#pbi-task-form textarea[name="how"]')
+    .fill("仮: 既存の部品");
+  await page.locator("#pbi-task-submit").click();
+  await expect(dialog(page)).toBeHidden();
+  expect(posts[0].path).toMatch(/\/api\/issues\/3\/tasks$/);
+  expect(posts[0].body.how).toBe("仮: 既存の部品");
+  expect(posts[0].body).not.toHaveProperty("parent");
+  // 作れた後は下書きを消す。
+  await page.locator('[data-task-for-pbi="1"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#pbi-task-title")).toHaveValue("");
+});
+
+test("結果不明は再送せず、この PBI からの作成を止めて GitHub での確認を促す", async ({
+  page,
+}) => {
+  await setup(page);
+  const posts = await fakeCreate(page, (route) =>
+    route.abort("connectionreset"),
+  );
+  await clickAdd(page, 2);
+  await page.locator("#pbi-task-title").fill("題");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由");
+  await page.locator("#pbi-task-submit").click();
+  await expect(page.locator("#pbi-task-error")).toContainText(
+    "作られたか確認できません",
+  );
+  await expect(page.locator("#pbi-task-submit")).toBeDisabled();
+  await page.keyboard.press(submitKey);
+  await page.waitForTimeout(300);
+  expect(posts).toHaveLength(1);
+  // 親を選び直しても同じ下書きは送らない（作られていれば別の PBI の下に 2 件目ができる）。
+  await page.locator("#pbi-task-parent").selectOption("4");
+  await expect(page.locator("#pbi-task-submit")).toBeDisabled();
+  await expect(page.locator("#pbi-task-error")).toContainText("GitHub");
+  // 閉じて開き直しても、この下書きからは作れない。文は読めるように残す。
+  await page.keyboard.press("Escape");
+  await clickAdd(page, 2);
+  await expect(page.locator("#pbi-task-title")).toHaveValue("題");
+  await expect(page.locator("#pbi-task-submit")).toBeDisabled();
+  await page.keyboard.press(submitKey);
+  await page.waitForTimeout(200);
+  expect(posts).toHaveLength(1);
+});
+
+test("部分保存は番号と済んでいない段を示し、同じ画面から押し直させない", async ({
+  page,
+}) => {
+  await setup(page);
+  const posts = await fakeCreate(page, (route) =>
+    route.fulfill({
+      status: 502,
+      json: {
+        ok: false,
+        error: "partial_issue",
+        partial: true,
+        ambiguous: false,
+        issue: created(902),
+        failed: ["project", "status"],
+      },
+    }),
+  );
+  await clickAdd(page, 2);
+  await page.locator("#pbi-task-title").fill("題");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由");
+  await page.locator("#pbi-task-submit").click();
+  const error = page.locator("#pbi-task-error");
+  await expect(error).toContainText("タスク #902 を作りました");
+  await expect(error).toContainText("Project への追加、Status");
+  await expect(error.locator("a")).toHaveAttribute("href", created(902).url);
+  await expect(page.locator("#pbi-task-submit")).toBeDisabled();
+  await page.keyboard.press(submitKey);
+  await page.waitForTimeout(300);
+  expect(posts).toHaveLength(1);
+});
+
+test("Close 済みの PBI には入口を出さない", async ({ page }) => {
+  const { board } = await setup(page);
+  board.lanes[0].state = "CLOSED";
+  await page.evaluate(() => (window as any).Whiteboard.refreshAfterNoteIssue());
+  await expect(page.locator('[data-task-for-pbi="1"]')).toHaveCount(0);
+  await expect(page.locator('[data-task-for-pbi="2"]')).toHaveCount(1);
+});

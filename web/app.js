@@ -1754,7 +1754,7 @@ function render() {
             (t) => t.lane === l.id && t.status !== "見送り",
           ),
           done = all.filter((t) => t.status === "完了").length;
-        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
+        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -4205,6 +4205,12 @@ $("#board").addEventListener("click", (e) => {
     openEstimateEditor("estimateHours", "Task", hoursEdit.dataset.editHours);
     return;
   }
+  // PBI 行の「＋タスク」は詳細を開かず、その PBI を親にしたタスクの作成画面を開く（ADR 025）。
+  const taskFor = e.target.closest("[data-task-for-pbi]");
+  if (taskFor) {
+    window.PbiTask?.open?.(Number(taskFor.dataset.taskForPbi));
+    return;
+  }
   // PBI 行の「＋付箋」は詳細を開かず、その PBI を選んだ状態で棚の一言入力へ移る（ADR 020）。
   const noteFor = e.target.closest("[data-note-for-pbi]");
   if (noteFor) {
@@ -5762,6 +5768,55 @@ function reviewHours() {
     })),
   };
 }
+// 途中で Sprint に入ったタスク（#85）。バーンダウンと同じ読み取り（観測の記録と公開確認）を使い、
+// 新しい GitHub 読み取り経路は作らない。まとめの現在 Sprint と同じ Sprint の記録だけ使い、
+// 読めない・合わないときは null（まとめは起票日時だけの数え方に戻る）。成功は 5 分だけ使い回す。
+let reviewEntered = { adapter: null, sprint: "", until: 0, value: null };
+async function loadReviewEntered(sprint) {
+  const source = adapter;
+  if (!source || !sprint.since || !sprint.sprint) return null;
+  if (
+    reviewEntered.adapter === source &&
+    reviewEntered.sprint === sprint.sprint &&
+    Date.now() < reviewEntered.until
+  )
+    return reviewEntered.value;
+  let value = null;
+  try {
+    const response = await fetch("api/burndown", { cache: "no-store" });
+    const data = await response.json().catch(() => ({}));
+    const entered = data?.entered,
+      title = Array.isArray(data?.milestones)
+        ? data.milestones.find((m) => m?.number === data.milestone)?.title
+        : null;
+    if (
+      response.ok &&
+      data?.ok === true &&
+      title === sprint.sprint &&
+      entered &&
+      Array.isArray(entered.ids) &&
+      entered.ids.every((id) => typeof id === "string") &&
+      typeof entered.planDay === "string" &&
+      typeof entered.baselineDay === "string"
+    )
+      value = {
+        ids: entered.ids,
+        planDay: entered.planDay,
+        baselineDay: entered.baselineDay,
+      };
+  } catch {
+    value = null;
+  }
+  if (source !== adapter) return null;
+  if (value)
+    reviewEntered = {
+      adapter: source,
+      sprint: sprint.sprint,
+      until: Date.now() + 5 * 60000,
+      value,
+    };
+  return value;
+}
 async function openSprintReview() {
   if (document.querySelector("dialog[open]") || dragged) return;
   const button = $("#sprint-review");
@@ -5783,7 +5838,7 @@ async function openSprintReview() {
     );
   }
   const fetched = state.fetchedAt || lastReceivedAt;
-  reviewModel = reviewModule.reviewModel({
+  const reviewInput = {
     lanes: selectedLanes(),
     tasks: state.tasks,
     points: reviewStoryPoints,
@@ -5791,7 +5846,8 @@ async function openSprintReview() {
     ...sprint,
     at: fetched || "",
     hours: reviewHours(),
-  });
+  };
+  reviewModel = reviewModule.reviewModel(reviewInput);
   const lanes = reviewModel.pbis.length;
   $("#sprint-review-scope").textContent = [
     [reviewModel.sprint, reviewModel.period].filter(Boolean).join(" "),
@@ -5804,19 +5860,30 @@ async function openSprintReview() {
   $("#sprint-review-status").textContent = "";
   reviewNotes.reviewing = reviewModel.sprint;
   reviewModule.renderReview($("#sprint-review-body"), reviewModel, reviewNotes);
-  const velocity = loadReviewVelocity();
+  const velocity = loadReviewVelocity(),
+    entered = reviewModel.added ? loadReviewEntered(sprint) : null;
   reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
   $("#sprint-review-copy").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
   const model = reviewModel;
-  await velocity;
-  if (model === reviewModel && $("#sprint-review-dialog").open)
-    reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
+  const [, recorded] = await Promise.all([velocity, entered]);
+  if (model !== reviewModel || !$("#sprint-review-dialog").open) return;
+  reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
+  // 記録が届いたら、コピーの元（reviewModel）と画面の 1 行を同じ数え方に揃える。
+  // 同じ model を書き換え、途中のコピーの完了表示を取り消さない。
+  if (recorded) {
+    model.added = reviewModule.reviewModel({
+      ...reviewInput,
+      entered: recorded,
+    }).added;
+    reviewModule.renderAdded($("#sprint-review-body"), model);
+  }
 }
 // 公開範囲の失効時は、まとめの表示も書きかけの理由・反省も残さない。
 function clearSprintReview() {
   reviewModel = null;
+  reviewEntered = { adapter: null, sprint: "", until: 0, value: null };
   reviewNotesKey = "";
   reviewSavedKey = "";
   try {
@@ -5909,6 +5976,15 @@ window.Whiteboard = {
     })),
   /** 今ボードに出している PBI の ID（付箋の Issue 化で親 PBI の候補を並べる順に使う）。 */
   visibleLaneIds: () => [...selectedIds()],
+  /** 画面下の短い通知（読み上げ対象）。 */
+  announce,
+  /** サンプル表示か（GitHub に接続していない）。PBI からのタスク作成はサンプルでは作らない。 */
+  isSample: () => !adapter,
+  /** PBI からその場で子タスクを作る（ADR 025）。接続先が作成に対応していなければ null。 */
+  createTask: (pbi, body) =>
+    typeof adapter?.createTask === "function"
+      ? adapter.createTask(pbi, body)
+      : null,
   /** 付箋から Issue を作った後に、ボードへ早めに出すための静かな再取得。 */
   refreshAfterNoteIssue: () =>
     adapter ? refreshBoard(undefined, { silent: true }) : null,

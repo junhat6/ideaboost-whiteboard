@@ -4761,7 +4761,8 @@ main > #board-scroll {
 .team-note-pbi-pick select:focus-visible,
 .team-note-pbi-edit:focus-visible,
 .team-note-pbi:focus-visible,
-.pbi-note-add:focus-visible {
+.pbi-note-add:focus-visible,
+.pbi-task-add:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -4801,8 +4802,10 @@ main > #board-scroll {
   opacity: 1;
 }
 /* PBI 行の入口。左セルの最小構成を崩さないよう、hover・focus のときだけ見せる。
-   見えない間は幅 0 で担当者名の幅を取らず、Story points のバッジにも重ねない。 */
-.pbi-note-add {
+   見えない間は幅 0 で担当者名の幅を取らず、Story points のバッジにも重ねない。
+   ＋タスク（ADR 025）も同じ形。 */
+.pbi-note-add,
+.pbi-task-add {
   flex: none;
   width: 0;
   height: 18px;
@@ -4821,7 +4824,9 @@ main > #board-scroll {
   opacity: 0;
 }
 .pbi-cell:hover .pbi-note-add,
-.pbi-cell:focus-within .pbi-note-add {
+.pbi-cell:focus-within .pbi-note-add,
+.pbi-cell:hover .pbi-task-add,
+.pbi-cell:focus-within .pbi-task-add {
   width: auto;
   margin-left: 0;
   padding: 0 5px;
@@ -4878,7 +4883,8 @@ main > #board-scroll {
 .team-shelf:is([data-mode="error"], [data-mode="loading"])
   ~ #board-scroll
   .pbi-note-add,
-:root:fullscreen .pbi-note-add {
+:root:fullscreen .pbi-note-add,
+:root:fullscreen .pbi-task-add {
   display: none;
 }
 

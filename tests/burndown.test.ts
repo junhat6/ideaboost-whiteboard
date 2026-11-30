@@ -717,3 +717,68 @@ test("学校日程が無いときは今日より前で最後に観測した日�
     basis: "observed",
   });
 });
+
+test("途中で Sprint に入った作業は初日の記録と比べ、記録が無い・壊れたときは断定しない", async () => {
+  const f = fixture();
+  // 正式な割当期間が無い Sprint では基準を決められない。
+  let result: any = await (await f.read()).json();
+  assert.equal(result.entered, null);
+  // JST 10/27 00:00 開始。初日の記録が基準。初日のうちに入れた c はプランニング分として計画に含む。
+  f.data.milestones[0].assignmentWindow = {
+    policy: "sprint-v2-exclusive-jst",
+    startAt: "2026-10-26T15:00:00.000Z",
+    endAt: "2026-11-02T15:00:00.000Z",
+  };
+  f.advance(60000);
+  f.data.tasks.push({
+    id: "c",
+    parent: "p",
+    estimate: 1,
+    status: "未整理",
+    complete: false,
+    milestone: 9,
+  });
+  result = await (await f.read()).json();
+  assert.deepEqual(result.entered, {
+    planDay: "2026-10-27",
+    baselineDay: "2026-10-27",
+    baselineAt: f.data.observedAt,
+    ids: [],
+  });
+  const baselineAt = f.data.observedAt;
+  // 翌日: 既存 Issue を Sprint に入れた e と、見送りの d。d は数えない。
+  f.advance(86400000);
+  f.data.tasks.push(
+    {
+      id: "e",
+      parent: "p",
+      estimate: 1,
+      status: "未整理",
+      complete: false,
+      milestone: 9,
+    },
+    {
+      id: "d",
+      parent: "p",
+      estimate: 1,
+      status: "見送り",
+      complete: false,
+      milestone: 9,
+    },
+  );
+  result = await (await f.read()).json();
+  assert.equal(result.entered.baselineAt, baselineAt);
+  assert.deepEqual(result.entered.ids, ["e"]);
+  // 基準の snapshot が保存 summary と合わなければ null（全件を「途中で入った」にしない）。
+  const key = f.map.get("day:2026-10-27").snapshotKey;
+  const saved = f.map.get(key);
+  f.map.set(key, saved.slice(1));
+  result = await (await f.read()).json();
+  assert.equal(result.entered, null);
+  f.map.set(key, saved);
+  // 開始 10/25 の後の最初の学校日 10/26 が初日。その日の記録が無ければ、基準の日付を分けて返す。
+  f.data.milestones[0].assignmentWindow.startAt = "2026-10-24T15:00:00.000Z";
+  result = await (await f.read()).json();
+  assert.equal(result.entered.planDay, "2026-10-26");
+  assert.equal(result.entered.baselineDay, "2026-10-27");
+});

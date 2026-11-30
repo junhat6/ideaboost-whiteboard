@@ -420,3 +420,69 @@ test("scope added during the sprint counts issues created at or after the sprint
   assert.doesNotMatch(reviewMarkdown(unknownStart), /途中で増えた作業/);
   assert.doesNotMatch(reviewHtml(unknownStart), /途中で増えた作業/);
 });
+
+// 途中で Sprint に入れた作業（#85）: 記録（entered）があればタスクは記録で数え、開始前に起票した作業も拾う。
+// 記録で確かめたタスクは起票日時を読めなくても「確認できない」にしない。PBI は従来どおり起票日時。
+test("scope added during the sprint counts tasks missing from the first-day record", () => {
+  const since = "2026-10-27T15:00:00.000Z";
+  const base = {
+    lanes: [
+      lane("p1", 1, { createdAt: "2026-10-20T00:00:00Z" }),
+      lane("p2", 2, { createdAt: "2026-10-28T00:00:00Z" }),
+    ],
+    tasks: [
+      // 開始前に起票し、途中で Sprint に入れた。
+      task("t11", "p1", { createdAt: "2026-10-01T00:00:00Z" }),
+      // 初日のプランニングで起票した（初日の記録にある）。
+      task("t12", "p1", { createdAt: "2026-10-28T01:00:00Z" }),
+      // 起票日時を読めないが記録にある。
+      task("t13", "p1"),
+      // 記録に無いが見送り。
+      task("t14", "p1", { status: "見送り" }),
+    ],
+    points: () => null,
+    goal,
+    since,
+  };
+  const m = reviewModel({
+    ...base,
+    entered: {
+      ids: ["t11", "t14"],
+      planDay: "2026-10-28",
+      baselineDay: "2026-10-28",
+    },
+  });
+  assert.deepEqual(
+    m.added?.items.map((i) => [i.kind, i.number]),
+    [
+      ["PBI", 2],
+      ["タスク", 11],
+    ],
+  );
+  assert.equal(m.added?.unknown, 0);
+  assert.match(
+    reviewMarkdown(m),
+    /- 途中で増えた作業（PBI は Sprint 開始以降に起票・タスクは初日 10\/28 の記録に無かったもの）: 2件（PBI 1件・タスク 1件）: #2 #11\n/,
+  );
+  assert.match(
+    reviewHtml(m),
+    /<li>途中で増えた作業（PBI は Sprint 開始以降に起票・タスクは初日 10\/28 の記録に無かったもの）: 2件/,
+  );
+  // 初日の記録が無く後の日と比べたときは、その日付を書く。
+  const late = reviewModel({
+    ...base,
+    entered: { ids: [], planDay: "2026-10-28", baselineDay: "2026-10-30" },
+  });
+  assert.match(
+    reviewMarkdown(late),
+    /タスクは 10\/30 の記録に無かったもの）: 1件/,
+  );
+  // 記録が無ければ従来どおり起票日時で数える（t12 は開始後起票、t13 は確認できない）。
+  const fallback = reviewModel(base);
+  assert.equal(fallback.added?.basis, null);
+  assert.deepEqual(
+    fallback.added?.items.map((i) => i.number),
+    [2, 12],
+  );
+  assert.equal(fallback.added?.unknown, 1);
+});

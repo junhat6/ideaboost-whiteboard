@@ -17,6 +17,7 @@ const allowed = new Map([
   ["/diagram-worker.js", "diagram-worker.js"],
   ["/api-adapter.js", "api-adapter.js"],
   ["/team-notes.js", "team-notes.js"],
+  ["/pbi-task.js", "pbi-task.js"],
   ["/styles.css", "styles.css"],
 ]);
 // 付箋の棚の見本。本番の Worker は sample を返さない（無効なら 404 で棚を隠す）。
