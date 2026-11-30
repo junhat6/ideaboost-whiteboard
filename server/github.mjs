@@ -50,6 +50,9 @@ const STATUSES = [
   "見送り",
 ];
 const BASE = "https://api.github.com";
+// デイリーの変化の強調（#81）だけが使う。前の学校日の最終観測より後にコメントが付いたかを
+// 最終コメントの作成時刻で判定する。通常の board と 45 秒更新には足さない。
+const LAST_COMMENT = ` lastComment: comments(last:1) { nodes { createdAt } }`;
 const CORE = `id number url title body createdAt updatedAt state stateReason author { login avatarUrl url __typename ... on User { name } } repository { nameWithOwner } issueType { name } milestone { number title state dueOn } assignees(first:10) { nodes { login name avatarUrl } pageInfo { hasNextPage } } comments { totalCount }`;
 const ISSUE = `id repository { nameWithOwner } issueType { name } milestone { number title state dueOn } parent { id repository { nameWithOwner } }`;
 const VISIBILITY = `query PublicScope { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate } organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { public } } }`;
@@ -726,6 +729,14 @@ export function createHandler({
       Number.isFinite(Date.parse(i.createdAt))
         ? { createdAt: i.createdAt }
         : {}),
+      // 観測で最終コメントを読んだときだけ（#81）。コメント無しは null、読めない形は写さない。
+      ...(Array.isArray(i.lastComment?.nodes) &&
+      i.lastComment.nodes.length <= 1 &&
+      (i.lastComment.nodes.length === 0 ||
+        (typeof i.lastComment.nodes[0]?.createdAt === "string" &&
+          Number.isFinite(Date.parse(i.lastComment.nodes[0].createdAt))))
+        ? { lastCommentAt: i.lastComment.nodes[0]?.createdAt ?? null }
+        : {}),
       milestone: i.milestone ?? null,
       state: i.state,
       stateReason: i.stateReason ?? null,
@@ -735,8 +746,9 @@ export function createHandler({
     env,
     milestone = null,
     applyView = true,
-    { observation = false, recentClosed = false } = {},
+    { observation = false, recentClosed = false, comments = false } = {},
   ) {
+    const core = observation && comments ? CORE + LAST_COMMENT : CORE;
     const timings = [];
     const read = async (name, operation) => {
       const start = performance.now();
@@ -777,6 +789,7 @@ export function createHandler({
         timings,
         observation,
         recentClosed,
+        core,
       );
     const loadMetadata = async () => {
       const viewFilter = meta.view?.filter ?? null;
@@ -1035,7 +1048,7 @@ export function createHandler({
       const data = await read("details", () =>
         gql(
           env,
-          `query IssueDetails($ids:[ID!]!,$items:[ID!]!) { nodes(ids:$ids) { ... on Issue { ${CORE} } } statuses:nodes(ids:$items) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`,
+          `query IssueDetails($ids:[ID!]!,$items:[ID!]!) { nodes(ids:$ids) { ... on Issue { ${core} } } statuses:nodes(ids:$items) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`,
           {
             ids: group.map((i) => i.id),
             items: group.map((i) => i.projectItemId).filter(Boolean),
@@ -1072,6 +1085,9 @@ export function createHandler({
           "url",
         ])
           item[key] = full[key];
+        // 観測で最終コメントを読んだときだけ（#81）。
+        if (full.lastCommentAt !== undefined)
+          item.lastCommentAt = full.lastCommentAt;
       }
     }
     await Promise.all(
@@ -1122,12 +1138,13 @@ export function createHandler({
     timings,
     observation,
     recentClosed = false,
+    core = CORE,
   ) {
     const own = (i) =>
       i?.id && i.repository?.nameWithOwner === `${OWNER}/${REPO}`;
     const pointValues = {},
       hourValues = {};
-    const fullFields = `nodes { id isArchived content { ... on Issue { ${CORE} parent { id repository { nameWithOwner } } subIssuesSummary { total } } } fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } pageInfo { hasNextPage endCursor }`;
+    const fullFields = `nodes { id isArchived content { ... on Issue { ${core} parent { id repository { nameWithOwner } } subIssuesSummary { total } } } fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } pageInfo { hasNextPage endCursor }`;
     async function pages(name, filter) {
       const items = [];
       const validatePage = projectPages();
@@ -2508,13 +2525,17 @@ export function createHandler({
         });
       }
       if (request.method === "GET" && url.pathname === "/api/burndown") {
+        const comments = url.searchParams.get("comments") === "1";
         if (!hoursContract(env))
           throw new ApiError(503, "estimate_hours_unavailable");
         let result;
         try {
           // Historical observations never render the editor's assignee picker.
           // Do not let that unrelated REST read delay or fail a complete source.
-          result = await board(env, null, true, { observation: true });
+          result = await board(env, null, true, {
+            observation: true,
+            comments,
+          });
         } catch (error) {
           if (error.code === "scope_not_public") throw error;
           if (
@@ -2676,6 +2697,24 @@ export function createHandler({
           })),
           tasks: tasks.filter((t) => t.milestone),
           excludedChildren: excludedChildren.filter((v) => v.milestone),
+          // 観測の記録・署名には入れない（コメントのたびに観測が増えないように）。
+          // 1 件でも読めなければ全体を null にし、「新しいコメント 0 件」と断定させない。
+          ...(comments
+            ? {
+                // 観測の tasks（milestone 付きの末端作業）と同じ集合だけ返す。
+                commentActivity: (() => {
+                  const ids = new Set(
+                    tasks.filter((t) => t.milestone).map((t) => t.id),
+                  );
+                  const leaves = output.tasks.filter((t) => ids.has(t.id));
+                  return leaves.every((t) => t.lastCommentAt !== undefined)
+                    ? Object.fromEntries(
+                        leaves.map((t) => [t.id, t.lastCommentAt]),
+                      )
+                    : null;
+                })(),
+              }
+            : {}),
         });
       }
       if (request.method === "GET" && url.pathname === "/api/board") {

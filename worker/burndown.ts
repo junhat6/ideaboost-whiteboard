@@ -350,6 +350,39 @@ export function sprintEntries(current: BurnTask[], baseline: BurnTask[]) {
     .filter((task) => !cancelledBurnTask(task) && !before.has(task.id))
     .map((task) => task.id);
 }
+// デイリースクラム用（#81）: 前の学校日が終わった後（JST）に最終コメントが付いた末端作業。
+// 最終コメントの作成時刻（GitHub の値）だけで判定し、本文は扱わない。観測が無い・
+// コメントを読めなかったときは null にし、「新しいコメント 0 件」と断定しない。
+export type CommentActivity = Record<string, string | null>;
+export function validCommentActivity(value: unknown): value is CommentActivity {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length <= 500 &&
+    Object.entries(value).every(
+      ([id, at]) =>
+        id.length < 100 &&
+        (at === null ||
+          (typeof at === "string" && Number.isFinite(Date.parse(at)))),
+    )
+  );
+}
+export function dailyComments(
+  current: BurnTask[],
+  activity: CommentActivity | null,
+  since: string | null,
+): string[] | null {
+  if (activity === null || since === null) return null;
+  const tasks = current.filter((task) => !cancelledBurnTask(task));
+  if (tasks.some((task) => !Object.hasOwn(activity, task.id))) return null;
+  return tasks
+    .filter((task) => {
+      const at = activity[task.id];
+      return at !== null && Date.parse(at) > Date.parse(since);
+    })
+    .map((task) => task.id);
+}
 // 前の学校日（設定が無ければ今日より前で最後に観測した日）を選ぶ。
 export function previousSchoolDay(
   today: string,
@@ -368,27 +401,36 @@ export function previousSchoolDay(
 
 export class BurnHistory {
   private tail: Promise<unknown> = Promise.resolve();
-  private flight: Promise<{
-    source: BurnSource;
-    records: Observation[];
-    boundaries: Map<number, EndingBoundary>;
-    recordingLimited: boolean;
-  }> | null = null;
-  private collection() {
-    if (!this.flight) {
-      const pending = this.enqueue(() => this.collect());
-      this.flight = pending;
+  // 最終コメントを読む観測（#81）は読み取りが重いので、デイリーの強調を
+  // 有効にした GET だけが別の flight で頼む。通常の GET・alarm は今までどおり。
+  private flights = new Map<
+    boolean,
+    Promise<{
+      source: BurnSource;
+      commentActivity: CommentActivity | null;
+      records: Observation[];
+      boundaries: Map<number, EndingBoundary>;
+      recordingLimited: boolean;
+    }>
+  >();
+  private collection(comments = false) {
+    let flight = this.flights.get(comments);
+    if (!flight) {
+      const pending = this.enqueue(() => this.collect(comments));
+      flight = pending;
+      this.flights.set(comments, pending);
       void pending
         .finally(() => {
-          if (this.flight === pending) this.flight = null;
+          if (this.flights.get(comments) === pending)
+            this.flights.delete(comments);
         })
         .catch(() => {});
     }
-    return this.flight;
+    return flight;
   }
   constructor(
     private storage: Storage,
-    private source: () => Promise<Response>,
+    private source: (options?: { comments: boolean }) => Promise<Response>,
     private now = Date.now,
   ) {}
   private enqueue<T>(run: () => Promise<T>): Promise<T> {
@@ -481,10 +523,12 @@ export class BurnHistory {
       });
     return boundaries;
   }
-  private async collect() {
+  private async collect(comments = false) {
     let response: Response;
     try {
-      response = await this.source();
+      response = await (comments
+        ? this.source({ comments: true })
+        : this.source());
     } catch (error) {
       // Only rejection of the source call is transport-retryable; parsing,
       // validation and storage failures below do not spend short-retry budget.
@@ -513,8 +557,12 @@ export class BurnHistory {
           : undefined,
       );
     }
-    const source = await response.json();
+    // 最終コメントの時刻は観測の検証・署名・保存に入れない。読めなければ null。
+    const { commentActivity: rawActivity, ...source } =
+      ((await response.json()) ?? {}) as Record<string, unknown>;
     if (!validateBurnSource(source)) throw new Error("observation_incomplete");
+    const commentActivity =
+      comments && validCommentActivity(rawActivity) ? rawActivity : null;
     const time = this.now(),
       // Source time owns the observation's JST day and its daily write budget.
       // Persistence can cross midnight; indexing it by storage time would let
@@ -611,6 +659,7 @@ export class BurnHistory {
     }
     return {
       source,
+      commentActivity,
       recordingLimited,
       records: [...records.values()].filter((v) => v.day >= oldest),
       boundaries: await this.endingBoundaries(source, time),
@@ -721,8 +770,10 @@ export class BurnHistory {
       }
       if (request.method !== "GET") return new Response(null, { status: 405 });
       await this.planAlarm();
-      const { source, records, recordingLimited, boundaries } =
-        await this.collection();
+      const comments =
+        new URL(request.url).searchParams.get("comments") === "1";
+      const { source, commentActivity, records, recordingLimited, boundaries } =
+        await this.collection(comments);
       const active = source.milestones
         .filter((m) => {
           const window = assignmentWindow(m);
@@ -907,6 +958,21 @@ export class BurnHistory {
           basis: previous.basis,
           observedAt: previousTasks ? previousRecord!.observedAt : null,
           changes: dailyChanges(source.tasks, previousTasks),
+          ...(comments
+            ? {
+                // 基準は前の学校日の JST の終わり。day: の記録は Status が変わったときだけ
+                // 書き直されるので、observedAt を基準にするとその日のコメントが揺れる。
+                comments: dailyComments(
+                  source.tasks,
+                  commentActivity,
+                  previousTasks
+                    ? new Date(
+                        Date.parse(`${previous.day}T00:00:00+09:00`) + 86400000,
+                      ).toISOString()
+                    : null,
+                ),
+              }
+            : {}),
         },
         entered:
           planDay && baselineRecord && baselineTasks

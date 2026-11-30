@@ -4,6 +4,7 @@ import { setup } from "./fixtures";
 // 契約: 操作バーの切替（初期 OFF・Y キー）で、前の学校日の最終観測から
 // 動いた・完了した・追加された付箋に印を付ける。観測が無い日は「未観測」と出して
 // 印を付けない。切替を押すまで観測を読まない（ボードの読み込みを増やさない）。
+// 前の学校日の後にコメントが付いた付箋は吹き出しを強調し、読めなければ 0 件と断定しない（#81）。
 const toggle = (page: Page) => page.locator("#highlight-daily");
 const card = (page: Page, id: string) => page.locator(`[data-task="${id}"]`);
 
@@ -12,6 +13,9 @@ async function ready(page: Page, daily: unknown, status = 200) {
   let reads = 0;
   await page.route(/\/api\/burndown(?:\?.*)?$/, (route) => {
     expect(route.request().method()).toBe("GET");
+    expect(new URL(route.request().url()).searchParams.get("comments")).toBe(
+      "1",
+    );
     reads++;
     return route.fulfill({
       status,
@@ -49,6 +53,7 @@ test("Y で前の学校日から動いた・完了・追加の付箋に印を付
       // 表示していない PBI（7 件目）の付箋は数えない。
       "t6-0-0": { kind: "moved", from: "未整理" },
     },
+    comments: [],
   });
   await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator(".daily-changed")).toHaveCount(0);
@@ -93,6 +98,91 @@ test("Y で前の学校日から動いた・完了・追加の付箋に印を付
   await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator(".daily-changed, .daily-cue")).toHaveCount(0);
   await expect(page.locator(".board-head .daily-summary")).toBeHidden();
+});
+
+test("前の学校日の後にコメントが付いた付箋は吹き出しを強調し、Status の印と両方読める", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  await page.route(/\/api\/burndown(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        daily: {
+          day: "2026-11-27",
+          basis: "school-days",
+          observedAt: "2026-11-27T09:00:00Z",
+          changes: { "t0-1-0": { kind: "moved", from: "未整理" } },
+          // 吹き出しが無い（件数を読めていない）t0-2-0 は語の印で示す。
+          comments: ["t0-1-0", "t0-0-0", "t0-2-0", "t6-0-0"],
+        },
+      },
+    }),
+  );
+  (f.board.scope as any).estimateHoursField = true;
+  for (const task of f.board.tasks)
+    Object.assign(task, {
+      subIssueCount: 0,
+      estimateHours: 1,
+      ...(["t0-0-0", "t0-1-0"].includes(task.id) ? { commentCount: 3 } : {}),
+    });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await shortcut(page);
+  await expect(page.locator(".board-head .daily-summary")).toHaveText(
+    "11/27→ 移動1・コメント3",
+  );
+  const moved = card(page, "t0-1-0");
+  await expect(moved.locator(".daily-cue")).toHaveText("移動");
+  const bubble = moved.locator(".task-comments.daily-comment");
+  await expect(bubble).toHaveAttribute(
+    "aria-label",
+    "コメント 3件・前の学校日の後に新しいコメント（11/27 より後）",
+  );
+  await expect(bubble).toContainText("新");
+  // 2 つの印・吹き出し・見積が付箋の中で重ならない。
+  const boxes = await Promise.all(
+    [".daily-cue", ".task-comments", ".task-estimate"].map(
+      async (selector) => (await moved.locator(selector).boundingBox())!,
+    ),
+  );
+  const outer = (await moved.boundingBox())!;
+  for (let i = 0; i < boxes.length; i++) {
+    expect(boxes[i].x + boxes[i].width).toBeLessThanOrEqual(
+      outer.x + outer.width,
+    );
+    if (i)
+      expect(boxes[i - 1].x + boxes[i - 1].width).toBeLessThanOrEqual(
+        boxes[i].x,
+      );
+  }
+  await expect(card(page, "t0-0-0")).toHaveClass(/daily-changed/);
+  await expect(card(page, "t0-2-0").locator(".daily-comment-cue")).toHaveText(
+    "コメント",
+  );
+  await shortcut(page);
+  await expect(
+    page.locator(".daily-comment, .daily-comment-new, .daily-cue"),
+  ).toHaveCount(0);
+  await expect(moved.locator(".task-comments")).toHaveAttribute(
+    "aria-label",
+    "コメント 3件",
+  );
+});
+
+test("コメントを読めないときは 0 件と断定しない", async ({ page }) => {
+  await ready(page, {
+    day: "2026-11-27",
+    basis: "school-days",
+    observedAt: "2026-11-27T09:00:00Z",
+    changes: {},
+    comments: null,
+  });
+  await shortcut(page);
+  await expect(page.locator(".board-head .daily-summary")).toHaveText(
+    "11/27から Status の変化なし・コメントは読めません",
+  );
+  await expect(page.locator(".daily-changed")).toHaveCount(0);
 });
 
 test("前の学校日が未観測なら断定せず、印を付けない", async ({ page }) => {

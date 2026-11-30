@@ -1212,14 +1212,25 @@ function dailySummaryText() {
   for (const [id, change] of Object.entries(dailyData.changes))
     if (shown.has(id) && Object.hasOwn(counts, change.kind))
       counts[change.kind]++;
+  // コメントは Status の変化と別に数える（同じ付箋が両方に入ってよい）。
+  const comments = Array.isArray(dailyData.comments)
+    ? dailyData.comments.filter((id) => shown.has(id)).length
+    : null;
   const parts = [
     ["移動", counts.moved],
     ["完了", counts.completed],
     ["追加", counts.added],
+    ["コメント", comments],
   ]
     .filter(([, n]) => n)
     .map(([word, n]) => `${word}${n}`);
-  return parts.length ? `${day}→ ${parts.join("・")}` : `${day}から変化なし`;
+  // コメントを読めなかったときは 0 件と断定しない。
+  const unknown = comments === null ? "・コメントは読めません" : "";
+  return parts.length
+    ? `${day}→ ${parts.join("・")}${unknown}`
+    : comments === null
+      ? `${day}から Status の変化なし${unknown}`
+      : `${day}から変化なし`;
 }
 function paintDailyHighlights() {
   syncDailyToggle();
@@ -1245,6 +1256,9 @@ function paintDailyHighlights() {
     highlightDaily && dailyAvailable() && dailyData?.changes
       ? dailyData.changes
       : null;
+  const commented = new Set(
+    changes && Array.isArray(dailyData.comments) ? dailyData.comments : [],
+  );
   const day = dailyDay(dailyData?.day);
   for (const card of $("#board").querySelectorAll("[data-task]")) {
     const change =
@@ -1252,8 +1266,48 @@ function paintDailyHighlights() {
         ? changes[card.dataset.task]
         : null;
     const kind = change && dailyKinds[change.kind];
-    card.classList.toggle("daily-changed", !!kind);
-    let cue = card.querySelector(".daily-cue");
+    const comment = commented.has(card.dataset.task);
+    card.classList.toggle("daily-changed", !!kind || comment);
+    // コメントの印は吹き出しを強調して「新」を添える（4 件のセルでも見える下段に収める）。
+    // 吹き出しが無い（件数を読めていない）付箋だけ、語の印を置く。
+    const commentLabel = `前の学校日の後に新しいコメント（${day} より後）`;
+    const bubble = card.querySelector(".task-comments");
+    if (bubble) {
+      bubble.dataset.label ??= bubble.getAttribute("aria-label") ?? "";
+      bubble.classList.toggle("daily-comment", comment);
+      let mark = bubble.querySelector(".daily-comment-new");
+      if (!comment) {
+        mark?.remove();
+        bubble.setAttribute("aria-label", bubble.dataset.label);
+        bubble.removeAttribute("title");
+      } else {
+        if (!mark) {
+          mark = document.createElement("span");
+          mark.className = "daily-comment-new";
+          mark.setAttribute("aria-hidden", "true");
+          mark.textContent = "新";
+          bubble.prepend(mark);
+        }
+        bubble.setAttribute(
+          "aria-label",
+          `${bubble.dataset.label}・${commentLabel}`,
+        );
+        bubble.title = commentLabel;
+      }
+    }
+    let commentCue = card.querySelector(".daily-comment-cue");
+    if (!comment || bubble) commentCue?.remove();
+    else {
+      if (!commentCue) {
+        commentCue = document.createElement("span");
+        commentCue.className = "daily-cue daily-comment-cue";
+        commentCue.textContent = "コメント";
+        card.querySelector(".task-bottom > .person").after(commentCue);
+      }
+      commentCue.setAttribute("aria-label", commentLabel);
+      commentCue.title = commentLabel;
+    }
+    let cue = card.querySelector(".daily-cue:not(.daily-comment-cue)");
     if (!kind) {
       delete card.dataset.dailyKind;
       cue?.remove();
@@ -1278,7 +1332,10 @@ async function loadDaily() {
   let result;
   try {
     // バーンダウンと同じ読み取り（観測の記録と公開確認）。新しい GitHub 読み取り経路は作らない。
-    const response = await fetch("api/burndown", { cache: "no-store" });
+    // comments=1 のときだけ最終コメントの時刻も読む（#81）。バーンダウン表示の読み取りは変えない。
+    const response = await fetch("api/burndown?comments=1", {
+      cache: "no-store",
+    });
     const data = await response.json().catch(() => ({}));
     if (response.status === 401 || response.status === 403)
       result = { error: "前日の観測を表示できません" };
@@ -1288,10 +1345,13 @@ async function loadDaily() {
       !data.daily ||
       (data.daily.changes !== null &&
         (typeof data.daily.changes !== "object" ||
-          Array.isArray(data.daily.changes)))
+          Array.isArray(data.daily.changes))) ||
+      (data.daily.comments != null &&
+        (!Array.isArray(data.daily.comments) ||
+          data.daily.comments.some((id) => typeof id !== "string")))
     )
       result = { error: "前日の観測を読めません" };
-    else result = data.daily;
+    else result = { ...data.daily, comments: data.daily.comments ?? null };
   } catch {
     result = { error: "前日の観測を読めません" };
   }

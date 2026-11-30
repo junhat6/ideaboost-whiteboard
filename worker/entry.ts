@@ -11,11 +11,14 @@ export class HistoryCoordinator extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const handler = createHandler();
-    this.history = new BurnHistory(ctx.storage, async () => {
+    this.history = new BurnHistory(ctx.storage, async (options) => {
       const response = await handler(
-        new Request("https://internal/api/burndown", {
-          headers: { "x-verified-user-id": "history-observer" },
-        }),
+        new Request(
+          `https://internal/api/burndown${options?.comments ? "?comments=1" : ""}`,
+          {
+            headers: { "x-verified-user-id": "history-observer" },
+          },
+        ),
         env,
       );
       return (

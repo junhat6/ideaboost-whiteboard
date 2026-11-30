@@ -5219,6 +5219,18 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 [data-theme="dark"] .task .task-comments {
   color: #f3f4f6;
 }
+/* デイリーの強調（#81）: 前の学校日の後にコメントが付いた吹き出し。Status の印と同じ accent の枠で「新」を添える。 */
+.task .task-comments.daily-comment {
+  gap: 2px;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--surface, #fff);
+}
+.daily-comment-new {
+  font-size: 10px;
+}
 /* 全体一覧の小型付箋（2 枚横並び）は avatar・見積 h・最低 1 行の title を優先し、吹き出しを出さない。 */
 #board.overview .task-comments {
   display: none;
