@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chart, focusOnPbis } from "../web/burndown.js";
+import { burnPace, chart, focusOnPbis } from "../web/burndown.js";
 
 // Minimal read-only DOM for executing the actual chart export without Chromium.
 class Element {
@@ -472,4 +472,100 @@ test("表示中のPBIだけを合計し、PBI別の内訳がない応答は全�
   const legacy = { ...sprint(null), pbis: undefined };
   assert.equal(focusOnPbis(legacy, ["OPEN"]), legacy);
   assert.equal(focusOnPbis(sprint(null), null).current.remainingHours, 9);
+});
+
+// デイリー用の 1 行（#103）。図の青線と同じ定義の理想と比べ、確かめられない場面では出さない。
+test("burnPace compares remaining hours with the blue ideal line at today and never guesses", () => {
+  const days = [
+    "2026-10-21",
+    "2026-10-22",
+    "2026-10-23",
+    "2026-10-26",
+    "2026-10-27",
+    "2026-10-28",
+  ];
+  const base = {
+    schedule: { schoolDays: [...days].reverse(), revision: "1" },
+    observedAt: "2026-10-27T08:00:00Z",
+    current: { remainingHours: 5, estimatedHours: 8, estimated: 3 },
+    observations: [],
+  };
+  // 10/27 は 5 番目の学校日（index 4/5）: 理想 8 × (1 − 4/5) = 1.6h。今日を含め残り 2 学校日。
+  const late = burnPace(base, "2026-10-27")!;
+  assert.equal(late.left, 2);
+  assert.equal(late.ideal, 1.6);
+  assert.equal(late.diff, 3.4);
+  assert.equal(late.text, "残り 2 学校日 · 理想の線より 3.4h 多い");
+  assert.match(late.label, /理想の線は1.6時間、残りは5時間/);
+  // 初日は全体見積が理想。残りが少なければ「少ない」、同じなら「どおり」。
+  assert.equal(
+    burnPace(
+      { ...base, current: { ...base.current, remainingHours: 6 } },
+      "2026-10-21",
+    )!.text,
+    "残り 6 学校日 · 理想の線より 2h 少ない",
+  );
+  assert.equal(
+    burnPace(
+      { ...base, current: { ...base.current, remainingHours: 8 } },
+      "2026-10-21",
+    )!.text,
+    "残り 6 学校日 · 理想の線どおり",
+  );
+  // 学校日外（土曜）は図と同じく前後の学校日の間を暦日の比で内挿する: index 2 + 1/3。
+  const weekend = burnPace(base, "2026-10-24")!;
+  assert.equal(weekend.left, 3);
+  assert.equal(weekend.ideal, 4.3);
+  assert.equal(
+    burnPace(base, "2026-10-28")!.text,
+    "今日が最終学校日 · 理想の線より 5h 多い",
+  );
+  // 出さない: 期間の外・日程が 1 日以下・見積なし・残りを読めない・最終記録（終わった Sprint）。
+  assert.equal(burnPace(base, "2026-10-20"), null);
+  assert.equal(burnPace(base, "2026-10-29"), null);
+  assert.equal(
+    burnPace({ ...base, schedule: { schoolDays: [days[0]] } }, days[0]),
+    null,
+  );
+  assert.equal(burnPace({ ...base, schedule: undefined }, days[0]), null);
+  assert.equal(
+    burnPace({ ...base, current: { ...base.current, estimated: 0 } }, days[0]),
+    null,
+  );
+  assert.equal(
+    burnPace(
+      { ...base, current: { ...base.current, remainingHours: null } },
+      days[0],
+    ),
+    null,
+  );
+  assert.equal(
+    burnPace(
+      {
+        ...base,
+        display: {
+          mode: "historical",
+          summary: base.current,
+          observedAt: base.observedAt,
+        },
+      },
+      "2026-10-27",
+    ),
+    null,
+  );
+  // ボードで表示中の PBI に絞った図と同じ集計を使う。
+  const focused = focusOnPbis(
+    {
+      ...base,
+      pbis: {
+        p1: { remainingHours: 2, estimatedHours: 4, estimated: 2 },
+        p2: { remainingHours: 3, estimatedHours: 4, estimated: 1 },
+      },
+    },
+    ["p1"],
+  );
+  assert.equal(
+    burnPace(focused, "2026-10-27")!.text,
+    "残り 2 学校日 · 理想の線より 1.2h 多い",
+  );
 });

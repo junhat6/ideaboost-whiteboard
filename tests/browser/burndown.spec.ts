@@ -651,6 +651,56 @@ test("Sprint9の6学校日と青ideal/赤actual、過去未観測と未来を補
   expect(await page.locator(".burn-actual").getAttribute("d")).not.toBe(actual); // same values, rescaled Y axis
 });
 
+// デイリーで「このままで終わるか」を数字で言えるよう、主値の下に残りの学校日と理想の線との差を出す（#103）。
+test("主値の下に残りの学校日と理想の線との差を出し、期間外では出さない", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  (f.board.scope as any).estimateHoursField = true;
+  let reads = 0;
+  await page.route("**/api/burndown**", (r) => {
+    reads++;
+    return r.fulfill({ json: withRebase(structuredClone(data)) });
+  });
+  // 実時刻では Sprint 9（10/21〜10/28）の期間後なので、推測して出さない。
+  await page.reload();
+  await page.locator("#burndown-open").click();
+  await expect(page.locator(".burn-summary strong")).toHaveText("残り：5h");
+  await expect(page.locator(".burn-pace")).toHaveCount(0);
+  await closeChart(page);
+  // 10/27（5 番目の学校日）: 青線は 8 × (1 − 4/5) = 1.6h。
+  await page.clock.setFixedTime(new Date("2026-10-27T03:00:00Z"));
+  await page.reload();
+  const before = reads;
+  await page.locator("#burndown-open").click();
+  const pace = page.locator(".burn-summary .burn-pace");
+  await expect(pace).toHaveText("残り 2 学校日 · 理想の線より 3.4h 多い");
+  await expect(pace).toHaveAttribute(
+    "aria-label",
+    "残り 2 学校日。今日の位置の理想の線は1.6時間、残りは5時間で、理想の線より3.4時間多い。",
+  );
+  // 新しい読み取りを増やさない（図と同じ 1 回の応答だけを使う）。
+  expect(reads - before).toBe(1);
+  const box = await page.evaluate(() => {
+    const r = (s: string) =>
+      document.querySelector(s)!.getBoundingClientRect().toJSON();
+    return {
+      panel: r("#burndown-panel"),
+      main: r(".burn-summary strong"),
+      pace: r(".burn-pace"),
+      chart: r(".burn-chart"),
+    };
+  });
+  expect(box.pace.top).toBeGreaterThanOrEqual(box.main.bottom - 0.5);
+  expect(box.pace.bottom).toBeLessThanOrEqual(box.chart.top + 0.5);
+  expect(box.pace.left).toBeGreaterThanOrEqual(box.panel.left);
+  expect(box.pace.right).toBeLessThanOrEqual(box.panel.right + 0.5);
+  expect(box.pace.height).toBeLessThan(30);
+  await page.screenshot({
+    path: `.wrangler/burn-pace-${page.viewportSize()!.width}.png`,
+  });
+});
+
 test("赤い実線は中間の未観測学校日を補間せず、観測済みの隣接日だけ結ぶ", async ({
   page,
 }) => {

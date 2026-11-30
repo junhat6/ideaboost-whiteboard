@@ -3247,6 +3247,14 @@ input[type="checkbox"] {
 .burn-note {
   color: var(--muted);
 }
+/* 残りの学校日と理想の線との差（#103）。デイリーで読み上げる数字なので主値の次に強く、
+   色で良し悪しを決めつけない（遅れ/先行は語で示す）。 */
+.burn-summary .burn-pace {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 .burn-note {
   font-size: 13px;
   line-height: 1.6;
