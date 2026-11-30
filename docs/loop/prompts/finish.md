@@ -9,6 +9,7 @@
 ## 1. 1 件選ぶ
 - `gh issue list --label loop:finish --state open` から、`claimed`・`blocked`・`needs-human` の無いものを P0 → P1 → P2 の順に 1 件
 - 選んだら即 `gh issue edit N --add-label claimed` し、「claimed by <automation名 or session> / <worktree> / <時刻>」とコメント
+- 作り始める前に `git log origin/develop --oneline --grep "#N"` を見る。`Closes` の無い commit で既に入っていれば、受け入れ条件を試験で確かめて結果を書いて閉じる
 - 該当が無ければ何もせず終わる（replan が補充する）
 
 ## 2. 調べてから作る

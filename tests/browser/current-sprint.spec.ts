@@ -357,3 +357,71 @@ test("過去Sprint9をchartで選んでも操作バーの現在Sprint10は独立
   expect(reads).toBe(before);
   expect(f.posts()).toBe(0);
 });
+
+test("G で現在 Sprint の目標（milestone の説明）を原文のまま読み、入力中は開かない", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date(stamp) });
+  let response: any = {
+    ...current(),
+    currentSprint: {
+      ...current().currentSprint,
+      goal: "目標: 付箋を Issue にする\n- <b>#12</b> を出す",
+    },
+  };
+  await page.route("**/api/current-sprint", (r) =>
+    r.fulfill({ json: response }),
+  );
+  const f = await setup(page, { customCurrentSprint: true });
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const dialog = page.locator("#sprint-goal-dialog");
+  // 入力中は G を文字として扱う。
+  await page.locator("#operations").click();
+  await page.locator("#search").focus();
+  await page.keyboard.press("g");
+  await expect(dialog).not.toBeVisible();
+  await expect(page.locator("#current-sprint-goal")).toBeVisible();
+  await page.locator("#search").fill("");
+  await page.locator("#search").blur();
+  await page.keyboard.press("g");
+  await expect(dialog).toBeVisible();
+  await expect(page.locator("#sprint-goal-heading")).toHaveText(
+    "Sprint 10 の目標",
+  );
+  // HTML として解釈せず、改行を保った原文で出す。
+  await expect(page.locator("#sprint-goal-text")).toHaveText(
+    "目標: 付箋を Issue にする\n- <b>#12</b> を出す",
+  );
+  await expect(page.locator("#sprint-goal-text b")).toHaveCount(0);
+  await expect(page.locator("#sprint-goal-edit")).toHaveAttribute(
+    "href",
+    "https://github.com/engineer-first/idea-boost/milestones/10/edit",
+  );
+  // 開いている間の G で重ねて開かない。Esc で閉じる。
+  await page.keyboard.press("g");
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+  // 目標が書かれていないときは推測せず、そう書く。
+  response = current();
+  await refresh(page);
+  await page.locator("#current-sprint-goal").click();
+  await expect(page.locator("#sprint-goal-text")).toHaveText(
+    "この Sprint の milestone に目標が書かれていません。",
+  );
+  await page.keyboard.press("Escape");
+  response = {
+    ok: true,
+    status: "none",
+    currentSprint: null,
+    checkedAt: stamp,
+  };
+  await refresh(page);
+  await expect(page.locator("#current-sprint-goal")).toBeHidden();
+  await page.locator("#refresh").blur();
+  await page.keyboard.press("g");
+  await expect(page.locator("#sprint-goal-text")).toHaveText(
+    "現在の Sprint がありません。",
+  );
+  await expect(page.locator("#sprint-goal-edit")).toBeHidden();
+  expect(f.posts()).toBe(0);
+});

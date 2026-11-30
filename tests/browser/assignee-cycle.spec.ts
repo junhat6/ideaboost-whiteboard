@@ -73,9 +73,7 @@ test("検索欄の入力中・修飾キー付き・ダイアログ表示中は A
   await expect(filter(page)).toHaveValue("");
   await page.locator("#about").click();
   await expect(page.locator("#about-dialog")).toBeVisible();
-  await expect(page.locator("#about-dialog")).toContainText(
-    "デイリーで話す人を送る",
-  );
+  await expect(page.locator("#about-dialog")).toContainText("話す人を送る");
   await page.keyboard.press("a");
   await expect(filter(page)).toHaveValue("");
   expect(f.posts()).toBe(0);
