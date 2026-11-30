@@ -1413,6 +1413,42 @@ function paintGoalMissing() {
     cell.classList.toggle("goal-missing-highlight", active);
   }
 }
+// 子タスクが 0 件の PBI（#136）: U の強調を ON にしている間だけ、GitHub の sub-issue 件数が
+// 0 と読めた PBI 行に「未分解」の文字を出す。プランニングで分解し忘れた PBI を Sprint 前に見つけるため。
+// 件数が読めない（関係の取得失敗）・行に作業が見えている・Close 済み・見送り/取消の PBI には付けない。
+// SP 未設定と同じ枠だけだと区別できないので、枠ではなく見える文字にする。追加の読取はしない。
+function undecomposedEligible(lane) {
+  return (
+    highlightUnestimated &&
+    !!adapter &&
+    !snapshotPending &&
+    state.scope?.estimateHoursField === true &&
+    lane?.type === "PBI" &&
+    lane.state !== "CLOSED" &&
+    !canceledLane(lane) &&
+    lane.subIssueCount === 0 &&
+    !state.tasks.some((t) => t.lane === lane.id)
+  );
+}
+function paintUndecomposed() {
+  for (const cell of $("#board").querySelectorAll("[data-pbi-row]")) {
+    const lane = state.lanes.find((l) => l.id === cell.dataset.pbiRow);
+    const active = undecomposedEligible(lane);
+    let cue = cell.querySelector(".undecomposed-cue");
+    if (active && !cue) {
+      cue = document.createElement("span");
+      cue.className = "undecomposed-cue";
+      cue.title = "子タスクがまだ 1 件もありません。＋タスクで作れます";
+      cue.textContent = "未分解";
+      const detail = document.createElement("span");
+      detail.className = "undecomposed-detail";
+      detail.textContent = "（子タスク 0 件）";
+      cue.append(detail);
+      const context = cell.querySelector(".pbi-context");
+      context?.insertBefore(cue, context.querySelector(".pbi-assignees"));
+    } else if (!active) cue?.remove();
+  }
+}
 // 表示中の PBI 行の受け入れ条件が全て書かれている（見送り・取消は問わない）。本文が未取得なら断定しない。
 function confirmedNoGoalMissing() {
   return [...$("#board").querySelectorAll("[data-pbi-row]")].every((cell) => {
@@ -1535,6 +1571,7 @@ function paintUnestimatedHighlights() {
   }
   paintPointsUnset();
   paintGoalMissing();
+  paintUndecomposed();
 }
 const dailyKinds = {
   added: { cue: "追加", label: "前の学校日の後に追加" },
@@ -6044,7 +6081,8 @@ $("#highlight-unestimated").onclick = () => {
     highlightUnestimated &&
     confirmedNoUnestimated() &&
     confirmedNoPointsUnset() &&
-    confirmedNoGoalMissing()
+    confirmedNoGoalMissing() &&
+    !$("#board .undecomposed-cue")
   )
     announce(
       pointsFeature()
@@ -6635,6 +6673,7 @@ async function openSprintReview() {
   renderReviewVelocity();
   $("#sprint-review-copy").disabled = !lanes;
   $("#sprint-review-copy-board").disabled = !lanes;
+  $("#sprint-review-copy-pbis").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
   const model = reviewModel;
@@ -6729,7 +6768,7 @@ $("#sprint-review-copy").onclick = async () => {
     delete status.dataset.state;
   }, 4000);
 };
-// ボード（#118）とベロシティの推移（#125）を 1 枚の画像でコピーする。
+// ボード（#118）・ベロシティの推移（#125）・PBI 一覧（#137）を 1 枚の画像でコピーする。
 // ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。
 function copyReviewImage(model, image, done) {
   const status = $("#sprint-review-status");
@@ -6783,6 +6822,15 @@ $("#sprint-review-copy-velocity").onclick = () => {
     reviewModel,
     reviewModule.velocityImageSvg(reviewModel, reviewNotes),
     "ベロシティの推移を画像でコピーしました。スライドに貼り付けられます。",
+  );
+};
+// PBI 一覧と SP（#137）は、まとめの Markdown の PBI 一覧と同じ model から描く（通信しない）。
+$("#sprint-review-copy-pbis").onclick = () => {
+  if (!reviewModule || !reviewModel) return;
+  copyReviewImage(
+    reviewModel,
+    reviewModule.pbiTableImageSvg(reviewModel),
+    "PBI 一覧を画像でコピーしました。スライドに貼り付けられます。",
   );
 };
 $("#about").onclick = () => {

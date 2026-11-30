@@ -77,7 +77,12 @@ function acceptsMcp(accept: string) {
  * ブラウザの単純リクエストでは作れないヘッダー（JSON の Content-Type・MCP の Accept）を必須にし、
  * CORS を一切許可しない。他サイトの Origin が付いた要求は、MCP 仕様（DNS rebinding 対策）どおり 403。
  */
-async function routeMcp(request: Request, env: Env, user: { id: string }) {
+async function routeMcp(
+  request: Request,
+  env: Env,
+  user: { id: string },
+  api: typeof handleApi,
+) {
   // 匿名の MCP は作らない。付箋か MCP のどちらかが無効なら、存在しない経路と同じ 404。
   if (
     env.AUTH_MODE === "public-temporary" ||
@@ -127,6 +132,21 @@ async function routeMcp(request: Request, env: Env, user: { id: string }) {
     notes,
     limiter: env.MCP_LIMITER,
     user,
+    // board_pbis の読み取り（#135）。画面の既定の読み取りと同じ GET /api/board を、検証済みの利用者で
+    // 同じ経路（board-reader の DO の写しと同時読みの上限）を通して読む。書き込みの経路は渡さない。
+    board: async () => {
+      const board = new Request(new URL("/api/board", request.url), {
+        headers: { "x-verified-user-id": user.id, "X-Board-Snapshot": "1" },
+      });
+      if (env.MUTATIONS)
+        return env.MUTATIONS.getByName(
+          "engineer-first/idea-boost:board-reader",
+        ).fetch(board);
+      return (
+        (await api(board, env)) ??
+        Response.json({ error: "not_found" }, { status: 404 })
+      );
+    },
   });
   // SDK が何を付けても、CORS の許可はブラウザへ返さない。
   const headers = new Headers(response.headers);
@@ -239,7 +259,7 @@ export function createWorker(
           }
         }
         if (new URL(request.url).pathname === "/mcp")
-          return secure(await routeMcp(request, env, user));
+          return secure(await routeMcp(request, env, user, api));
         if (!["GET", "HEAD", "POST"].includes(request.method))
           return secure(new Response(null, { status: 405 }));
         if (
