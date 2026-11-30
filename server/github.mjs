@@ -2683,6 +2683,9 @@ export function createHandler({
           }));
         if (tasks.some((t) => t.estimate === undefined))
           throw new ApiError(503, "observation_incomplete");
+        const observed = new Set(
+          tasks.filter((t) => t.milestone).map((t) => t.id),
+        );
         return reply({
           ok: true,
           scope: output.scope.viewFilter,
@@ -2715,6 +2718,14 @@ export function createHandler({
                 })(),
               }
             : {}),
+          // 表示用の Issue 番号（途中で Sprint から抜けた作業の #番号）。観測には保存しない。
+          refs: Object.fromEntries(
+            output.tasks
+              .filter(
+                (t) => observed.has(t.id) && Number.isSafeInteger(t.number),
+              )
+              .map((t) => [t.id, t.number]),
+          ),
         });
       }
       if (request.method === "GET" && url.pathname === "/api/board") {

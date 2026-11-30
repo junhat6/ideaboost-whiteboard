@@ -845,3 +845,64 @@ test("comments=1 の GET だけ最終コメントを頼み、コメント時刻�
   assert.equal(response.status, 200);
   assert.equal((await response.json()).daily.comments, null);
 });
+
+test("途中で Sprint から抜けた作業は基準の記録と今の観測の差で分け、#番号は保存しない", async () => {
+  const f = fixture();
+  f.data.milestones[0].assignmentWindow = {
+    policy: "sprint-v2-exclusive-jst",
+    startAt: "2026-10-26T15:00:00.000Z",
+    endAt: "2026-11-02T15:00:00.000Z",
+  };
+  f.data.milestones.push({ number: 10, title: "Sprint 10", dueOn: null });
+  f.data.tasks.push(
+    {
+      id: "c",
+      parent: "p",
+      estimate: 1,
+      status: "未整理",
+      complete: false,
+      milestone: 9,
+    },
+    {
+      id: "x",
+      parent: "p",
+      estimate: 1,
+      status: "見送り",
+      complete: false,
+      milestone: 9,
+    },
+  );
+  f.data.refs = { a: 11, b: 12, c: 13, x: 14 };
+  let result: any = await (await f.read()).json();
+  assert.deepEqual(result.left.items, []);
+  // 翌日: a は次の Sprint へ、b は見送り、c は観測から消えた。基準で見送りの x は数えない。
+  f.advance(86400000);
+  f.data.tasks = [
+    { ...f.data.tasks[0], milestone: 10 },
+    { ...f.data.tasks[1], status: "見送り" },
+    f.data.tasks[3],
+  ];
+  f.data.refs = { a: 11, b: 12, x: 14 };
+  result = await (await f.read()).json();
+  assert.equal(result.left.planDay, "2026-10-27");
+  assert.equal(result.left.baselineDay, "2026-10-27");
+  assert.deepEqual(result.left.items, [
+    { id: "a", kind: "moved", number: 11, milestone: 10 },
+    { id: "b", kind: "cancelled", number: 12 },
+    { id: "c", kind: "out", number: null },
+  ]);
+  // #番号は応答の表示にだけ使い、snapshot には入れない。
+  for (const value of f.map.values())
+    assert.ok(!JSON.stringify(value).includes('"refs"'));
+  // 壊れた refs は番号を出さないだけで、観測は失敗にしない。
+  f.data.refs = { a: "11", b: -1 };
+  result = await (await f.read()).json();
+  assert.deepEqual(
+    result.left.items.map((i: any) => i.number),
+    [null, null, null],
+  );
+  // 割当期間の無い Sprint では基準を決められない。
+  delete f.data.milestones[0].assignmentWindow;
+  result = await (await f.read()).json();
+  assert.equal(result.left, null);
+});

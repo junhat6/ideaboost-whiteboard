@@ -236,6 +236,9 @@ for (const type of ["Bug", "競合調査", "Future work", null])
     assert.equal(result.tasks[0].estimate, 1.5);
     assert.equal(result.tasks[0].parent, "I2");
     assert.equal(result.tasks[0].pbi, "I1");
+    // 表示用の #番号は観測した末端作業だけ（PBI・中間の I2 は入れない）。
+    assert.deepEqual(Object.keys(result.refs), ["I3"]);
+    assert.ok(Number.isSafeInteger(result.refs.I3));
   });
 test("Project外に子が欠けた観測は0件や親見積へ置き換えない", async () => {
   const f = fixture({ viewFilter: "type:PBI", parentInProject: true });
@@ -487,6 +490,7 @@ test("観測は担当者候補503に依存せず、候補一覧なしで同じso
       },
     ],
     excludedChildren: [],
+    refs: { I2: 2 },
   });
   assert.equal(healthy.assigneesReads(), 0);
   assert.equal(failed.assigneesReads(), 0);
