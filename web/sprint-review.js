@@ -318,10 +318,16 @@ const REFLECTION = [
   ["change", "次に変えること"],
 ];
 
-/** @param {ReturnType<typeof reviewModel>} m @param {{previous?: string, reasons?: Map<string,string>, history?: any[], reflection?: {good?: string, change?: string}}} notes */
+/** @param {ReturnType<typeof reviewModel>} m @param {{previous?: string, reasons?: Map<string,string>, history?: any[], reflection?: {good?: string, change?: string}, carried?: {sprint: string, text: string}|null}} notes */
 export function reviewMarkdown(
   m,
-  { previous = "", reasons = new Map(), history = [], reflection = {} } = {},
+  {
+    previous = "",
+    reasons = new Map(),
+    history = [],
+    reflection = {},
+    carried = null,
+  } = {},
 ) {
   const out = [`## ${heading(m)}`, ""];
   const trend = trendText(history);
@@ -382,6 +388,7 @@ export function reviewMarkdown(
     }
   }
   out.push("### 反省", "");
+  if (carried) out.push(`#### ${carriedLabel(carried)}`, "", carried.text, "");
   for (const [key, label] of REFLECTION) {
     const text = (reflection[key] || "").trim();
     // 複数行はそのまま段落として残す（行頭の記号は人が書いた Markdown として扱う）。
@@ -418,7 +425,13 @@ const lines = (s) => escHtml(s).replace(/\n/g, "<br>");
 /** スライドに貼ると表になる HTML（クリップボード用。画面には挿入しない）。 */
 export function reviewHtml(
   m,
-  { previous = "", reasons = new Map(), history = [], reflection = {} } = {},
+  {
+    previous = "",
+    reasons = new Map(),
+    history = [],
+    reflection = {},
+    carried = null,
+  } = {},
 ) {
   const trend = trendText(history);
   const rows = m.pbis
@@ -455,10 +468,12 @@ export function reviewHtml(
               .join("")}</tbody></table><p>（${PEOPLE_NOTE}）</p>`
           : "<p>なし</p>"
       }`;
-  const reflected = `<h3>反省</h3>${REFLECTION.map(([key, label]) => {
-    const text = (reflection[key] || "").trim();
-    return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
-  }).join("")}`;
+  const reflected = `<h3>反省</h3>${carried ? `<h4>${escHtml(carriedLabel(carried))}</h4><p>${lines(carried.text)}</p>` : ""}${REFLECTION.map(
+    ([key, label]) => {
+      const text = (reflection[key] || "").trim();
+      return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
+    },
+  ).join("")}`;
   return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（${escHtml(addedHow(m.added))}）: ${escHtml(addedText(m.added))}</li>` : ""}${m.left ? `<li>${LEFT_LABEL}（${escHtml(leftHow(m.left))}）: ${escHtml(leftText(m.left))}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
     m,
   )
@@ -752,7 +767,78 @@ export function renderReview(root, m, notes) {
         ].filter(Boolean)
       : []),
     el("h3", {}, "反省"),
+    el("div", { id: "review-carried", class: "review-carried", hidden: true }),
     reflection,
+  );
+}
+
+// レビュー中の Sprint 自身（期日当日や、終わった Sprint を選んで開いたとき）は「前回」にしない。
+function lastSprint(notes) {
+  const { state, sprints = [] } = notes.velocity;
+  if (state !== "ok") return null;
+  const reviewing = notes.reviewing || "";
+  const index = sprints.findIndex((s) => reviewing && s.title === reviewing);
+  return sprints[index + 1] || null;
+}
+
+/**
+ * 前回の Sprint（前回のベロシティと同じ選び方）で、同じボードに書いた「次に変えること」（#115）。
+ * レトロで前回の Try を見返すため。前回の Sprint が分からない・この端末に記入が無いときは null（推測しない）。
+ * 表示範囲（savedNotesKey の scope）の最後の要素は Milestone の選択で、Sprint が替わると変わるため比べない。
+ * それ以外（データ元・owner・repo・Project・view）が同じ保存だけを読む。
+ * @param {unknown} saved localStorage の保存
+ * @param {string} scope 今の表示範囲（JSON 配列の文字列）
+ * @param {{reviewing?: string, velocity: {state: string, sprints?: any[]}}} notes
+ * @returns {{sprint: string, text: string}|null}
+ */
+export function carriedChange(saved, scope, notes) {
+  const last = lastSprint(notes);
+  const board = boardOf(scope);
+  if (!last?.title || !board) return null;
+  // 保存は新しい順。同じボード・同じ Sprint が Milestone の選び方違いで複数あれば、最後に書いたものを使う。
+  for (const entry of savedEntries(saved)) {
+    let key;
+    try {
+      key = JSON.parse(entry.key);
+    } catch {
+      continue;
+    }
+    if (
+      !Array.isArray(key) ||
+      key[1] !== last.title ||
+      boardOf(key[0]) !== board
+    )
+      continue;
+    const change = text(entry.reflection?.change).trim();
+    if (change) return { sprint: last.title, text: change };
+  }
+  return null;
+}
+function boardOf(scope) {
+  try {
+    const parts = JSON.parse(scope);
+    return Array.isArray(parts) && parts.length > 1
+      ? JSON.stringify(parts.slice(0, -1))
+      : "";
+  } catch {
+    return "";
+  }
+}
+const carriedLabel = (c) => `前回（${c.sprint}）に決めた「次に変えること」`;
+const CARRIED_NOTE = "この端末で書いた分だけを表示します";
+
+function renderCarried(root, carried) {
+  const box = root.querySelector("#review-carried");
+  if (!box) return;
+  box.hidden = !carried;
+  box.replaceChildren(
+    ...(carried
+      ? [
+          el("span", { class: "review-stat-label" }, carriedLabel(carried)),
+          el("p", { class: "review-carried-text" }, carried.text),
+          el("span", { class: "review-carried-note" }, `${CARRIED_NOTE}。`),
+        ]
+      : []),
   );
 }
 
@@ -760,7 +846,8 @@ export function renderReview(root, m, notes) {
  * 前回のベロシティの自動入力と、その出どころ・推移を描く。人が書き換えた値は上書きしない。
  * @param {HTMLElement} root renderReview と同じ root
  * @param {{previous: {value: string, auto?: boolean, edited?: boolean}, reviewing?: string,
- *   velocity: {state: "loading"|"ok"|"unavailable", sprints?: any[]}}} notes
+ *   velocity: {state: "loading"|"ok"|"unavailable", sprints?: any[]},
+ *   carried?: {sprint: string, text: string}|null}} notes carried は前回決めた「次に変えること」（#115）
  */
 export function renderVelocity(root, notes) {
   const input = root.querySelector("#review-previous"),
@@ -768,10 +855,8 @@ export function renderVelocity(root, notes) {
     trend = root.querySelector("#review-velocity-trend");
   if (!input || !hint || !trend) return;
   const { state, sprints = [] } = notes.velocity;
-  // レビュー中の Sprint 自身（期日当日や、終わった Sprint を選んで開いたとき）は「前回」にしない。
-  const reviewing = notes.reviewing || "";
-  const index = sprints.findIndex((s) => reviewing && s.title === reviewing);
-  const last = state === "ok" ? sprints[index + 1] || null : null;
+  const last = lastSprint(notes);
+  renderCarried(root, notes.carried);
   let text;
   if (state === "loading") text = "読み込み中…";
   else if (state !== "ok") text = "取得できません（手入力）";

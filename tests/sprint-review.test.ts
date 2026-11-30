@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   SAVED_NOTES_LIMIT,
+  carriedChange,
   restoreNotes,
   reviewHtml,
   reviewMarkdown,
@@ -541,4 +542,81 @@ test("scope removed during the sprint lists tasks that left after the first-day 
     null,
   );
   assert.doesNotMatch(reviewMarkdown(reviewModel(base)), /途中で抜けた作業/);
+});
+
+// レトロで前回の Try を見返す（#115）。前回の Sprint は前回のベロシティと同じ選び方で決め、
+// 同じ表示範囲の保存だけを読む。前回が分からない・記入が無いときは出さない（推測しない）。
+test("carried change reads the previous sprint's next change on the same board only", () => {
+  let saved: unknown = null;
+  const write = (scope: string, sprint: string, change: string) => {
+    saved = storeNotes(
+      saved,
+      savedNotesKey(scope, sprint),
+      notes({ reflection: { good: "", change } }),
+      Date.now(),
+    );
+  };
+  // 表示範囲の最後の要素は Milestone の選択。Sprint ごとに変わるので比べない。
+  const scope = (board: string, milestone: string) =>
+    JSON.stringify(["github", "org", board, 3, 16, milestone]);
+  write(scope("repo", "8"), "Sprint 8", "前々回の Try");
+  write(scope("repo", "9"), "Sprint 9", "  見積を先に書く\n");
+  write(scope("other", "9"), "Sprint 9", "別のボードの Try");
+  const now = scope("repo", "10");
+  const velocity = {
+    state: "ok",
+    sprints: [{ title: "Sprint 9" }, { title: "Sprint 8" }],
+  };
+  assert.deepEqual(
+    carriedChange(saved, now, { reviewing: "Sprint 10", velocity }),
+    { sprint: "Sprint 9", text: "見積を先に書く" },
+  );
+  // 終わった Sprint 9 を選んで開いたときは、Sprint 9 自身ではなく Sprint 8 を前回にする。
+  assert.deepEqual(
+    carriedChange(saved, now, { reviewing: "Sprint 9", velocity }),
+    { sprint: "Sprint 8", text: "前々回の Try" },
+  );
+  assert.equal(
+    carriedChange(saved, now, { reviewing: "Sprint 8", velocity }),
+    null,
+  );
+  assert.equal(
+    carriedChange(saved, scope("none", "10"), {
+      reviewing: "Sprint 10",
+      velocity,
+    }),
+    null,
+  );
+  for (const unknown of [
+    { state: "unavailable", sprints: [] },
+    { state: "loading", sprints: [] },
+    { state: "ok", sprints: [] },
+  ])
+    assert.equal(
+      carriedChange(saved, now, {
+        reviewing: "Sprint 10",
+        velocity: unknown,
+      }),
+      null,
+    );
+  const m = reviewModel({
+    lanes: [lane("p1", 1)],
+    tasks: [],
+    points: () => 3,
+    goal,
+    sprint: "Sprint 10",
+  });
+  const carried = {
+    sprint: "Sprint 9",
+    text: "見積を先に書く\n毎朝 Wait を見る",
+  };
+  assert.match(
+    reviewMarkdown(m, { carried }),
+    /### 反省\n\n#### 前回（Sprint 9）に決めた「次に変えること」\n\n見積を先に書く\n毎朝 Wait を見る\n\n#### 良かったこと/,
+  );
+  assert.match(
+    reviewHtml(m, { carried }),
+    /<h3>反省<\/h3><h4>前回（Sprint 9）に決めた「次に変えること」<\/h4><p>見積を先に書く<br>毎朝 Wait を見る<\/p><h4>良かったこと/,
+  );
+  assert.doesNotMatch(reviewMarkdown(m), /前回（/);
 });

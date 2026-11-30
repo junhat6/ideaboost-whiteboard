@@ -3185,6 +3185,30 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 
+/* 前回決めた「次に変えること」（#115）。反省の 2 欄の上に読み取り専用で置き、入力欄と見分ける。 */
+.review-carried {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-left: 4px solid var(--accent);
+  background: var(--selected);
+}
+.review-carried[hidden] {
+  display: none;
+}
+.review-carried-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.review-carried-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 /* 反省（良かったこと / 次に変えること）。2 欄を横に並べ、複数行で書ける。 */
 .review-reflection {
   display: grid;
