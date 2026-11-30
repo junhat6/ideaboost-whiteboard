@@ -1,0 +1,117 @@
+import { test, expect, type Page } from "@playwright/test";
+import { setup } from "./fixtures";
+
+async function openPicker(page: Page) {
+  if (
+    (await page.locator("#operations").getAttribute("aria-expanded")) !== "true"
+  )
+    await page.locator("#operations").click();
+  await page.locator("#choose-pbis").click();
+  await expect(page.locator("#pbi-picker")).toBeVisible();
+}
+
+// プランニング（#109）: 「管理するPBI」で選びながら、選んだ PBI の SP 合計と前回のベロシティを並べる。
+// 確かめられない SP を 0 と断定せず、GitHub へは何も書かない。
+test("PBI picker shows each SP, the selected total and the previous velocity without writing", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: 5, 3: 2, 4: 1, 5: 8, 6: null },
+  };
+  f.velocity.json = {
+    ok: true,
+    sprints: [
+      {
+        number: 9,
+        title: "Sprint 9",
+        startAt: "2026-10-13T15:00:00.000Z",
+        endAt: "2026-10-20T15:00:00.000Z",
+        velocity: 12,
+        pbis: 3,
+        unpointed: 0,
+      },
+    ],
+    checkedAt: "2026-10-26T00:00:00Z",
+  };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const before = f.posts();
+  await openPicker(page);
+  const picker = page.locator("#pbi-picker");
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('[data-picker-points="p0"]')).toHaveText("3 SP");
+  await expect(picker.locator('[data-picker-points="p5"]')).toHaveText(
+    "SP 未設定",
+  );
+  // 7 件目は同梱の値に無い（確かめられない）ので、何も出さない。
+  await expect(picker.locator('[data-picker-points="p6"]')).toHaveCount(0);
+  const total = picker.locator("[data-plan-total]"),
+    velocity = picker.locator("[data-plan-velocity]");
+  await expect(total).toHaveText("選択中 計 19 SP（SP 未設定 1件）");
+  // 未設定がある間は部分和との差を出さない。
+  await expect(velocity).toHaveText("前回のベロシティ 12 SP（Sprint 9）");
+
+  // 選択を変えるとすぐ合計と差が変わる。
+  await picker.locator('[data-select-pbi="p5"]').uncheck();
+  await expect(total).toHaveText("選択中 計 19 SP");
+  await expect(velocity).toHaveText("前回のベロシティ 12 SP（Sprint 9）（+7）");
+  await picker.locator('[data-select-pbi="p4"]').uncheck();
+  await expect(total).toHaveText("選択中 計 11 SP");
+  await expect(velocity).toHaveText("前回のベロシティ 12 SP（Sprint 9）（−1）");
+  // 確かめられない PBI を選ぶと合計を出さない（0 や部分和を断定しない）。
+  await picker.locator('[data-select-pbi="p6"]').check();
+  await expect(total).toHaveText(
+    "選択中の SP: 確認できない PBI 1件（合計は出しません）",
+  );
+  await expect(velocity).toHaveText("前回のベロシティ 12 SP（Sprint 9）");
+  await picker.locator("#pbi-cancel").click();
+  await expect(picker).toBeHidden();
+  expect(f.posts()).toBe(before);
+});
+
+// SP 未設定の完了 PBI がある前回・読めない前回は、値を断定しない。SP が無い間は何も出さない。
+test("PBI picker never asserts an unreadable previous velocity and hides the plan without points", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: 5, 3: 2, 4: 1, 5: 8, 6: 2 },
+  };
+  f.velocity.json = {
+    ok: true,
+    sprints: [
+      {
+        number: 9,
+        title: "Sprint 9",
+        startAt: "2026-10-13T15:00:00.000Z",
+        endAt: "2026-10-20T15:00:00.000Z",
+        velocity: 12,
+        pbis: 3,
+        unpointed: 1,
+      },
+    ],
+    checkedAt: "2026-10-26T00:00:00Z",
+  };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const picker = page.locator("#pbi-picker");
+  await openPicker(page);
+  await expect(picker.locator("[data-plan-total]")).toHaveText(
+    "選択中 計 21 SP",
+  );
+  await expect(picker.locator("[data-plan-velocity]")).toHaveText(
+    "前回のベロシティ（Sprint 9）: 12 SP・SP 未設定 1件",
+  );
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+
+  // 同梱の SP が無い（公開確認できない）間は、候補の SP も合計も出さない。
+  delete (f.board as any).storyPoints;
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openPicker(page);
+  await expect(picker).toBeVisible();
+  await expect(picker.locator("#pbi-plan")).toBeHidden();
+  await expect(picker.locator("[data-picker-points]")).toHaveCount(0);
+});
