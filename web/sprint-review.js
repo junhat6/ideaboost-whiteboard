@@ -4,7 +4,7 @@
 // GitHub へは何も書かない。理由と反省（良かったこと / 次に変えること）は人が書き、この端末のブラウザ（表示範囲 × Sprint ごと・直近数件）にだけ残る。
 // 前回のベロシティはサーバーが終わった Sprint から読んで埋める。読めなければ人が書く。
 // PBI の担当者は PBI 自身の担当者を写すだけ（子 Task から推測しない）。
-// 残りの見積時間（PBI ごと・担当者別）はボードの PBI 行・担当者候補と同じ値を受け取って写すだけ。
+// 残りの見積時間（PBI ごと・担当者別）と担当者別の完了件数は、ボードの PBI 行・担当者候補と同じ値を受け取って写すだけ。
 
 const canceled = (t) =>
   t.status === "見送り" ||
@@ -29,7 +29,7 @@ const people = (t) =>
  * @param {{lanes: any[], tasks: any[], points: (lane: any) => number|null|undefined,
  *   goal: (body: string) => string, sprint?: string, period?: string, at?: string,
  *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
- *     people: {login: string, name: string, value: {remaining: number, unestimated: number}|null}[]}}} input
+ *     people: {login: string, name: string, value: {remaining: number, unestimated: number, done?: number, tasks?: number}|null}[]}}} input
  */
 export function reviewModel({
   lanes,
@@ -143,9 +143,10 @@ const laneHoursText = (h) =>
   h
     ? `${hoursNumber(h.remaining)} / ${hoursNumber(h.total)}h${h.unestimated ? `（未見積 ${h.unestimated}件）` : ""}`
     : "—";
+// 完了件数（#76）は渡されたときだけ並べる。件数を受け取れない呼び出し元で 0/0 と断定しない。
 const personHoursText = (v) =>
   v
-    ? `残り ${hoursNumber(v.remaining)}h${v.unestimated ? `（未見積 ${v.unestimated}件）` : ""}`
+    ? `残り ${hoursNumber(v.remaining)}h${v.unestimated ? `（未見積 ${v.unestimated}件）` : ""}${finite(v.done) && finite(v.tasks) ? `・完了 ${v.done}/${v.tasks}件` : ""}`
     : "確認できません";
 const PEOPLE_NOTE = "複数担当の作業は各人に全量を数える";
 const tableHeads = (m) => [

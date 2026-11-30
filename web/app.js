@@ -693,6 +693,7 @@ function hoursOf(laneIds) {
 }
 // 担当者ごとの残りの見積時間（#52）。PBI 行と同じ対象・完了の定義で、管理中の PBI
 // （ページ外を含む。担当者の絞り込みと同じ範囲）の作業を数える。複数担当は各人に全量を数える。
+// done / tasks は同じ対象の完了件数 / 件数（まとめ用。候補の表示には使わない）。
 // 対象不明・値の未取得が 1 件でもある人は null（断定しない）。対象が無い人は入れない。
 function assigneeHours() {
   const result = new Map();
@@ -713,11 +714,22 @@ function assigneeHours() {
     for (const a of t.assignees) {
       if (!a?.login) continue;
       if (!result.has(a.login))
-        result.set(a.login, { remaining: 0, unestimated: 0 });
+        result.set(a.login, {
+          remaining: 0,
+          unestimated: 0,
+          done: 0,
+          tasks: 0,
+        });
       const value = result.get(a.login);
       if (value === null) continue;
-      if (!valid) result.set(a.login, null);
-      else if (t.estimateHours === null) value.unestimated++;
+      if (!valid) {
+        result.set(a.login, null);
+        continue;
+      }
+      // 完了件数は見積の有無に関わらず数える（レビュー用まとめの「完了 3/5件」、#76）。
+      value.tasks++;
+      if (completedTask(t)) value.done++;
+      if (t.estimateHours === null) value.unestimated++;
       else if (!completedTask(t)) value.remaining += t.estimateHours;
     }
   }
