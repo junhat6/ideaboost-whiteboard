@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { nextPatch, publishTag, TagConflict } from "./release-tag.mjs";
 
 const REPO = "junhat6/ideaboost-whiteboard";
 const TRUNK = "develop";
@@ -53,17 +54,33 @@ const gh = (...a) => run("gh", a);
 const ghJson = (...a) => JSON.parse(gh(...a) || "null");
 const isAncestor = (a, b) => run("git", ["merge-base", "--is-ancestor", a, b], { allowFail: true }) !== null;
 
+// origin の tag（fetch 済みの手元ではなく ls-remote で直接）を name → commit sha で返す。注釈付き tag は ^{} の commit を採る。
+function remoteTags() {
+  const tags = new Map();
+  for (const line of git("ls-remote", "--tags", "origin", "refs/tags/v*").split("\n").filter(Boolean)) {
+    const [sha, ref] = line.split("\t");
+    const name = ref.replace(/^refs\/tags\//, "");
+    if (name.endsWith("^{}")) tags.set(name.slice(0, -3), sha);
+    else if (!tags.has(name)) tags.set(name, sha);
+  }
+  return tags;
+}
+
+// 次の版を決めるときは origin の tag と GitHub Release の両方を見る（並行リリースとぶつからないように。#112）。
+function knownVersions() {
+  git("fetch", "-q", "--tags", "origin");
+  const releases = ghJson("release", "list", "--repo", REPO, "--json", "tagName", "-L", "200") || [];
+  return [...remoteTags().keys(), ...releases.map((r) => r.tagName)];
+}
+
 function nextVersion() {
   const explicit = option("--version");
   if (explicit) {
     if (!/^v\d+\.\d+\.\d+$/.test(explicit)) throw new Stop(12, `--version は vX.Y.Z 形式です: ${explicit}`);
-    if (git("tag", "-l", explicit)) throw new Stop(12, `tag ${explicit} は既にあります`);
+    if (knownVersions().includes(explicit)) throw new Stop(12, `tag ${explicit} は既にあります`);
     return explicit;
   }
-  const tags = git("tag", "-l", "v*.*.*", "--sort=-v:refname").split("\n").filter(Boolean);
-  if (!tags.length) return "v1.0.0";
-  const [major, minor, patch] = tags[0].slice(1).split(".").map(Number);
-  return `v${major}.${minor}.${patch + 1}`;
+  return nextPatch(knownVersions());
 }
 
 function commitsBetween(base, head) {
@@ -167,10 +184,24 @@ function syncTrunk(mainSha) {
   }
 }
 
+// 「既にある」で弾かれたことだけを区別し、それ以外の失敗はそのまま投げる。
+function alreadyExists(fn) {
+  try {
+    fn();
+    return "created";
+  } catch (error) {
+    if (/already[ _]exists/i.test(error.message)) return "exists";
+    throw error;
+  }
+}
+
 function tagAndPublish(mainSha, version, runId) {
   git("fetch", "-q", "--tags", "origin");
   const existing = git("tag", "--points-at", mainSha).split("\n").filter((t) => /^v\d/.test(t));
-  if (existing.length) return log(`${mainSha.slice(0, 7)} には既に ${existing.join(", ")} があります`);
+  if (existing.length) {
+    log(`${mainSha.slice(0, 7)} には既に ${existing.join(", ")} があります`);
+    return existing[0];
+  }
   const previous = git("tag", "-l", "v*.*.*", "--sort=-v:refname").split("\n").filter(Boolean)[0];
   const lines = commitsBetween(previous || `${mainSha}~1`, mainSha).filter((l) => !/ Release v\d/.test(l));
   // 公開リポジトリのため、本番 URL・個人情報は書かない（commit の件名だけ）。
@@ -180,9 +211,24 @@ function tagAndPublish(mainSha, version, runId) {
     previous ? `## ${previous} からの変更` : "## 変更",
     ...lines.map((l) => `- ${l}`),
   ].join("\n");
-  gh("release", "create", version, "--repo", REPO, "--target", mainSha, "--title", version, "--notes", notes);
+  // tag を先に force なしで push し、Release はその tag にだけ付ける（--verify-tag）。
+  // gh release create に tag 作成を任せると、同名の tag が別の sha に先にあったとき黙ってそちらに付くため。
+  const ops = {
+    tagSha: (name) => remoteTags().get(name) ?? null,
+    knownVersions,
+    pushTag: (name, sha) => alreadyExists(() => git("push", "-q", "origin", `${sha}:refs/tags/${name}`)),
+    createRelease: (name) => alreadyExists(() => gh("release", "create", name, "--repo", REPO, "--verify-tag", "--title", name, "--notes", notes)),
+  };
+  let tagged;
+  try {
+    tagged = publishTag({ version, mainSha, explicit: Boolean(option("--version")), ops, log });
+  } catch (error) {
+    if (error instanceof TagConflict) throw new Stop(12, error.message);
+    throw error;
+  }
   git("fetch", "-q", "--tags", "origin");
-  log(`tag ${version} と GitHub Release を作りました`);
+  log(`tag ${tagged} と GitHub Release を ${mainSha.slice(0, 7)} に付けました`);
+  return tagged;
 }
 
 async function main() {
@@ -248,9 +294,9 @@ async function main() {
   const mergeSha = git("rev-parse", `origin/${PROD}`);
   log(`main を ${mergeSha.slice(0, 7)} に進めました。配信を待ちます`);
   const runId = await watchMainRun(mergeSha);
-  tagAndPublish(mergeSha, version, runId);
+  const tagged = tagAndPublish(mergeSha, version, runId);
   syncTrunk(mergeSha);
-  log(`${version} を本番に出しました`);
+  log(`${tagged} を本番に出しました`);
 }
 
 main().catch((error) => {
