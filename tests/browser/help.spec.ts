@@ -13,6 +13,7 @@ test("help concentrates on non-obvious editing and status behavior", async ({
     "列とステータス",
     "チームの付箋を Issue にする",
     "デイリーで話す人を送る",
+    "昨日からの変化と停滞を見る",
     "PBI の優先順を並べ替える",
     "Demo goalを直したいとき",
   ]);

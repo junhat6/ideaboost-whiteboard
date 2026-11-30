@@ -5056,6 +5056,17 @@ main > #board-scroll {
   white-space: nowrap;
 }
 
+/* 停滞（#97）: 動いていないことの印なので、動いた印（accent）と色を分け、左の帯は付けない。
+   橙 #BC4C00 は白との比 5.03。dark では明るい橙にして読めるようにする。 */
+.task[data-daily-kind="stale"] .daily-cue {
+  color: var(--status-orange);
+  border-color: var(--status-orange);
+}
+[data-theme="dark"] .task[data-daily-kind="stale"] .daily-cue {
+  color: #ffa657;
+  border-color: #ffa657;
+}
+
 /* ボード全体の計画 SP と残りの見積時間（#61）。PBI 列の見出しで、件数の左に 1 行で置く。 */
 .board-head .cell > .board-totals {
   margin-left: auto;

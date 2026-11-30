@@ -1172,6 +1172,22 @@ const dailyDay = (day) =>
   typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)
     ? `${Number(day.slice(5, 7))}/${Number(day.slice(8))}`
     : "";
+// 停滞（#97）: Doing・Wait の列にあり、前の学校日から遡って STALE 学校日以上同じ Status の付箋。
+// サーバーは未完了の作業すべてを数えて返し、列（Doing・Wait だけ）はボードの表示で決める。
+const staleColumns = new Set(["Doing", "Wait"]);
+function dailyStaleOf(card) {
+  const stale = dailyData?.stale,
+    id = card.dataset.task;
+  // 前の学校日から動いた付箋は停滞と数えない（印と集計を食い違わせない）。
+  if (
+    !stale ||
+    !dailyData.changes ||
+    Object.hasOwn(dailyData.changes, id) ||
+    !staleColumns.has(card.closest(".task-cell")?.dataset.status)
+  )
+    return null;
+  return Object.hasOwn(stale, id) ? stale[id] : null;
+}
 function dailyAvailable() {
   return (
     !!adapter && !snapshotPending && state.scope?.estimateHoursField === true
@@ -1204,11 +1220,9 @@ function dailySummaryText() {
   if (!day) return "前日の観測なし";
   if (!dailyData.changes) return `${day} は未観測`;
   const counts = { moved: 0, completed: 0, added: 0 };
-  const shown = new Set(
-    [...$("#board").querySelectorAll("[data-task]")].map(
-      (card) => card.dataset.task,
-    ),
-  );
+  const cards = [...$("#board").querySelectorAll("[data-task]")];
+  const shown = new Set(cards.map((card) => card.dataset.task));
+  const stale = cards.filter((card) => dailyStaleOf(card)).length;
   for (const [id, change] of Object.entries(dailyData.changes))
     if (shown.has(id) && Object.hasOwn(counts, change.kind))
       counts[change.kind]++;
@@ -1221,6 +1235,7 @@ function dailySummaryText() {
     ["完了", counts.completed],
     ["追加", counts.added],
     ["コメント", comments],
+    ["停滞", stale],
   ]
     .filter(([, n]) => n)
     .map(([word, n]) => `${word}${n}`);
@@ -1260,6 +1275,7 @@ function paintDailyHighlights() {
     changes && Array.isArray(dailyData.comments) ? dailyData.comments : [],
   );
   const day = dailyDay(dailyData?.day);
+  const tasks = new Map(state.tasks.map((t) => [t.id, t]));
   for (const card of $("#board").querySelectorAll("[data-task]")) {
     const change =
       changes && Object.hasOwn(changes, card.dataset.task)
@@ -1308,6 +1324,22 @@ function paintDailyHighlights() {
       commentCue.title = commentLabel;
     }
     let cue = card.querySelector(".daily-cue:not(.daily-comment-cue)");
+    // 停滞は「動いた」印と重ならない（前の学校日と同じ Status のものだけ）。左の帯は付けない。
+    const stale = changes ? dailyStaleOf(card) : null;
+    if (stale) {
+      card.dataset.dailyKind = "stale";
+      if (!cue) {
+        cue = document.createElement("span");
+        cue.className = "daily-cue";
+        card.querySelector(".task-bottom > .person").after(cue);
+      }
+      const status = tasks.get(card.dataset.task)?.status ?? "同じ Status";
+      const label = `${status} のまま ${stale.days} 学校日（${dailyDay(stale.since)} の観測から変化なし）`;
+      cue.textContent = `停滞${stale.days}日`;
+      cue.setAttribute("aria-label", label);
+      cue.title = label;
+      continue;
+    }
     if (!kind) {
       delete card.dataset.dailyKind;
       cue?.remove();
@@ -1324,6 +1356,21 @@ function paintDailyHighlights() {
     cue.setAttribute("aria-label", label);
     cue.title = label;
   }
+}
+// 停滞の形が違えば印を出さない（Status の変化の印は残す）。
+function validStale(value) {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.values(value).every(
+      (v) =>
+        v &&
+        Number.isSafeInteger(v.days) &&
+        v.days > 0 &&
+        typeof v.since === "string",
+    )
+  );
 }
 async function loadDaily() {
   const epoch = ++dailyEpoch;
@@ -1351,7 +1398,12 @@ async function loadDaily() {
           data.daily.comments.some((id) => typeof id !== "string")))
     )
       result = { error: "前日の観測を読めません" };
-    else result = { ...data.daily, comments: data.daily.comments ?? null };
+    else
+      result = {
+        ...data.daily,
+        comments: data.daily.comments ?? null,
+        stale: validStale(data.daily.stale) ? data.daily.stale : null,
+      };
   } catch {
     result = { error: "前日の観測を読めません" };
   }
