@@ -10,6 +10,7 @@ import {
   validSchoolDays,
   completedBurnTask,
   previousSchoolDay,
+  dailyComments,
 } from "../worker/burndown.ts";
 function fixture(sourceOverride?: () => Promise<Response>) {
   let now = Date.parse("2026-10-27T14:00:00Z"),
@@ -43,6 +44,7 @@ function fixture(sourceOverride?: () => Promise<Response>) {
   const map = new Map<string, any>();
   let alarm = 0,
     reads = 0;
+  const options: unknown[] = [];
   const storage: any = {
     get: async (k: string | string[]) =>
       Array.isArray(k)
@@ -82,8 +84,9 @@ function fixture(sourceOverride?: () => Promise<Response>) {
   };
   const history = new BurnHistory(
     storage,
-    async () => {
+    async (option) => {
       reads++;
+      options.push(option);
       return sourceOverride
         ? sourceOverride()
         : Response.json(data, { status });
@@ -100,6 +103,7 @@ function fixture(sourceOverride?: () => Promise<Response>) {
     get reads() {
       return reads;
     },
+    options,
     set status(v: number) {
       status = v;
     },
@@ -781,4 +785,63 @@ test("途中で Sprint に入った作業は初日の記録と比べ、記録が
   result = await (await f.read()).json();
   assert.equal(result.entered.planDay, "2026-10-26");
   assert.equal(result.entered.baselineDay, "2026-10-27");
+});
+
+test("新しいコメントは前の学校日の最終観測より後の最終コメントだけ、読めなければ断定しない", () => {
+  const tasks: any[] = [
+    { id: "a", status: "作業中" },
+    { id: "b", status: "作業中" },
+    { id: "c", status: "作業中" },
+    { id: "x", status: "見送り" },
+  ];
+  const since = "2026-10-27T09:00:00Z";
+  assert.deepEqual(
+    dailyComments(
+      tasks,
+      {
+        a: "2026-10-27T09:00:01Z",
+        b: "2026-10-27T09:00:00Z",
+        c: null,
+        x: "2026-10-28T00:00:00Z",
+      },
+      since,
+    ),
+    ["a"],
+  );
+  // 1 件でも時刻が無い・観測が無い・読めないときは 0 件と断定しない。
+  assert.equal(dailyComments(tasks, { a: null, b: null }, since), null);
+  assert.equal(dailyComments(tasks, { a: null, b: null, c: null }, null), null);
+  assert.equal(dailyComments(tasks, null, since), null);
+});
+
+test("comments=1 の GET だけ最終コメントを頼み、コメント時刻は観測の記録を増やさない", async () => {
+  const f = fixture();
+  await f.read();
+  f.advance(86400000);
+  f.data.commentActivity = { a: f.data.observedAt, b: null };
+  let result: any = await (await f.read()).json();
+  assert.equal(Object.hasOwn(result.daily, "comments"), false);
+  assert.deepEqual(f.options, [undefined, undefined]);
+  const recorded = () =>
+    [...f.map.keys()].filter((k) => k.startsWith("observation:")).length;
+  const before = recorded();
+  f.advance(60000);
+  f.data.commentActivity = { a: f.data.observedAt, b: null };
+  result = await (
+    await f.history.fetch(
+      new Request("https://test/api/burndown?milestone=9&comments=1"),
+    )
+  ).json();
+  assert.deepEqual(f.options.at(-1), { comments: true });
+  assert.deepEqual(result.daily.comments, ["a"]);
+  // 署名にコメント時刻を入れないので、Status が同じなら観測は増えない。
+  assert.equal(recorded(), before);
+  // 形が壊れていれば null（「読めない」）。観測そのものは失敗させない。
+  f.advance(60000);
+  f.data.commentActivity = { a: "not-a-date", b: null };
+  const response = await f.history.fetch(
+    new Request("https://test/api/burndown?milestone=9&comments=1"),
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).daily.comments, null);
 });

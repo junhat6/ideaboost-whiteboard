@@ -243,10 +243,19 @@ export function createWorker(auth = authenticate, api = handleApi) {
             throw new AccessError(405, "method_not_allowed");
           const params = new URL(request.url).searchParams;
           let invalidKey = false;
-          params.forEach((_, key) => {
-            if (key !== "milestone") invalidKey = true;
+          // comments=1 はデイリーの強調（#81）が最終コメントの時刻も頼む印。GET だけ・値は 1 だけ。
+          params.forEach((value, key) => {
+            if (
+              key !== "milestone" &&
+              !(key === "comments" && value === "1" && !settings)
+            )
+              invalidKey = true;
           });
-          if (invalidKey || params.getAll("milestone").length > 1)
+          if (
+            invalidKey ||
+            params.getAll("milestone").length > 1 ||
+            params.getAll("comments").length > 1
+          )
             throw new AccessError(400, "invalid_query");
           if (!env.HISTORY || env.ESTIMATE_HOURS_READ_ENABLED !== "true")
             throw new AccessError(503, "estimate_hours_unavailable");

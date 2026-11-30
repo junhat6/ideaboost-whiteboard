@@ -152,7 +152,7 @@ function observationFixture({
   });
   return {
     ...upstream,
-    source: () => handler(req("/api/burndown"), config),
+    source: (path = "/api/burndown") => handler(req(path), config),
     board: () => handler(req(), config),
     catalogCalls: () =>
       upstream.calls.filter((call) =>
@@ -378,3 +378,34 @@ for (const privacy of ["catalog", "project-end", "hours-end"])
         : "scope_not_public",
     );
   });
+
+// #81: デイリーの強調だけが最終コメントの時刻を頼む。通常の観測の query と出力は変えない。
+test("comments=1 の観測だけ最終コメントの時刻を読み、1 件でも欠ければ null", async () => {
+  const at = "2026-10-28T00:30:00Z";
+  const withLast = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (typeof node.number === "number" && typeof node.title === "string")
+      node.lastComment = { nodes: [{ createdAt: at }] };
+    for (const value of Object.values(node)) withLast(value);
+  };
+  const plain = observationFixture({ rewrite: (_, body) => withLast(body) });
+  const normal = await (await plain.source()).json();
+  assert.equal(Object.hasOwn(normal, "commentActivity"), false);
+  assert.equal(
+    plain.calls.some((call) => call.parsed?.query?.includes("lastComment")),
+    false,
+  );
+  const read = await (await plain.source("/api/burndown?comments=1")).json();
+  assert.ok(read.tasks.length > 0);
+  assert.deepEqual(
+    read.commentActivity,
+    Object.fromEntries(read.tasks.map((task) => [task.id, at])),
+  );
+  assert.deepEqual(read.tasks, normal.tasks);
+  // GitHub が最終コメントを返さなかった（読めない）ときは 0 件と断定しない。
+  const missing = observationFixture();
+  const unread = await (
+    await missing.source("/api/burndown?comments=1")
+  ).json();
+  assert.equal(unread.commentActivity, null);
+});

@@ -273,5 +273,18 @@ test("学校日程POSTも固定path・Origin・rate後に既存History DOだけ�
     ).status,
     429,
   );
-  assert.equal(calls, 1);
+  // デイリーの強調（#81）の comments=1 は GET だけ・値は 1 だけ・1 回だけ。
+  for (const [suffix, method, status] of [
+    ["/api/burndown?comments=1", "GET", 200],
+    ["/api/burndown?milestone=9&comments=1", "GET", 200],
+    ["/api/burndown?comments=2", "GET", 400],
+    ["/api/burndown?comments=1&comments=1", "GET", 400],
+    ["/api/burndown/schedule?milestone=9&comments=1", "POST", 400],
+  ] as const)
+    assert.equal(
+      (await worker.fetch(request(suffix, method), bindings)).status,
+      status,
+      suffix,
+    );
+  assert.equal(calls, 3);
 });
