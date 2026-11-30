@@ -3046,12 +3046,19 @@ input[type="checkbox"] {
   font-weight: 600;
   color: var(--muted);
 }
+/* 列: # / PBI / 担当 / SP / 状態 / タスク完了 / 残り h。数字の列だけ折り返さない。 */
 .review-table td:nth-child(1),
-.review-table td:nth-child(3),
-.review-table td:nth-child(5),
-.review-table td:nth-child(6) {
+.review-table td:nth-child(4),
+.review-table td:nth-child(6),
+.review-table td:nth-child(7) {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+/* 担当は複数人でも PBI 名の幅を奪わないよう、名前の区切りで折り返す。 */
+.review-table .review-people-cell {
+  /* 表の自動幅では max-width が効かないので、幅の目安を width で渡す。 */
+  width: 160px;
+  overflow-wrap: anywhere;
 }
 .sprint-review-dialog .review-unset {
   color: var(--muted);

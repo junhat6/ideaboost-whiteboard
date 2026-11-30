@@ -87,7 +87,7 @@ test("unreadable SP is not counted as unset and keeps totals unasserted", () => 
     /- 計画: 確認できません（SP を確認できない PBI 1件・SP 未設定 1件）/,
   );
   assert.match(md, /- 今回のベロシティ（完了した PBI の SP）: 確認できません/);
-  assert.match(md, /\| #3 \| PBI 3 \| — \|/);
+  assert.match(md, /\| #3 \| PBI 3 \| — \| — \|/);
   assert.match(md, /#### #3 PBI 3（SP 確認できません）/);
   assert.doesNotMatch(reviewHtml(m), /計画: 3 SP/);
 });
@@ -131,7 +131,7 @@ test("markdown carries PBI numbers, SP, demo goals and the reasons people wrote"
   });
   assert.match(md, /^## Sprint 12 レビュー（11\/24–12\/2）/);
   assert.match(md, /前回のベロシティ: 8 SP/);
-  assert.match(md, /\| #12 \| 検索 \\\| 一覧 \| 5 \| 作業中 \| 0\/1 \|/);
+  assert.match(md, /\| #12 \| 検索 \\\| 一覧 \| — \| 5 \| 作業中 \| 0\/1 \|/);
   assert.match(md, /#### #12 検索 \| 一覧（5 SP）\n\n- 一覧で見られる/);
   assert.doesNotMatch(md, /内部メモ/);
   assert.match(
@@ -180,7 +180,7 @@ test("remaining hours per PBI and per person appear only when estimates are avai
   const without = reviewModel(base);
   assert.equal(without.hoursAvailable, false);
   const plain = reviewMarkdown(without);
-  assert.match(plain, /\| # \| PBI \| SP \| 状態 \| タスク完了 \|\n/);
+  assert.match(plain, /\| # \| PBI \| 担当 \| SP \| 状態 \| タスク完了 \|\n/);
   assert.doesNotMatch(plain, /担当者別|残り h/);
   assert.doesNotMatch(reviewHtml(without), /担当者別|残り h/);
 
@@ -205,12 +205,12 @@ test("remaining hours per PBI and per person appear only when estimates are avai
     ["b", "a", "c"],
   );
   const md = reviewMarkdown(m);
-  assert.match(md, /\| # \| PBI \| SP \| 状態 \| タスク完了 \| 残り h \|/);
+  assert.match(md, /\| # \| PBI \| 担当 \| SP \| 状態 \| タスク完了 \| 残り h \|/);
   assert.match(
     md,
-    /\| #1 \| PBI 1 \| 3 \| 作業中 \| 0\/1 \| 4 \/ 10\.5h（未見積 1件） \|/,
+    /\| #1 \| PBI 1 \| — \| 3 \| 作業中 \| 0\/1 \| 4 \/ 10\.5h（未見積 1件） \|/,
   );
-  assert.match(md, /\| #2 \| PBI 2 \| 3 \| 作業中 \| 0\/0 \| — \|/);
+  assert.match(md, /\| #2 \| PBI 2 \| — \| 3 \| 作業中 \| 0\/0 \| — \|/);
   assert.match(
     md,
     /### 担当者別の残り（見積）\n\n- 担当B: 残り 6\.25h（未見積 2件）\n- 担当A: 残り 2h\n- 担当C: 確認できません\n\n（複数担当の作業は各人に全量を数える）\n\n### 反省\n/,
@@ -296,4 +296,36 @@ test("saved review notes keep only manual previous velocity, drop emptied fields
   // 壊れた保存は空として扱う。
   for (const broken of [null, "x", { entries: "x" }, { entries: [null, 1] }])
     assert.equal(restoreNotes(broken, key(1)).reasons.size, 0);
+});
+
+// PBI 一覧の担当は PBI 自身の担当者を写すだけ。子 Task から推測せず、読めていない PBI を未割り当てと断定しない（#74）。
+test("PBI table carries the PBI's own assignees and never infers them from tasks", () => {
+  const m = reviewModel({
+    lanes: [
+      lane("p1", 1, {
+        assignees: [
+          { login: "a", name: "担当A" },
+          { login: "b|c", name: "" },
+        ],
+      }),
+      lane("p2", 2, { assignees: [] }),
+      lane("p3", 3),
+    ],
+    tasks: [task("t30", "p2"), task("t31", "p3")],
+    points: () => 1,
+    goal,
+  });
+  assert.deepEqual(
+    m.pbis.map((p) => p.people),
+    [["担当A", "b|c"], [], null],
+  );
+  const md = reviewMarkdown(m);
+  assert.match(md, /\| # \| PBI \| 担当 \| SP \| 状態 \| タスク完了 \|/);
+  assert.match(md, /\| #1 \| PBI 1 \| 担当A・b\\\|c \| 1 \|/);
+  assert.match(md, /\| #2 \| PBI 2 \| 未割り当て \| 1 \|/);
+  assert.match(md, /\| #3 \| PBI 3 \| — \| 1 \|/);
+  const html = reviewHtml(m);
+  assert.match(html, /<th>担当<\/th>/);
+  assert.match(html, /<td>PBI 1<\/td><td>担当A・b\|c<\/td><td>1<\/td>/);
+  assert.match(html, /<td>PBI 2<\/td><td>未割り当て<\/td>/);
 });

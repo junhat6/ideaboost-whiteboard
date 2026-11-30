@@ -58,8 +58,13 @@ test("review summary reads displayed PBIs, writes nothing to GitHub and copies H
     expect.arrayContaining(["text/plain", "text/html"]),
   );
   expect(copied.text).toContain(
-    "| #1 | チームのアイデアを共有して育てる 1 | 3 | 完了 | 4/17 |",
+    "| #1 | チームのアイデアを共有して育てる 1 | 検証担当者 | 3 | 完了 | 4/17 |",
   );
+  // 担当は PBI 自身の担当者（ボードの PBI 行と同じ）。画面とスライド用 HTML にも同じ値を出す（#74）。
+  await expect(dialog.locator('[data-review-pbi-people="p0"]')).toHaveText(
+    "検証担当者",
+  );
+  expect(copied.html).toContain("<th>担当</th>");
   expect(copied.text).toContain("前回のベロシティ: 11 SP");
   expect(copied.text).toContain("— 理由: 仕様の確認待ち");
   expect(copied.html).toContain("<table");
@@ -247,7 +252,7 @@ test("review summary counts off-page PBI points and never reports unreadable SP 
   await expect(stats).toContainText("19 SP");
   await expect(stats).toContainText("SP 未設定 1件");
   await expect(stats).not.toContainText("確認できません");
-  await expect(dialog.locator('[data-review-pbi="p4"] td').nth(2)).toHaveText(
+  await expect(dialog.locator('[data-review-pbi="p4"] td').nth(3)).toHaveText(
     "8",
   );
   await page.keyboard.press("Escape");
@@ -264,7 +269,7 @@ test("review summary counts off-page PBI points and never reports unreadable SP 
   await expect(
     dialog.locator(".review-stat").filter({ hasText: "今回のベロシティ" }),
   ).toContainText("確認できません");
-  await expect(dialog.locator('[data-review-pbi="p4"] td').nth(2)).toHaveText(
+  await expect(dialog.locator('[data-review-pbi="p4"] td').nth(3)).toHaveText(
     "—",
   );
   expect(f.posts()).toBe(before);
