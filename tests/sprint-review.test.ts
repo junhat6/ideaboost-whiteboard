@@ -11,6 +11,8 @@ import {
   reviewModel,
   savedNotesKey,
   storeNotes,
+  velocityBars,
+  velocityImageSvg,
 } from "../web/sprint-review.js";
 
 // スプリントレビューで読み上げる数字（ベロシティ・残タスク）の数え方を固定する。
@@ -702,4 +704,79 @@ test("board image draws every PBI row and column and counts omitted cards", () =
   assert.match(markup, />Doing {2}6</);
   assert.match(markup, />Done {2}1</);
   assert.match(markup, /fill="#9eccfa"/);
+});
+
+// ベロシティの推移の画像（#125）: 前回のベロシティと同じく、レビュー中の Sprint より前の終わった
+// Sprint を古い順に並べ、最後に今回（まとめの「今回のベロシティ」と同じ値）を置く。
+// 取得できない Sprint は棒を描かず、SP 未設定は件数で添え、0 や推測の値で埋めない。
+test("velocity image orders earlier sprints oldest first and never draws unreadable values as zero", () => {
+  const lanes = [
+    lane("p0", 1, { status: "完了" }),
+    lane("p1", 2, { status: "完了" }),
+    lane("p2", 3),
+  ];
+  const points = (l: any) => ({ p0: 5, p1: null, p2: 3 })[l.id as string];
+  const m = reviewModel({
+    lanes,
+    tasks: [],
+    points,
+    goal,
+    sprint: "Sprint 10",
+  });
+  const sprint = (n: number, velocity: number | null, unpointed = 0) => ({
+    number: n,
+    title: `Sprint ${n}`,
+    velocity,
+    pbis: 3,
+    unpointed,
+  });
+  const notes = {
+    reviewing: "Sprint 10",
+    velocity: {
+      state: "ok",
+      // サーバーは新しい順。レビュー中の Sprint 10 自身（期日当日）は前回に含めない。
+      sprints: [
+        sprint(10, 99),
+        sprint(9, 12, 1),
+        sprint(8, null),
+        sprint(7, 10),
+      ],
+    },
+  };
+  assert.deepEqual(velocityBars(m, notes), [
+    { title: "Sprint 7", value: 10, unpointed: 0, current: false },
+    { title: "Sprint 8", value: null, unpointed: 0, current: false },
+    { title: "Sprint 9", value: 12, unpointed: 1, current: false },
+    { title: "Sprint 10", value: 5, unpointed: 1, current: true },
+  ]);
+  const { markup, width, height } = velocityImageSvg(m, notes);
+  assert.equal(width, 960);
+  assert.equal(height, 540);
+  assert.equal(markup.match(/data-velocity-bar=/g)?.length, 4);
+  assert.equal(markup.match(/<rect x=/g)?.length, 3);
+  assert.match(markup, />10 SP</);
+  assert.match(markup, />12 SP</);
+  assert.match(markup, />5 SP</);
+  assert.doesNotMatch(markup, />99 SP</);
+  assert.doesNotMatch(markup, />0 SP</);
+  assert.match(markup, />取得できません</);
+  assert.match(markup, />SP 未設定 1件</);
+  assert.match(markup, />今回・SP 未設定 1件</);
+  assert.match(markup, /data-current="true"/);
+
+  // 読めないときは終わった Sprint を描かず、SP を確認できない今回も 0 にしない。
+  const unknown = reviewModel({
+    lanes,
+    tasks: [],
+    points: () => undefined,
+    goal,
+  });
+  assert.deepEqual(
+    velocityBars(unknown, { velocity: { state: "unavailable" } }),
+    [{ title: "今回", value: null, unpointed: 0, current: true }],
+  );
+  assert.match(
+    velocityImageSvg(unknown, { velocity: { state: "unavailable" } }).markup,
+    />確認できません</,
+  );
 });

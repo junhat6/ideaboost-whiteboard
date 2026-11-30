@@ -1206,3 +1206,171 @@ export function boardImageSvg(m, tasks, { columns, column }) {
   );
   return { markup: out.join(""), width: W, height: H };
 }
+
+// ベロシティの推移の画像（#125）。スライドの「前回と今回のベロシティ」を表計算で描き直さずに貼るため、
+// 前回のベロシティと同じ選び方の終わった Sprint（レビュー中の Sprint より前）を古い順に、最後に今回を並べた棒グラフ。
+// 値は既に読んだものだけを使い、取得できない・SP 未設定を 0 や推測で埋めない。白地の明るい配色（ボード画像と同じ）。
+export const VELOCITY_IMAGE_WIDTH = 960;
+export const VELOCITY_IMAGE_HEIGHT = 540;
+const velocityPalette = { past: "#8aa4d6", current: "#3159c9" };
+
+/**
+ * 棒の並び（古い順、最後が今回）。前回のベロシティ（lastSprint）と同じく、レビュー中の Sprint より前だけを使う。
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {{reviewing?: string, velocity: {state: string, sprints?: any[]}}} notes
+ * @returns {{title: string, value: number|null, unpointed: number, current: boolean}[]}
+ */
+export function velocityBars(m, notes) {
+  const { state, sprints = [] } = notes.velocity;
+  const reviewing = notes.reviewing || "";
+  const index =
+    state === "ok"
+      ? sprints.findIndex((s) => reviewing && s.title === reviewing)
+      : -1;
+  const past = (state === "ok" ? sprints.slice(index + 1) : [])
+    .map((s) => ({
+      title: String(s.title ?? ""),
+      value: finite(s.velocity) ? s.velocity : null,
+      unpointed: finite(s.unpointed) ? s.unpointed : 0,
+      current: false,
+    }))
+    .reverse();
+  const unpointed = m.spKnown
+    ? m.pbis.filter((p) => p.done && p.sp === null).length
+    : 0;
+  return [
+    ...past,
+    {
+      title: m.sprint || "今回",
+      value: m.spKnown ? m.completedSp : null,
+      unpointed,
+      current: true,
+    },
+  ];
+}
+
+/**
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {{reviewing?: string, velocity: {state: string, sprints?: any[]}}} notes
+ * @returns {{markup: string, width: number, height: number}}
+ */
+export function velocityImageSvg(m, notes) {
+  const W = VELOCITY_IMAGE_WIDTH,
+    H = VELOCITY_IMAGE_HEIGHT,
+    left = 72,
+    right = 40,
+    top = 120,
+    bottom = 100,
+    base = H - bottom,
+    plot = base - top;
+  const bars = velocityBars(m, notes);
+  const known = bars.map((b) => b.value).filter(finite);
+  // 目盛りは 5 刻みの切りのよい上限にする（全部 0 や取得できないときも軸は描く）。
+  const max = Math.max(5, Math.ceil(Math.max(0, ...known) / 5) * 5);
+  const step = max <= 20 ? 5 : max <= 50 ? 10 : Math.ceil(max / 5 / 5) * 5;
+  const text = (x, y, size, weight, fill, value, extra = "") =>
+    `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}" font-family="sans-serif"${extra}>${xml(value)}</text>`;
+  const middle = ' text-anchor="middle"';
+  const slot = (W - left - right) / bars.length,
+    barWidth = Math.min(140, slot * 0.56);
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="${boardPalette.background}"/>`,
+    text(
+      left - 48,
+      44,
+      26,
+      700,
+      boardPalette.ink,
+      `ベロシティ${m.sprint ? `（${m.sprint}まで）` : ""}`,
+    ),
+    text(
+      left - 48,
+      78,
+      16,
+      400,
+      boardPalette.muted,
+      "完了した PBI の Story points の合計",
+    ),
+  ];
+  for (let v = 0; v <= max; v += step) {
+    const y = base - (plot * v) / max;
+    out.push(
+      `<line x1="${left}" x2="${W - right}" y1="${y}" y2="${y}" stroke="${boardPalette.line}" stroke-width="1"/>`,
+      text(
+        left - 10,
+        y + 5,
+        14,
+        400,
+        boardPalette.muted,
+        String(v),
+        ' text-anchor="end"',
+      ),
+    );
+  }
+  bars.forEach((b, i) => {
+    const cx = left + slot * i + slot / 2;
+    const fill = b.current ? velocityPalette.current : velocityPalette.past;
+    out.push(
+      `<g data-velocity-bar="${i}"${b.current ? ' data-current="true"' : ""}>`,
+    );
+    if (b.value === null)
+      out.push(
+        text(
+          cx,
+          base - 14,
+          16,
+          700,
+          boardPalette.muted,
+          b.current ? "確認できません" : "取得できません",
+          middle,
+        ),
+      );
+    else {
+      const h = (plot * b.value) / max;
+      out.push(
+        `<rect x="${cx - barWidth / 2}" y="${base - h}" width="${barWidth}" height="${h}" rx="3" fill="${fill}"/>`,
+        text(
+          cx,
+          base - h - 12,
+          22,
+          700,
+          boardPalette.ink,
+          `${b.value} SP`,
+          middle,
+        ),
+      );
+    }
+    out.push(
+      text(
+        cx,
+        base + 30,
+        17,
+        700,
+        boardPalette.ink,
+        fit(b.title, slot - 16, 17).line,
+        middle,
+      ),
+      text(
+        cx,
+        base + 56,
+        14,
+        b.current ? 700 : 400,
+        b.current ? velocityPalette.current : boardPalette.muted,
+        [
+          b.current && b.title !== "今回" ? "今回" : "",
+          b.unpointed ? `SP 未設定 ${b.unpointed}件` : "",
+        ]
+          .filter(Boolean)
+          .join("・"),
+        middle,
+      ),
+      "</g>",
+    );
+  });
+  out.push(
+    `<line x1="${left}" x2="${W - right}" y1="${base}" y2="${base}" stroke="${boardPalette.muted}" stroke-width="1.5"/>`,
+    "</svg>",
+  );
+  return { markup: out.join(""), width: W, height: H };
+}
