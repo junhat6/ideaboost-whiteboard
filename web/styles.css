@@ -5297,3 +5297,40 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .detail-dialog.view-only .detail-footer {
   display: none;
 }
+
+/* 全画面で発表する PBI の 1 行を大きくする（#101）。発表していない行は題だけの細い帯にし、
+   並び順と次に話す PBI が見えるよう残す。動きは付けない（reduced-motion でも同じ見え方）。 */
+.present-toggle[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--selected);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+#board.presenting .board-row.is-collapsed .cell {
+  padding-block: 0;
+  justify-content: center;
+}
+#board.presenting .board-row.is-collapsed .pbi-cell > :not(.pbi-title),
+#board.presenting .board-row.is-collapsed .task-cell > *,
+#board.presenting .board-row.is-collapsed .goal-cell > * {
+  display: none;
+}
+#board.presenting .board-row.is-collapsed .pbi-title {
+  max-width: 100%;
+  padding-block: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#board.presenting .board-row.is-collapsed .pbi-title-text {
+  max-height: none !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#board.presenting .board-row.is-presented .pbi-cell {
+  box-shadow: inset 4px 0 0 var(--accent);
+}

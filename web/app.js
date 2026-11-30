@@ -72,6 +72,9 @@ let state = clone(initial),
   snapshotPending = false,
   highlightUnestimated = false,
   unestimatedScope = null,
+  // 全画面で発表している PBI（#101）。null は発表していない。presentAnchor は発表前のページの目印。
+  presentLane = null,
+  presentAnchor = null,
   // デイリー用: 前の学校日の最終観測からの変化。切替を押したときだけ読み、初期は OFF。
   highlightDaily = false,
   dailyScope = null,
@@ -115,7 +118,9 @@ const DISPLAY_KEY = "idea-boost-whiteboard-display-v1",
   DISPLAY_V2_KEY = "idea-boost-whiteboard-display-v2",
   ROWS_KEY = "idea-boost-whiteboard-rows-v1",
   RECENT_CLOSED_KEY = "idea-boost-whiteboard-recent-closed-v1",
-  DEFAULT_ROWS = 6;
+  DEFAULT_ROWS = 6,
+  // 発表中、発表していない行を題だけの帯にするときの高さ（px）。
+  PRESENT_STRIP = 40;
 const displaySelections = new Map(),
   displayLayouts = new Map();
 // Opt-in per browser: closed PBIs leave view 16, but sprint reviews need them.
@@ -1849,6 +1854,15 @@ function render() {
   toolbarSelects?.sync();
   const displayed = selectedLanes(),
     layout = displayLayout();
+  // 発表中（#101）は、発表している PBI のあるページを映す。PBI が表示から外れたら発表をやめる。
+  if (
+    presentLane &&
+    (!viewOnly() || !displayed.some((l) => l.id === presentLane))
+  )
+    stopPresenting(false);
+  const present = presentLane;
+  if (present) layout.anchorId = present;
+  syncPresentToggle();
   $("#choose-pbis").textContent = `▦ ${displayed.length} PBI`;
   $("#choose-pbis").disabled = pending || loading || editMode;
   syncRowsControl(layout);
@@ -1859,9 +1873,13 @@ function render() {
     pages = Math.max(1, Math.ceil(displayed.length / maxRows));
   page = paging.currentPage;
   const lanes = displayed.slice(page * maxRows, (page + 1) * maxRows),
-    overview = layout.value === "all" && displayed.length > DEFAULT_ROWS,
+    overview =
+      !present && layout.value === "all" && displayed.length > DEFAULT_ROWS,
     boardHeight = overview ? Math.max(height, 44 + lanes.length * 80) : height,
-    rowHeight = (boardHeight - 44) / Math.max(1, lanes.length),
+    // 発表中は、ほかの行を題だけの細い帯にし、残りの高さを発表している 1 行へ渡す。
+    rowHeight = present
+      ? Math.max(80, boardHeight - 44 - (lanes.length - 1) * PRESENT_STRIP)
+      : (boardHeight - 44) / Math.max(1, lanes.length),
     capacity = overview ? 2 : 4;
   const board = $("#board"),
     scroll = $("#board-scroll");
@@ -1872,6 +1890,10 @@ function render() {
   if (!overview) scroll.scrollTop = 0;
   board.style.setProperty("--rows", Math.max(1, lanes.length));
   board.style.setProperty("--row-height", `${rowHeight}px`);
+  board.classList.toggle("presenting", !!present);
+  board.style.gridTemplateRows = present
+    ? `44px ${lanes.map((l) => (l.id === present ? "minmax(0, 1fr)" : `${PRESENT_STRIP}px`)).join(" ")}`
+    : "";
   board.classList.toggle("compact", rowHeight < 190);
   board.classList.toggle("dense", rowHeight < 80);
   $("#page-info").textContent =
@@ -1920,7 +1942,12 @@ function render() {
             (t) => t.lane === l.id && t.status !== "見送り",
           ),
           done = all.filter((t) => t.status === "完了").length;
-        return `<div class="board-row" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
+        const presentClass = !present
+          ? ""
+          : l.id === present
+            ? ' is-presented" aria-current="true'
+            : " is-collapsed";
+        return `<div class="board-row${presentClass}" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -5858,6 +5885,111 @@ function handleAssigneeShortcut(e) {
   );
 }
 document.addEventListener("keydown", handleAssigneeShortcut);
+// 全画面で発表する PBI の 1 行を大きくし、↓↑ で送る（#101、#19 案 C）。表示だけで GitHub へは
+// 書かず、読み取りも増やさない。全画面（閲覧モード）の間だけ使え、抜けると元の見え方に戻る。
+function syncPresentToggle() {
+  const button = $("#present");
+  button.hidden = !viewOnly();
+  button.setAttribute("aria-pressed", String(!!presentLane));
+}
+function presentAnnouncement() {
+  const lanes = selectedLanes(),
+    index = lanes.findIndex((l) => l.id === presentLane),
+    lane = lanes[index];
+  if (!lane) return "";
+  const number = Number.isSafeInteger(lane.number) ? `#${lane.number} ` : "";
+  return `発表: ${number}${lane.title}（${index + 1}/${lanes.length}）`;
+}
+// rerender=false は render() の中から呼ぶとき（描き直しは呼び出し元が続けて行う）。
+function stopPresenting(rerender = true) {
+  if (!presentLane) return;
+  presentLane = null;
+  const layout = displayLayout();
+  if (presentAnchor) {
+    layout.anchorId = presentAnchor.id;
+    layout.anchorIndex = presentAnchor.index;
+  }
+  presentAnchor = null;
+  if (rerender) render();
+  else syncPresentToggle();
+}
+function startPresenting() {
+  const lanes = selectedLanes();
+  if (!viewOnly() || !adapter || !lanes.length) return false;
+  const layout = displayLayout(),
+    onBoard = [...document.querySelectorAll("#board [data-pbi-row]")].map(
+      (row) => row.dataset.pbiRow,
+    ),
+    focusedRow = document.activeElement
+      ?.closest?.(".board-row")
+      ?.querySelector("[data-pbi-row]")?.dataset.pbiRow;
+  // 話し始めの行: フォーカスのある PBI、無ければ映っているページの先頭。
+  const first =
+    [focusedRow, ...onBoard].find((id) => lanes.some((l) => l.id === id)) ||
+    lanes[0].id;
+  presentAnchor = { id: layout.anchorId, index: layout.anchorIndex };
+  presentLane = first;
+  render();
+  announce(presentAnnouncement());
+  return true;
+}
+function stepPresenting(direction) {
+  const lanes = selectedLanes(),
+    index = lanes.findIndex((l) => l.id === presentLane),
+    next = index + direction;
+  if (index < 0) return;
+  // 最後の次・最初の前は回り込まずに止まる（話し終えたと分かるように）。
+  if (next < 0 || next >= lanes.length) {
+    announce(direction > 0 ? "発表: 最後の PBI です" : "発表: 最初の PBI です");
+    return;
+  }
+  presentLane = lanes[next].id;
+  const board = $("#board"),
+    hadFocus = board.contains(document.activeElement);
+  render();
+  // 畳んだ行の中にあったフォーカスは消えるので、ボードへ戻してキー操作を続けられるようにする。
+  if (hadFocus && !board.contains(document.activeElement))
+    board.focus({ preventScroll: true });
+  announce(presentAnnouncement());
+}
+$("#present").onclick = () => {
+  if (presentLane) stopPresenting();
+  else startPresenting();
+};
+function handlePresentShortcut(e) {
+  const key = e.key?.toLowerCase();
+  const toggle = key === "s",
+    step = !!presentLane && (key === "arrowdown" || key === "arrowup");
+  if (
+    (!toggle && !step) ||
+    e.defaultPrevented ||
+    e.repeat ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey ||
+    e.isComposing ||
+    composing ||
+    commentComposing ||
+    dragged ||
+    !viewOnly()
+  )
+    return;
+  const writing = (node) =>
+    node?.closest?.(
+      'input,textarea,select,option,[role="combobox"],[role="textbox"],[role="slider"],[role="spinbutton"],[contenteditable],.cm-editor',
+    );
+  if (writing(e.target) || writing(document.activeElement)) return;
+  const overlays = document.querySelectorAll(
+    'dialog[open],[popover]:popover-open,[data-toolbar-popover]:not([hidden]),[role="dialog"],[role="menu"],[role="listbox"]',
+  );
+  if ([...overlays].some((el) => !el.hidden && el.getClientRects().length))
+    return;
+  e.preventDefault();
+  if (toggle) $("#present").click();
+  else stepPresenting(key === "arrowdown" ? 1 : -1);
+}
+document.addEventListener("keydown", handlePresentShortcut);
 document.addEventListener("fullscreenchange", () => {
   $("#fullscreen").setAttribute(
     "aria-pressed",
@@ -5866,6 +5998,8 @@ document.addEventListener("fullscreenchange", () => {
   $("#fullscreen").title = document.fullscreenElement
     ? "全画面を終了（F）"
     : "全画面（F）";
+  // 全画面を抜けたら発表もやめ、元の「6 行・4 枚/セル」の見え方とページへ戻す（#101）。
+  if (!document.fullscreenElement) stopPresenting(false);
   render();
   // 詳細を開いたまま全画面を抜けた・入ったときも、閲覧モードの表示を合わせる（下書きは保つ）。
   if ($("#details").open) syncEditorControls();

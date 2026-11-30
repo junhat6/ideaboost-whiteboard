@@ -83,42 +83,46 @@ test("長い PBI タイトルと担当者・進捗・見積が重ならない", 
   await page.reload();
   await expect(page.locator(".pbi-title")).toHaveCount(6);
   await expect(hours(page, "p0")).toHaveText("残り 144h / 192h · 未見積 1件");
-  const boxes = await page.locator('[data-pbi-row="p0"]').evaluate((cell) => {
-    const rect = (n: Element | null) => n!.getBoundingClientRect();
-    const own = rect(cell);
-    return {
-      cell: { left: own.left, right: own.right, bottom: own.bottom },
-      parts: [
-        ".pbi-title",
-        ".pbi-assignees",
-        ".progress-track",
-        ".lane-hours",
-      ].map((s) => {
-        const r = rect(cell.querySelector(s));
-        return {
-          s,
-          left: r.left,
-          right: r.right,
-          top: r.top,
-          bottom: r.bottom,
-          width: r.width,
-        };
-      }),
-    };
-  });
-  const [title, assignee, track, label] = boxes.parts;
-  for (const p of boxes.parts) {
-    expect(p.left, p.s).toBeGreaterThanOrEqual(boxes.cell.left - 0.5);
-    expect(p.right, p.s).toBeLessThanOrEqual(boxes.cell.right + 0.5);
-    expect(p.bottom, p.s).toBeLessThanOrEqual(boxes.cell.bottom + 0.5);
-  }
-  // 見積はタイトル・担当者の下に置き、進捗バーを潰さない（入らなければ次の行へ）。
-  expect(label.top).toBeGreaterThanOrEqual(assignee.bottom - 0.5);
-  expect(label.top).toBeGreaterThanOrEqual(title.bottom - 0.5);
-  expect(label.top >= track.bottom - 0.5 || label.left >= track.right).toBe(
-    true,
-  );
-  expect(track.width).toBeGreaterThanOrEqual(64);
+  // タイトルの縮小などで再描画している途中に測ると進捗バーが 0 幅に見えるため、
+  // 配置の判定は描画が落ち着くまで待って行う（main の CI で一度 0 を測った）。
+  await expect(async () => {
+    const boxes = await page.locator('[data-pbi-row="p0"]').evaluate((cell) => {
+      const rect = (n: Element | null) => n!.getBoundingClientRect();
+      const own = rect(cell);
+      return {
+        cell: { left: own.left, right: own.right, bottom: own.bottom },
+        parts: [
+          ".pbi-title",
+          ".pbi-assignees",
+          ".progress-track",
+          ".lane-hours",
+        ].map((s) => {
+          const r = rect(cell.querySelector(s));
+          return {
+            s,
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+            width: r.width,
+          };
+        }),
+      };
+    });
+    const [title, assignee, track, label] = boxes.parts;
+    for (const p of boxes.parts) {
+      expect(p.left, p.s).toBeGreaterThanOrEqual(boxes.cell.left - 0.5);
+      expect(p.right, p.s).toBeLessThanOrEqual(boxes.cell.right + 0.5);
+      expect(p.bottom, p.s).toBeLessThanOrEqual(boxes.cell.bottom + 0.5);
+    }
+    // 見積はタイトル・担当者の下に置き、進捗バーを潰さない（入らなければ次の行へ）。
+    expect(label.top).toBeGreaterThanOrEqual(assignee.bottom - 0.5);
+    expect(label.top).toBeGreaterThanOrEqual(title.bottom - 0.5);
+    expect(label.top >= track.bottom - 0.5 || label.left >= track.right).toBe(
+      true,
+    );
+    expect(track.width).toBeGreaterThanOrEqual(64);
+  }).toPass({ timeout: 5000 });
 });
 
 // ボード全体の計画 SP と残り h（#61）。PBI 列の見出しに、表示中の PBI 全体を合計して出す。
