@@ -109,6 +109,12 @@ export async function setup(
       return velocity.status === 200
         ? route.fulfill({ json: velocity.json })
         : route.fulfill({ status: velocity.status, json: velocity.json });
+    // 記録が無い既定（まとめは起票日時だけで数える）。記録を使う試験は setup の後に route を足す。
+    if (p === "/api/burndown" && route.request().method() === "GET")
+      return route.fulfill({
+        status: 404,
+        json: { error: "sprint_unavailable" },
+      });
     if (p.endsWith("/comments") && route.request().method() === "GET")
       return route.fulfill({ json: { comments: [], nextPage: null } });
     if (p.endsWith("/pull-requests") && route.request().method() === "GET")

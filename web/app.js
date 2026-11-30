@@ -5768,6 +5768,55 @@ function reviewHours() {
     })),
   };
 }
+// 途中で Sprint に入ったタスク（#85）。バーンダウンと同じ読み取り（観測の記録と公開確認）を使い、
+// 新しい GitHub 読み取り経路は作らない。まとめの現在 Sprint と同じ Sprint の記録だけ使い、
+// 読めない・合わないときは null（まとめは起票日時だけの数え方に戻る）。成功は 5 分だけ使い回す。
+let reviewEntered = { adapter: null, sprint: "", until: 0, value: null };
+async function loadReviewEntered(sprint) {
+  const source = adapter;
+  if (!source || !sprint.since || !sprint.sprint) return null;
+  if (
+    reviewEntered.adapter === source &&
+    reviewEntered.sprint === sprint.sprint &&
+    Date.now() < reviewEntered.until
+  )
+    return reviewEntered.value;
+  let value = null;
+  try {
+    const response = await fetch("api/burndown", { cache: "no-store" });
+    const data = await response.json().catch(() => ({}));
+    const entered = data?.entered,
+      title = Array.isArray(data?.milestones)
+        ? data.milestones.find((m) => m?.number === data.milestone)?.title
+        : null;
+    if (
+      response.ok &&
+      data?.ok === true &&
+      title === sprint.sprint &&
+      entered &&
+      Array.isArray(entered.ids) &&
+      entered.ids.every((id) => typeof id === "string") &&
+      typeof entered.planDay === "string" &&
+      typeof entered.baselineDay === "string"
+    )
+      value = {
+        ids: entered.ids,
+        planDay: entered.planDay,
+        baselineDay: entered.baselineDay,
+      };
+  } catch {
+    value = null;
+  }
+  if (source !== adapter) return null;
+  if (value)
+    reviewEntered = {
+      adapter: source,
+      sprint: sprint.sprint,
+      until: Date.now() + 5 * 60000,
+      value,
+    };
+  return value;
+}
 async function openSprintReview() {
   if (document.querySelector("dialog[open]") || dragged) return;
   const button = $("#sprint-review");
@@ -5789,7 +5838,7 @@ async function openSprintReview() {
     );
   }
   const fetched = state.fetchedAt || lastReceivedAt;
-  reviewModel = reviewModule.reviewModel({
+  const reviewInput = {
     lanes: selectedLanes(),
     tasks: state.tasks,
     points: reviewStoryPoints,
@@ -5797,7 +5846,8 @@ async function openSprintReview() {
     ...sprint,
     at: fetched || "",
     hours: reviewHours(),
-  });
+  };
+  reviewModel = reviewModule.reviewModel(reviewInput);
   const lanes = reviewModel.pbis.length;
   $("#sprint-review-scope").textContent = [
     [reviewModel.sprint, reviewModel.period].filter(Boolean).join(" "),
@@ -5810,19 +5860,30 @@ async function openSprintReview() {
   $("#sprint-review-status").textContent = "";
   reviewNotes.reviewing = reviewModel.sprint;
   reviewModule.renderReview($("#sprint-review-body"), reviewModel, reviewNotes);
-  const velocity = loadReviewVelocity();
+  const velocity = loadReviewVelocity(),
+    entered = reviewModel.added ? loadReviewEntered(sprint) : null;
   reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
   $("#sprint-review-copy").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
   const model = reviewModel;
-  await velocity;
-  if (model === reviewModel && $("#sprint-review-dialog").open)
-    reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
+  const [, recorded] = await Promise.all([velocity, entered]);
+  if (model !== reviewModel || !$("#sprint-review-dialog").open) return;
+  reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
+  // 記録が届いたら、コピーの元（reviewModel）と画面の 1 行を同じ数え方に揃える。
+  // 同じ model を書き換え、途中のコピーの完了表示を取り消さない。
+  if (recorded) {
+    model.added = reviewModule.reviewModel({
+      ...reviewInput,
+      entered: recorded,
+    }).added;
+    reviewModule.renderAdded($("#sprint-review-body"), model);
+  }
 }
 // 公開範囲の失効時は、まとめの表示も書きかけの理由・反省も残さない。
 function clearSprintReview() {
   reviewModel = null;
+  reviewEntered = { adapter: null, sprint: "", until: 0, value: null };
   reviewNotesKey = "";
   reviewSavedKey = "";
   try {
