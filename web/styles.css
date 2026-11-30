@@ -3059,6 +3059,13 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
 }
+/* 画像コピー（ボード・ベロシティ・PBI 一覧）は見出しの下に 1 行で並べ、見出しと「×」を押し出さない。 */
+.review-image-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
 .review-actions .primary {
   padding: 6px 16px;
   font-size: 14px;

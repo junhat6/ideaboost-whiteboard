@@ -4,6 +4,7 @@ import {
   BOARD_IMAGE_CELL,
   SAVED_NOTES_LIMIT,
   boardImageSvg,
+  pbiTableImageSvg,
   carriedChange,
   restoreNotes,
   reviewHtml,
@@ -779,4 +780,74 @@ test("velocity image orders earlier sprints oldest first and never draws unreada
     velocityImageSvg(unknown, { velocity: { state: "unavailable" } }).markup,
     />確認できません</,
   );
+});
+
+// PBI 一覧の表画像（#137）: Markdown の PBI 一覧と同じ PBI・同じ SP を同じ順に描き、完了した SP の合計を添える。
+// SP 未設定は「未設定」と出して合計に数えず、長い題は「…」で切って表の幅に収める。
+test("PBI table image lists the same PBIs and SP as the Markdown table and sums only set SP", () => {
+  const long = "とても長い題".repeat(30);
+  const lanes = [
+    lane("p0", 1, { status: "完了" }),
+    lane("p1", 2, { status: "完了" }),
+    lane("p2", 3, { title: long }),
+    lane("p3", 4, { status: "見送り" }),
+    lane("p4", 5, { title: "<A&B>" }),
+  ];
+  const points = (l: any) =>
+    ({ p0: 5, p1: null, p2: 3, p3: 2, p4: 1 })[l.id as string];
+  const m = reviewModel({
+    lanes,
+    tasks: [],
+    points,
+    goal,
+    sprint: "Sprint 10",
+  });
+  const { markup, width, height } = pbiTableImageSvg(m);
+  assert.equal(width, 1200);
+  assert.match(markup, new RegExp(`viewBox="0 0 ${width} ${height}"`));
+  const rows = [
+    ...markup.matchAll(
+      /data-pbi-row="\d+" data-number="(\d*)" data-sp="([^"]*)" data-state="([^"]*)"/g,
+    ),
+  ].map(([, n, sp, state]) => ({ n, sp, state }));
+  // Markdown の表の行（# と SP の列）と同じ集合・同じ順。
+  const md = reviewMarkdown(m)
+    .split("### PBI 一覧")[1]
+    .split("###")[0]
+    .split("\n")
+    .filter((l) => /^\| #\d/.test(l))
+    .map((l) => l.split(" | "))
+    .map((c) => ({ n: c[0].replace("| #", ""), sp: c[3] }));
+  assert.deepEqual(
+    rows.map(({ n, sp }) => ({ n, sp })),
+    md,
+  );
+  assert.deepEqual(rows, [
+    { n: "1", sp: "5", state: "完了" },
+    { n: "2", sp: "未設定", state: "完了" },
+    { n: "3", sp: "3", state: "未完" },
+    { n: "4", sp: "2", state: "見送り" },
+    { n: "5", sp: "1", state: "未完" },
+  ]);
+  // 完了した SP の合計は SP のある完了 PBI だけ（未設定・見送りを数えない）。
+  assert.match(
+    markup,
+    /data-pbi-total="">完了した SP の合計: 5 SP（計画 9 SP）</,
+  );
+  assert.match(markup, />SP 未設定 1件は合計に数えない</);
+  assert.match(markup, />&lt;A&amp;B&gt;</);
+  // 長い題は「…」で切り、題の欄（幅 1200 − 余白と他の列）を超えない。
+  const title = [...markup.matchAll(/data-pbi-title="">([^<]*)</g)][2][1];
+  assert.ok(title.endsWith("…"), title);
+  assert.ok([...title].length * 18 <= 1200 - 64 - 100 - 130 - 130, title);
+
+  // SP を確認できない PBI があれば合計を数字で断定しない。
+  const unknown = pbiTableImageSvg(
+    reviewModel({ lanes, tasks: [], points: () => undefined, goal }),
+  ).markup;
+  assert.match(
+    unknown,
+    /data-pbi-total="">完了した SP の合計: 確認できません</,
+  );
+  assert.match(unknown, />SP を確認できない PBI 4件は合計に数えない</);
 });
