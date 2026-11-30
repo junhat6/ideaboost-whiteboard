@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  BOARD_IMAGE_CELL,
   SAVED_NOTES_LIMIT,
+  boardImageSvg,
   carriedChange,
   restoreNotes,
   reviewHtml,
@@ -659,4 +661,45 @@ test("sprint goal sits before the PBI list in both copies and is omitted when un
   const unknown = reviewModel(base);
   assert.doesNotMatch(reviewMarkdown(unknown), /Sprint の目標/);
   assert.doesNotMatch(reviewHtml(unknown), /Sprint の目標/);
+});
+
+// ボードの画像（#118）: まとめと同じ PBI の行 × ボードの 4 列を 1 枚に描き、4 枚を超えるセルは
+// 先頭 3 件と「ほか N件」にして、何件省いたかを読めるようにする。見送りの作業は列に無いので描かない。
+test("board image draws every PBI row and column and counts omitted cards", () => {
+  const columns = ["ToDo", "Doing", "Wait", "Done"];
+  const column = (s: string) =>
+    ({ 未整理: "ToDo", 作業中: "Doing", レビュー中: "Wait", 完了: "Done" })[
+      s
+    ] ?? null;
+  const lanes = Array.from({ length: 6 }, (_, i) => lane(`p${i}`, i + 1));
+  const tasks = [
+    ...Array.from({ length: 6 }, (_, k) =>
+      task(`t${10 + k}`, "p0", { status: "作業中", title: `<作業> ${k}` }),
+    ),
+    task("t20", "p0", { status: "見送り" }),
+    task("t21", "p5", { status: "完了", type: "競合調査" }),
+    task("t22", "other", { status: "作業中" }),
+  ];
+  const m = reviewModel({ lanes, tasks, points: () => 3, goal });
+  const { markup, width, height } = boardImageSvg(m, tasks, {
+    columns,
+    column,
+  });
+  assert.equal(width, 1440);
+  assert.ok(height > 6 * 100 && height < 1080, `height ${height}`);
+  assert.match(markup, new RegExp(`viewBox="0 0 ${width} ${height}"`));
+  assert.equal(markup.match(/data-board-pbi=/g)?.length, 6);
+  assert.equal(markup.match(/data-board-cell=/g)?.length, 6 * 4);
+  // 6 件のセルは先頭 3 件と「ほか 3件（計 6件）」。4 件以下のセルには出さない。
+  assert.equal(BOARD_IMAGE_CELL, 4);
+  assert.match(markup, /data-board-cell="Doing" data-count="6"/);
+  assert.match(markup, /ほか 3件（計 6件）/);
+  assert.equal(markup.match(/data-board-more=/g)?.length, 1);
+  assert.match(markup, />#12 &lt;作業&gt; 2</);
+  assert.doesNotMatch(markup, /#13 /);
+  // 見送り・表示外の PBI の作業は描かない。列見出しの件数も同じ集合。
+  assert.doesNotMatch(markup, /#20 |#22 /);
+  assert.match(markup, />Doing {2}6</);
+  assert.match(markup, />Done {2}1</);
+  assert.match(markup, /fill="#9eccfa"/);
 });

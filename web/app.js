@@ -6539,6 +6539,7 @@ async function openSprintReview() {
     entered = reviewModel.added ? loadReviewEntered(sprint) : null;
   renderReviewVelocity();
   $("#sprint-review-copy").disabled = !lanes;
+  $("#sprint-review-copy-board").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
   const model = reviewModel;
@@ -6632,6 +6633,46 @@ $("#sprint-review-copy").onclick = async () => {
     status.textContent = "";
     delete status.dataset.state;
   }, 4000);
+};
+// ボードを 1 枚の画像でコピーする（#118）。まとめと同じ PBI の集合を、絞り込み前の全作業から描く。
+// ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。
+$("#sprint-review-copy-board").onclick = () => {
+  if (!reviewModule || !reviewModel) return;
+  const model = reviewModel;
+  const image = reviewModule.boardImageSvg(model, state.tasks, {
+    columns,
+    column: statusColumn,
+  });
+  const status = $("#sprint-review-status");
+  let written;
+  try {
+    written = navigator.clipboard.write([
+      new ClipboardItem({
+        "image/png": import("./burndown.js").then((m) =>
+          m.svgToPng(image.markup, 2, image.width, image.height),
+        ),
+      }),
+    ]);
+  } catch (error) {
+    written = Promise.reject(error);
+  }
+  void written
+    .then(
+      () => true,
+      () => false,
+    )
+    .then((copied) => {
+      if (model !== reviewModel || !$("#sprint-review-dialog").open) return;
+      status.dataset.state = copied ? "done" : "error";
+      status.textContent = copied
+        ? "ボードを画像でコピーしました。スライドに貼り付けられます。"
+        : "画像をコピーできませんでした。ブラウザのクリップボード許可を確かめてください。";
+      clearTimeout(reviewCopyTimer);
+      reviewCopyTimer = setTimeout(() => {
+        status.textContent = "";
+        delete status.dataset.state;
+      }, 4000);
+    });
 };
 $("#about").onclick = () => {
   $("#about-mode").hidden = !!adapter;

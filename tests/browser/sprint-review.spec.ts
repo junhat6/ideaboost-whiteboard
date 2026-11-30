@@ -742,3 +742,71 @@ test("retro shows the previous sprint's next change above the reflection and cop
   );
   expect(f.posts()).toBe(before);
 });
+
+// ボードを 1 枚の画像でコピーする（#118）。担当者で絞り込んでいても、まとめと同じ PBI の
+// 全作業を描き、PNG をクリップボードへ入れる。GitHub へは書かず、拒否されたら文で伝える。
+test("board image copies every displayed PBI regardless of the assignee filter", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  const alice = { login: "alice", name: "アリス", avatarUrl: "" };
+  f.board.assigneeOptions = [...f.board.assigneeOptions, alice];
+  f.board.tasks[0].assignees = [alice];
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.locator("#board").focus();
+  await page.keyboard.press("a");
+  await page.keyboard.press("a");
+  await expect(page.locator("#assignee-filter")).toHaveValue("alice");
+  await expect(page.locator("#board [data-task]")).toHaveCount(1);
+  // 画像の元の SVG を、PNG へ変換するときの blob から読む（画素は比べない）。
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob: Blob) => {
+      if (blob.type.startsWith("image/svg"))
+        (window as any).boardSvg = blob.text();
+      return create(blob);
+    };
+  });
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  const copy = dialog.getByRole("button", { name: "ボードを画像でコピー" });
+  await copy.click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "ボードを画像でコピーしました",
+  );
+  const image = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await item.getType("image/png"));
+    return {
+      types: item.types,
+      width: bitmap.width,
+      height: bitmap.height,
+      svg: (await (window as any).boardSvg) as string,
+    };
+  });
+  expect(image.types).toContain("image/png");
+  expect(image.width).toBe(2880);
+  expect(image.svg.match(/data-board-pbi=/g)).toHaveLength(6);
+  // 絞り込み前の全作業（各 PBI の ToDo 5・Doing 4・Wait 4・Done 4）を描き、5 件のセルは省いた件数を出す。
+  expect(image.svg).toContain(">ToDo  30<");
+  expect(image.svg).toContain(">Doing  24<");
+  expect(image.svg.match(/ほか 2件（計 5件）/g)).toHaveLength(6);
+  expect(f.posts()).toBe(before);
+  // クリップボードが拒否されたら、まとめの status に理由を文で出す。
+  await page.evaluate(() => {
+    navigator.clipboard.write = () =>
+      Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await copy.click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "画像をコピーできませんでした",
+  );
+  await expect(dialog.locator("#sprint-review-status")).toHaveAttribute(
+    "data-state",
+    "error",
+  );
+});
