@@ -407,6 +407,24 @@
     li.dataset.proposalId = p.id;
     li.append(el("span", "team-note-badge", "提案"));
     li.append(el("span", "team-note-text", p.text));
+    // AI が添えた関係する PBI と Why の下書き（#117）。採用すると付箋の PBI・メモになり、
+    // Issue にするときの親 PBI・Why の初期値になる。AI が書いたものと分かるよう「AI の下書き」と示す。
+    if (p.pbi) {
+      const pbi = el(
+        "span",
+        "team-note-proposal-pbi",
+        "関係する PBI（AI の案）: " + pbiLabel(p.pbi),
+      );
+      li.append(pbi);
+    }
+    if (p.memo) {
+      const memo = el("p", "team-note-proposal-memo");
+      memo.append(
+        el("span", "team-note-proposal-memo-label", "Why（AI の下書き）"),
+        el("span", "team-note-proposal-memo-text", p.memo),
+      );
+      li.append(memo);
+    }
     const actions = el("div", "team-note-actions");
     actions.append(
       button(
@@ -1599,8 +1617,8 @@
     /** ボードが描き直された。PBI の番号と題が変わったときだけ棚を描き直す（編集中は待つ）。 */
     boardChanged() {
       if (mode !== "api" && mode !== "sample") return;
-      // 題を出すのは PBI 付きの付箋だけ。無ければボードの読み取りを複製しない。
-      if (!notes.some((n) => n.pbi)) return;
+      // 題を出すのは PBI 付きの付箋と提案（#117）だけ。無ければボードの読み取りを複製しない。
+      if (!notes.some((n) => n.pbi) && !proposals.some((p) => p.pbi)) return;
       const key = JSON.stringify(
         boardLanes().map((l) => [l.number, l.title, l.state]),
       );

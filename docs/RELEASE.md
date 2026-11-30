@@ -81,3 +81,5 @@ npm run release -- --continue             # merge 済みの main の配信を見
 ## 版の付け方
 
 `vMAJOR.MINOR.PATCH`。MAJOR は [ROADMAP.md](ROADMAP.md) の v1 / v2 / v3 に対応させ、その版の範囲を出しきったときに `--version` で上げる。それ以外の昇格は patch を自動で +1。
+
+次の番号は origin の tag と GitHub Release の両方の最大から決める。並行リリースで同じ名前がぶつかったとき（#112）は、tag を force なしで先に push し、既にある tag が同じ main の sha を指していれば別のリリースが作ったものとして成功で終える。違う sha なら自動採番は次の番号で作り直し、`--version` 指定なら exit 12 で止める。上書き・force push はしない（判断は `scripts/release-tag.mjs`、試験は `tests/release-tag.test.ts`）。

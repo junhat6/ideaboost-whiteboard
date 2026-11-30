@@ -8,6 +8,7 @@
 // 途中で増えた作業（#82）は Issue の作成日時が現在 Sprint の開始以降のものを数える。Sprint へ入れた時刻は GitHub から読めないため推測しない。
 // 途中で抜けた作業（#91）は記録でだけ数える（初日の終わりに Sprint にあり、今は別の Sprint・見送り/取消・Sprint 外のタスク）。
 // タスクはバーンダウンの記録（#85）が使えるとき、Sprint 初日の終わりの記録に無かったもので数え、開始前に起票して途中で入れた作業も拾う。
+// Sprint の目標（#122）は現在 Sprint の milestone の説明（#119 と同じ原文）を写すだけで、要約・推測はしない。
 
 const canceled = (t) =>
   t.status === "見送り" ||
@@ -34,9 +35,12 @@ const people = (t) =>
  * 渡すとタスクはこれで数える（起票日時は使わない）。渡さなければ従来どおり起票日時だけで数える。
  * left は同じ記録の基準で Sprint にあり、今は抜けたタスク（kind: moved/cancelled/out、to は移った先の Sprint 名）。
  * 渡さなければ途中で抜けた作業は出さない（記録が無いときに 0件と断定しない）。
+ * sprintGoal は現在 Sprint の目標（milestone の説明の原文）。null は「現在 Sprint だが説明が空」、
+ * 渡さない（過去の Sprint・現在 Sprint なし・サンプル表示）ときは節ごと出さない（未記入と断定しない）。
  * @param {{lanes: any[], tasks: any[], points: (lane: any) => number|null|undefined,
  *   goal: (body: string) => string, sprint?: string, period?: string, at?: string, since?: string,
  *   entered?: {ids: string[], planDay: string, baselineDay: string},
+ *   sprintGoal?: string|null,
  *   left?: {items: {kind: "moved"|"cancelled"|"out", number: number|null, to?: string}[], planDay: string, baselineDay: string},
  *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
  *     people: {login: string, name: string, value: {remaining: number, unestimated: number, done?: number, tasks?: number}|null}[]}}} input
@@ -53,6 +57,7 @@ export function reviewModel({
   entered,
   left,
   hours,
+  sprintGoal,
 }) {
   const pbis = lanes.map((lane) => {
     const sp = points(lane);
@@ -96,6 +101,13 @@ export function reviewModel({
     left: leftDuring(since, left),
     sprint: sprint || "",
     period: period || "",
+    // undefined: 節を出さない / "": 現在 Sprint だが目標が未記入 / 文字列: 目標の原文。
+    sprintGoal:
+      sprintGoal === undefined
+        ? undefined
+        : typeof sprintGoal === "string"
+          ? sprintGoal.trim()
+          : "",
     at: at || "",
     pbis,
     plannedSp: sum(pointed.map((p) => p.sp)),
@@ -309,6 +321,9 @@ const cell = (s) =>
   String(s ?? "")
     .replace(/\s*\n\s*/g, " ")
     .replace(/\|/g, "\\|");
+const SPRINT_GOAL_LABEL = "Sprint の目標";
+const SPRINT_GOAL_UNSET = "この Sprint の milestone に目標が書かれていません";
+const hasSprintGoal = (m) => typeof m.sprintGoal === "string";
 const heading = (m) =>
   `${m.sprint || "スプリント"} レビュー${m.period ? `（${m.period}）` : ""}`;
 
@@ -346,6 +361,15 @@ export function reviewMarkdown(
       ? [`- ${LEFT_LABEL}（${leftHow(m.left)}）: ${cell(leftText(m.left))}`]
       : []),
     "",
+    // 目標は人が milestone に書いた Markdown なので、そのまま段落として残す。
+    ...(hasSprintGoal(m)
+      ? [
+          `### ${SPRINT_GOAL_LABEL}`,
+          "",
+          m.sprintGoal || `（${SPRINT_GOAL_UNSET}）`,
+          "",
+        ]
+      : []),
     "### PBI 一覧",
     "",
     `| ${tableHeads(m).join(" | ")} |`,
@@ -474,7 +498,7 @@ export function reviewHtml(
       return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
     },
   ).join("")}`;
-  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（${escHtml(addedHow(m.added))}）: ${escHtml(addedText(m.added))}</li>` : ""}${m.left ? `<li>${LEFT_LABEL}（${escHtml(leftHow(m.left))}）: ${escHtml(leftText(m.left))}</li>` : ""}</ul><h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
+  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（${escHtml(addedHow(m.added))}）: ${escHtml(addedText(m.added))}</li>` : ""}${m.left ? `<li>${LEFT_LABEL}（${escHtml(leftHow(m.left))}）: ${escHtml(leftText(m.left))}</li>` : ""}</ul>${hasSprintGoal(m) ? `<h3>${SPRINT_GOAL_LABEL}</h3><p>${m.sprintGoal ? lines(m.sprintGoal) : `（${SPRINT_GOAL_UNSET}）`}</p>` : ""}<h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
     m,
   )
     .map((h) => `<th>${escHtml(h)}</th>`)
@@ -728,6 +752,19 @@ export function renderReview(root, m, notes) {
     }),
     ...(added ? [added] : []),
     ...(leftLine ? [leftLine] : []),
+    ...(hasSprintGoal(m)
+      ? [
+          el("h3", {}, SPRINT_GOAL_LABEL),
+          el(
+            "p",
+            {
+              id: "review-sprint-goal",
+              class: `review-sprint-goal${m.sprintGoal ? "" : " review-unset"}`,
+            },
+            m.sprintGoal || SPRINT_GOAL_UNSET,
+          ),
+        ]
+      : []),
     el("h3", {}, "PBI 一覧"),
     table,
     el("h3", {}, "デモゴールと受け入れ基準"),

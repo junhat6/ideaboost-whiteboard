@@ -6390,6 +6390,8 @@ function reviewSprint() {
       period: `${reviewDateFormat.format(new Date(current.startAt))}–${end ? reviewDateFormat.format(end) : "終了未定"}`,
       // 途中で増えた作業（#82）の基準。開始が分かる現在 Sprint だけ渡す。
       since: current.startAt,
+      // Sprint の目標（#122）。#119 と同じ milestone の説明の原文。空なら null（未記入）で渡す。
+      sprintGoal: typeof current.goal === "string" ? current.goal : null,
     };
   }
   return { sprint: chosen, period: "" };

@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Ledger, LedgerValues } from "../worker/coordinator.ts";
-import { TeamNotesStore } from "../worker/team-notes.ts";
+import { MEMO_MAX, TeamNotesStore } from "../worker/team-notes.ts";
 import { createWorker } from "../worker/index.ts";
 import { AMBIGUOUS_MESSAGE } from "../worker/mcp.ts";
 
@@ -235,6 +235,55 @@ test("書き込みは AI の op だけを、Worker が付けた種別と利用�
   assert.equal(list.data.notes[0].suggestions[0].after, "告知文を 3 案作る");
   assert.equal(list.data.proposals[0].text, "会場の下見");
   assert.equal(JSON.stringify(list.data).includes("member"), false);
+});
+
+test("note_propose は任意の Why の下書きと関係する PBI を運び、無ければ今までと同じ本文を送る。不正なら付箋を作らない", async () => {
+  const notes = notesDo();
+  const memo =
+    "受付が決まっていないと開場前に人が足りなくなる。\n去年は 1 人だった。";
+  const drafted = await call(notes, "note_propose", {
+    requestId: requestId(),
+    text: "受付係を決める",
+    memo,
+    pbi: 7,
+  });
+  assert.equal(drafted.isError, false);
+  assert.deepEqual(
+    { ...drafted.data.proposal, id: undefined },
+    { id: undefined, text: "受付係を決める", pbi: 7, memo },
+  );
+  const plain = await call(notes, "note_propose", {
+    requestId: requestId(),
+    text: "下見",
+  });
+  assert.equal(plain.isError, false);
+  assert.deepEqual(Object.keys(plain.data.proposal), ["id", "text"]);
+  // 下書きなしの本文のキーは以前と同じ（同じ requestId の再送が同じ本文になる）。
+  const posts = notes.seen.filter((x) => x.method === "POST");
+  assert.deepEqual(Object.keys(posts[1].body), ["requestId", "op", "text"]);
+  const list = await call(notes, "notes_list", {});
+  assert.deepEqual(
+    list.data.proposals.map((p: any) => [p.text, p.pbi, p.memo]),
+    [
+      ["下見", undefined, undefined],
+      ["受付係を決める", 7, memo],
+    ],
+  );
+
+  for (const bad of [
+    { pbi: 0 },
+    { pbi: 1.5 },
+    { memo: "あ".repeat(MEMO_MAX + 1) },
+  ]) {
+    const r = await call(notes, "note_propose", {
+      requestId: requestId(),
+      text: "不正",
+      ...bad,
+    });
+    assert.ok(r.error || r.isError, JSON.stringify(bad));
+  }
+  assert.equal(notes.seen.filter((x) => x.method === "POST").length, 2);
+  assert.equal((await listed(notes)).proposals.length, 2);
 });
 
 test("同じ requestId の再送は前回の結果を返して二重に付けず、別の内容なら拒否する。before が古ければ競合を返す", async () => {

@@ -3249,6 +3249,20 @@ input[type="checkbox"] {
   color: var(--muted);
 }
 
+/* Sprint の目標（#122）。目標ダイアログ（#119）と同じ accent 帯で、PBI 一覧の前に原文を置く。 */
+.sprint-review-dialog .review-sprint-goal {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 4px solid var(--accent);
+  font-size: 15px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sprint-review-dialog .review-sprint-goal.review-unset {
+  border-left-color: var(--line);
+}
+
 /* 前回決めた「次に変えること」（#115）。反省の 2 欄の上に読み取り専用で置き、入力欄と見分ける。 */
 .review-carried {
   display: grid;
@@ -4661,6 +4675,32 @@ main > #board-scroll {
 .team-note.proposal .team-note-actions {
   grid-column: 1 / -1;
   margin-top: 0;
+}
+/* AI が添えた関係する PBI と Why の下書き（#117）。採用前は先頭 3 行だけ見せ、全文は採用後のメモで読む。 */
+.team-note-proposal-pbi,
+.team-note-proposal-memo {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.team-note-proposal-memo-label {
+  display: block;
+  font-weight: 600;
+}
+.team-note-proposal-memo-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  white-space: pre-wrap;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
 }
 [data-theme="dark"] .team-note-action.accept {
   color: var(--canvas, #181b21);

@@ -557,6 +557,70 @@ test("AI の直し案・添付・提案を、キーボードだけで採用で�
   expect(server.posts.map((p) => p.op)).toEqual(["accept", "accept", "accept"]);
 });
 
+test("AI が添えた Why の下書きと関係する PBI は、提案欄で AI の案と分かり、採用で Issue 化の初期値になる", async ({
+  page,
+}) => {
+  const server = await realNotes(page);
+  await server.ai({
+    op: "propose",
+    text: "会場の電源を確認する",
+    memo: "去年は電源が足りなかった。\n延長コードは 3 本要る。",
+    pbi: 2,
+  });
+  await server.ai({ op: "propose", text: "下書きの無い提案" });
+  await setup(page);
+  const items = proposalsList(page).locator(".team-note.proposal");
+  await expect(items).toHaveCount(2);
+  const drafted = items.filter({ hasText: "会場の電源を確認する" });
+  await expect(drafted.locator(".team-note-proposal-pbi")).toHaveText(
+    "関係する PBI（AI の案）: #2 チームのアイデアを共有して育てる 2",
+  );
+  await expect(drafted.locator(".team-note-proposal-memo-label")).toHaveText(
+    "Why（AI の下書き）",
+  );
+  await expect(drafted.locator(".team-note-proposal-memo-text")).toHaveText(
+    "去年は電源が足りなかった。\n延長コードは 3 本要る。",
+  );
+  // 下書きの無い提案は今までどおり本文だけ。
+  const plain = items.filter({ hasText: "下書きの無い提案" });
+  await expect(plain.locator(".team-note-proposal-pbi")).toHaveCount(0);
+  await expect(plain.locator(".team-note-proposal-memo")).toHaveCount(0);
+  await noOverflow(page);
+
+  await drafted
+    .getByRole("button", { name: "提案を採用: 会場の電源を確認する" })
+    .focus();
+  await page.keyboard.press("Enter");
+  const card = noteCard(page).first();
+  await expect(card).toBeFocused();
+  await expect(card.locator(".team-note-pbi")).toHaveText(
+    "#2 チームのアイデアを共有して育てる 2",
+  );
+  await expect(card.locator(".team-note-memo summary")).toBeVisible();
+  const state = await server.list();
+  expect(state.notes[0]).toMatchObject({
+    text: "会場の電源を確認する",
+    pbi: 2,
+    memo: "去年は電源が足りなかった。\n延長コードは 3 本要る。",
+  });
+  expect(state.notes[0].proposal).toBeUndefined();
+
+  await page.keyboard.press("i");
+  await expect(page.locator("#note-issue-dialog")).toBeVisible();
+  await expect(page.locator("#note-issue-parent")).toHaveValue("2");
+  await expect(
+    page.locator('#note-issue-form textarea[name="why"]'),
+  ).toHaveValue("去年は電源が足りなかった。\n延長コードは 3 本要る。");
+  await page.keyboard.press("Escape");
+
+  // 却下した提案は残らない。
+  await plain
+    .getByRole("button", { name: "提案を却下: 下書きの無い提案" })
+    .click();
+  await expect(page.locator("#team-note-proposals")).toBeHidden();
+  expect((await server.list()).proposals).toEqual([]);
+});
+
 test("却下は案を消すだけで本文を変えない。案の後に本文が変わっていれば採用を止める", async ({
   page,
 }) => {
