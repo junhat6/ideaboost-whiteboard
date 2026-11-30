@@ -182,19 +182,32 @@ export function createWorker(auth = authenticate, api = handleApi) {
           // Public is deliberately anonymous. This is a routing principal, never a verified person.
           user = { id: "public-anonymous", email: "" };
         } else {
-          user = await auth(request, env);
           const url = new URL(request.url);
-          // 旧 public path の転送（移行期間だけ）。認証の後に行うので、転送が認証を迂回する入口にならない。
-          // 転送先は同じ origin のルート配下の同じ相対 path に限る（open redirect を作らない）。
           const legacy = env.LEGACY_PUBLIC_PATH;
-          if (
-            legacy &&
+          const isLegacy =
+            !!legacy &&
             /^\/b\/[a-f0-9]{48}$/.test(legacy) &&
-            (url.pathname === legacy || url.pathname.startsWith(legacy + "/"))
-          ) {
+            (url.pathname === legacy || url.pathname.startsWith(legacy + "/"));
+          // 旧ホスト（workers.dev）の旧 public path は、新しいホストのルートへ 1 回の 308 で送る。
+          // 旧ホストは Access の背後に無く、ここで認証しても hostname_not_allowed になるだけなので、
+          // 認証の前に転送する。転送先は APP_ORIGIN（Access の背後）に固定し、利用者の入力から作らない
+          // （open redirect を作らない）。旧 path 以外は今までどおり hostname_not_allowed で、認証も API も呼ばない。
+          if (env.APP_ORIGIN && url.origin !== env.APP_ORIGIN) {
+            if (!isLegacy) throw new AccessError(403, "hostname_not_allowed");
             if (request.method !== "GET" && request.method !== "HEAD")
               throw new AccessError(404, "not_found");
-            const rest = url.pathname.slice(legacy.length) || "/";
+            const rest = url.pathname.slice(legacy!.length) || "/";
+            return secure(
+              Response.redirect(env.APP_ORIGIN + rest + url.search, 308),
+            );
+          }
+          user = await auth(request, env);
+          // 同じホストの旧 public path の転送（移行期間だけ）。認証の後に行うので、転送が認証を迂回する入口にならない。
+          // 転送先は同じ origin のルート配下の同じ相対 path に限る（open redirect を作らない）。
+          if (isLegacy) {
+            if (request.method !== "GET" && request.method !== "HEAD")
+              throw new AccessError(404, "not_found");
+            const rest = url.pathname.slice(legacy!.length) || "/";
             return secure(
               Response.redirect(url.origin + rest + url.search, 308),
             );

@@ -403,12 +403,19 @@ test("current history smoke rejects malformed data and sanitizes transport failu
   assert.equal(reads, 0);
 });
 
-// ログイン必須化（runbook 4.4）: 移行期間は旧 path とルートの両方を受け入れ、
+// ログイン必須化（runbook 4.4）: 移行期間は「旧ホストの旧 path」と「新ホストのルート」の両方を受け入れ、
 // accessMode は URL の形に合うものだけを正とする。Access の service token はヘッダーで送る。
-const root = "https://ideaboost-whiteboard.ideaboost-whiteboard.workers.dev/";
-test("ログイン後のルート URL も承認済みホストなら受け入れ、別の path は拒否", () => {
+const root = "https://ideaboost.junhat6.com/";
+test("ログイン後は新ホストのルートだけ受け入れ、旧ホストのルート・新ホストの旧 path・別の path は拒否", () => {
   assert.equal(productionBase(root).pathname, "/");
-  for (const value of [root + "other/", root + "b/short/", root.replace("workers.dev", "example.com")])
+  for (const value of [
+    root + "other/",
+    root + "b/short/",
+    root + `b/${"a".repeat(48)}/`,
+    "https://ideaboost-whiteboard.ideaboost-whiteboard.workers.dev/",
+    "https://evil.junhat6.com/",
+    "https://ideaboost.junhat6.com.example.com/",
+  ])
     assert.throws(() => productionBase(value));
 });
 test("service token は両方そろったときだけヘッダーにし、片方だけなら止める", () => {

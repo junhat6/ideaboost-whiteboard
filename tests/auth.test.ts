@@ -371,3 +371,87 @@ test("チームモードの旧 public path は、認証の後に GET だけル�
     401,
   );
 });
+
+test("旧ホストの旧 public path は、認証の前に新ホストのルートへ 1 回の 308。それ以外の旧ホストの要求は API に届かない", async () => {
+  const legacy = "/b/" + "d".repeat(48);
+  let authCalls = 0;
+  let apiCalls = 0;
+  const worker = createWorker(
+    async () => {
+      authCalls++;
+      return { id: "member", email: "member@example.com" };
+    },
+    async () => {
+      apiCalls++;
+      return new Response("ok");
+    },
+  );
+  const workerEnv = {
+    ...env,
+    LEGACY_PUBLIC_PATH: legacy,
+    ASSETS: { fetch: async () => new Response("asset") },
+  } as any;
+  const old = "https://old.workers.example";
+  const get = await worker.fetch(new Request(old + legacy + "/app.js?v=1"), workerEnv);
+  assert.equal(get.status, 308);
+  // 転送先は APP_ORIGIN に固定（Host ヘッダーや path から作らない）。新ホストで旧 path を経由しない。
+  assert.equal(get.headers.get("location"), "https://board.example/app.js?v=1");
+  const bare = await worker.fetch(new Request(old + legacy), workerEnv);
+  assert.equal(bare.headers.get("location"), "https://board.example/");
+  const post = await worker.fetch(
+    new Request(old + legacy + "/api/issues/2", { method: "POST", body: "{}" }),
+    workerEnv,
+  );
+  assert.equal(post.status, 404);
+  for (const path of ["/", "/api/health", "/b/" + "e".repeat(48) + "/"]) {
+    const response = await worker.fetch(new Request(old + path), workerEnv);
+    assert.equal(response.status, 403, path);
+    assert.equal(((await response.json()) as any).error, "hostname_not_allowed");
+  }
+  assert.equal(authCalls, 0);
+  assert.equal(apiCalls, 0);
+});
+
+test("メンバー対応表: 複数のメールを 1 人の主体にそろえ、表に無い人・壊れた表は閉じる", async () => {
+  const directory = JSON.stringify({
+    "member-a": ["member@example.com", "Member.School@example.edu"],
+    "member-b": ["other@example.com"],
+  });
+  const directoryEnv = { ...env, ALLOWED_EMAILS: undefined, MEMBER_DIRECTORY: directory };
+  const first = await authenticate(req("/", await token()), directoryEnv, jwks);
+  const second = await authenticate(
+    req("/", await token({ email: "member.school@example.edu" })),
+    directoryEnv,
+    jwks,
+  );
+  assert.equal(first.id, "member:member-a");
+  assert.equal(second.id, "member:member-a");
+  await assert.rejects(
+    authenticate(req("/", await token({ email: "outsider@example.com" })), directoryEnv, jwks),
+    { status: 403, code: "member_not_allowed" },
+  );
+  // ALLOWED_EMAILS も置かれていれば、両方にある人だけ。
+  await assert.rejects(
+    authenticate(
+      req("/", await token({ email: "other@example.com" })),
+      { ...directoryEnv, ALLOWED_EMAILS: "member@example.com" },
+      jwks,
+    ),
+    { status: 403 },
+  );
+  for (const broken of [
+    "not json",
+    "[]",
+    "{}",
+    JSON.stringify({ "Member A": ["member@example.com"] }),
+    JSON.stringify({ "member-a": [] }),
+    JSON.stringify({ "member-a": ["no-at-sign"] }),
+    // 1 つのメールが 2 人に属する表は、どちらの主体か決められないので閉じる。
+    JSON.stringify({ "member-a": ["member@example.com"], "member-b": ["MEMBER@example.com"] }),
+  ])
+    await assert.rejects(
+      authenticate(req("/", await token()), { ...env, MEMBER_DIRECTORY: broken }, jwks),
+      { status: 503, code: "access_not_configured" },
+      broken,
+    );
+});
