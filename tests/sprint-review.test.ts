@@ -191,7 +191,12 @@ test("remaining hours per PBI and per person appear only when estimates are avai
         l.id === "p1" ? { total: 10.5, remaining: 4, unestimated: 1 } : null,
       people: [
         { login: "c", name: "担当C", value: null },
-        { login: "a", name: "担当A", value: { remaining: 2, unestimated: 0 } },
+        {
+          login: "a",
+          name: "担当A",
+          value: { remaining: 2, unestimated: 0, done: 3, tasks: 5 },
+        },
+        // 完了件数を渡さない呼び出し元では 0/0 と断定せず、件数を出さない。
         {
           login: "b",
           name: "担当B",
@@ -205,7 +210,10 @@ test("remaining hours per PBI and per person appear only when estimates are avai
     ["b", "a", "c"],
   );
   const md = reviewMarkdown(m);
-  assert.match(md, /\| # \| PBI \| 担当 \| SP \| 状態 \| タスク完了 \| 残り h \|/);
+  assert.match(
+    md,
+    /\| # \| PBI \| 担当 \| SP \| 状態 \| タスク完了 \| 残り h \|/,
+  );
   assert.match(
     md,
     /\| #1 \| PBI 1 \| — \| 3 \| 作業中 \| 0\/1 \| 4 \/ 10\.5h（未見積 1件） \|/,
@@ -213,11 +221,12 @@ test("remaining hours per PBI and per person appear only when estimates are avai
   assert.match(md, /\| #2 \| PBI 2 \| — \| 3 \| 作業中 \| 0\/0 \| — \|/);
   assert.match(
     md,
-    /### 担当者別の残り（見積）\n\n- 担当B: 残り 6\.25h（未見積 2件）\n- 担当A: 残り 2h\n- 担当C: 確認できません\n\n（複数担当の作業は各人に全量を数える）\n\n### 反省\n/,
+    /### 担当者別の残り（見積）\n\n- 担当B: 残り 6\.25h（未見積 2件）\n- 担当A: 残り 2h・完了 3\/5件\n- 担当C: 確認できません\n\n（複数担当の作業は各人に全量を数える）\n\n### 反省\n/,
   );
   const html = reviewHtml(m);
   assert.match(html, /<th>残り h<\/th>/);
   assert.match(html, /<td>担当B<\/td><td>残り 6\.25h（未見積 2件）<\/td>/);
+  assert.match(html, /<td>担当A<\/td><td>残り 2h・完了 3\/5件<\/td>/);
 });
 
 // 人が書く欄の端末内保存: 表示範囲 × Sprint ごとに分け、空にしたら消え、直近だけ残す。

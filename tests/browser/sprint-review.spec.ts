@@ -201,8 +201,11 @@ test("review summary copies remaining hours per PBI and per person matching the 
   // 残りの多い順。tester は 6 PBI の残り 13 件ずつから other へ移した 1 件を除く 77 件。
   const people = dialog.locator("[data-review-person]");
   await expect(people).toHaveCount(2);
-  await expect(people.nth(0)).toContainText("残り 77h");
-  await expect(people.nth(1)).toHaveText(/別の担当者\s*残り 0h（未見積 1件）/);
+  // 完了件数は未見積の作業も数え、担当者候補と同じ対象・完了の定義で写す（#76）。
+  await expect(people.nth(0)).toContainText("残り 77h・完了 24/101件");
+  await expect(people.nth(1)).toHaveText(
+    /別の担当者\s*残り 0h（未見積 1件）・完了 0\/1件/,
+  );
   await people.nth(1).scrollIntoViewIfNeeded();
   await page.screenshot({
     path: `test-results/review-hours-${page.viewportSize()!.width}.png`,
@@ -219,7 +222,9 @@ test("review summary copies remaining hours per PBI and per person matching the 
     };
   });
   expect(copied.text).toContain("| 4/17 | 13 / 17h |");
-  expect(copied.text).toContain("- 別の担当者: 残り 0h（未見積 1件）");
+  expect(copied.text).toContain(
+    "- 別の担当者: 残り 0h（未見積 1件）・完了 0/1件",
+  );
   expect(copied.html).toContain("<th>残り h</th>");
   expect(copied.html).toContain("担当者別の残り（見積）");
   expect(f.posts()).toBe(before);
