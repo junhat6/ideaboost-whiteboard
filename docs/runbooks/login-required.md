@@ -7,8 +7,8 @@
     - 本番は**自分のドメインのサブドメイン**（`scripts/deployment-check.mjs` の `host`）に載せる。workers.dev では managed OAuth が使えない前提のため（8 章）。旧 workers.dev は移行期間の転送だけ（5 章）
     - 旧 URL の転送は **2 週間**（2026-12-14 まで）。その後に `LEGACY_PUBLIC_PATH` と workers.dev を外す（別 Issue）
     - メンバー対応表（6 章）は**ログイン必須化と同時に入れる**。正本は Access のグループ（1 人 1 グループ）
-    - Access のセッションは **1 週間**（`168h`）
-  - 設定は `scripts/access-admin.mjs`（3.0）で agent が流す。2026-11-30 に本番と dev へ `apply` 済み: One-time PIN、CI 用 service token（GitHub の production environment の secret にも登録）、ポリシー `ideaboost-ci-smoke`、Access アプリ 2 つ（セッション 1 週間）、Worker の secret。新ホストは Access の背後になり、旧 workers.dev の旧 path は今までどおり public-temporary で動く
+    - Access のセッションは **1 か月**（`730h`、Access の上限）。最初は 1 週間（`168h`）にしたが、2026-11-30 にオーナーが「1 週間で切れるのは早い」と希望して延ばし、本番と dev へ `apply` した。退会はセッション切れを待たず 6 章の手順で取り消す
+  - 設定は `scripts/access-admin.mjs`（3.0）で agent が流す。2026-11-30 に本番と dev へ `apply` 済み: One-time PIN、CI 用 service token（GitHub の production environment の secret にも登録）、ポリシー `ideaboost-ci-smoke`、Access アプリ 2 つ（セッションは当初 1 週間、同日に 1 か月へ変更）、Worker の secret。新ホストは Access の背後になり、旧 workers.dev の旧 path は今までどおり public-temporary で動く
   - 4.3 の未確認事項は実機で確かめた（dev で一時的に service token を許可し、確認後に戻した）: service token の JWT で `/api/health` が 200（`accessMode: team`）、POST と `/mcp` が 403（`service_token_read_only`）。service token の分岐は `sub` を要求しないので、`sub` が空かどうかは結果に効かない。Access は service token の要求に `CF_Authorization` の Cookie を返さなかったため、claim の中身は見ていない
   - **2026-11-30 にログイン必須へ切り替えた**（`switch`）。メンバーのグループはオーナーの依頼で agent が作った（`members`、6 人）。新ホストは Access の One-time PIN、旧 URL は新ホストへ 1 回の 308
   - 有料契約はしない（Zero Trust の Free は 50 人まで）。
@@ -120,7 +120,7 @@ One-time PIN にする理由: どのメールのドメイン（個人・学校�
 2. `workers.dev` の行で **Enable Cloudflare Access** を押す（2025-10-03 の changelog「One-click Access for Workers」）。Preview URLs は `preview_urls: false` なので対象外
 3. **Manage Cloudflare Access** から、自動で作られた Access アプリを開く
 4. アプリの **Application Audience (AUD) Tag** を控える。これを Worker の `ACCESS_AUD` に入れる（3 章では入れない。2 章の (3) で入れる）
-5. セッションの長さを決める（例: 24 時間〜1 週間。短いほど退会の反映が早く、長いほどログインの手間が減る）
+5. セッションの長さを決める（短いほど退会の反映が早く、長いほどログインの手間が減る。採用は 1 か月 `730h`、上の「決めたこと」）
 
 ### 3.3 ポリシー（A2）
 

@@ -32,8 +32,9 @@ const { worker, host } = targets.production;
 const serviceTokenName = "ideaboost-ci-smoke";
 /** メンバーのグループ名。後ろはメンバーのキー（worker/auth.ts の MEMBER_KEY と同じ形）。 */
 export const MEMBER_GROUP = /^ideaboost:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)$/;
-// 1 週間。学生のチームで毎日メールの PIN を打つ手間を避ける。退会は Zero Trust の画面でセッションを取り消す（runbook 6 章）。
-const sessionDuration = "168h";
+// 1 か月（Access の上限 730h）。2026-11-30 にオーナーが「1 週間で切れるのは早い」と希望して 168h から延ばした。
+// 退会の反映はセッション切れを待たず、Zero Trust の画面でセッションを取り消す（runbook 6 章）。
+const sessionDuration = "730h";
 /**
  * リモート MCP（ADR 018、runbook 8.1）の Access managed OAuth。未ログインの MCP クライアントに 401 と OAuth の案内を返し、
  * ログイン後はブラウザと同じ Access の JWT がオリジンに届く（Worker の認証と対応表をそのまま使う）。
