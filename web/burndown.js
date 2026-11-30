@@ -179,6 +179,52 @@ export function focusOnPbis(data, pbis) {
     },
   };
 }
+// デイリー用の 1 行（#103）: 残りの学校日と、今日の位置の青い理想線との差。
+// 理想は図と同じ定義（最初の学校日に全体見積、最終学校日に 0、学校日 index に沿った直線。
+// 学校日外の日は前後の学校日の間を暦日の比で内挿）。進行中の表示で、日程が 2 日以上あり、
+// 今日が最初〜最終学校日のときだけ返す。終わった Sprint・日程なし・開始前・期間後は推測しない。
+export function burnPace(data, today) {
+  const display = displayFor(data),
+    shown = display.summary;
+  if (display.mode !== "live" || !shown?.estimated) return null;
+  const remaining = shown.remainingHours,
+    total = shown.estimatedHours;
+  if (!Number.isFinite(remaining) || !Number.isFinite(total)) return null;
+  const days = [...new Set(data.schedule?.schoolDays || [])].sort();
+  if (
+    days.length < 2 ||
+    typeof today !== "string" ||
+    today < days[0] ||
+    today > days.at(-1)
+  )
+    return null;
+  let index = days.indexOf(today);
+  if (index < 0) {
+    const next = days.findIndex((day) => day > today);
+    const time = (date) => Date.parse(`${date}T00:00:00Z`);
+    index =
+      next -
+      1 +
+      (time(today) - time(days[next - 1])) /
+        (time(days[next]) - time(days[next - 1]));
+  }
+  const round = (value) => Math.round(value * 10) / 10;
+  const ideal = round(total * (1 - index / (days.length - 1))),
+    diff = round(remaining - ideal),
+    left = days.filter((day) => day >= today).length;
+  const when = left === 1 ? "今日が最終学校日" : `残り ${left} 学校日`;
+  const gap =
+    diff === 0
+      ? "理想の線どおり"
+      : `理想の線より ${hours(Math.abs(diff))}h ${diff > 0 ? "多い" : "少ない"}`;
+  return {
+    left,
+    ideal,
+    diff,
+    text: `${when} · ${gap}`,
+    label: `${when}。今日の位置の理想の線は${hours(ideal)}時間、残りは${hours(remaining)}時間で、${diff === 0 ? "理想の線どおり" : `理想の線より${hours(Math.abs(diff))}時間${diff > 0 ? "多い" : "少ない"}`}。`,
+  };
+}
 export function chart(data) {
   const root = node("section", undefined, "burn-chart");
   const display = displayFor(data),
@@ -731,6 +777,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
     const display = displayFor(data),
       shown = display.summary,
       historical = display.mode === "historical";
+    const today = todayJst();
     const optionsKey = JSON.stringify(data.milestones);
     if (select.dataset.options !== optionsKey) {
       select.dataset.options = optionsKey;
@@ -753,6 +800,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
       data.rebase,
       data.schedule?.schoolDays,
       data.recordingLimited,
+      today,
     ]);
     if (
       content.dataset.renderKey !== renderKey ||
@@ -774,6 +822,13 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
             : "記録なし",
         ),
       );
+      const pace = burnPace(data, today);
+      if (pace) {
+        const line = node("span", pace.text, "burn-pace");
+        line.setAttribute("aria-label", pace.label);
+        line.title = pace.label;
+        summary.append(line);
+      }
       content.replaceChildren(
         summary,
         chart(data),
