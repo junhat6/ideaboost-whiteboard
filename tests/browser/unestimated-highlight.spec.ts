@@ -737,11 +737,21 @@ test("Uの強調でSP未設定のPBI行だけに静的な枠を付け、0・未�
   await expect(page.locator(".pbi-title")).toHaveCount(6);
   const row = (id: string) => page.locator(`#board [data-pbi-row="${id}"]`);
   await expect(page.locator(".points-unset-highlight")).toHaveCount(0);
-  const before = await row("p0").evaluate((cell) =>
-    [...cell.querySelectorAll(".pbi-title, .pbi-context, .lane-progress")].map(
-      (n) => JSON.stringify(n.getBoundingClientRect()),
-    ),
-  );
+  const rects = () =>
+    row("p0").evaluate((cell) =>
+      [
+        ...cell.querySelectorAll(".pbi-title, .pbi-context, .lane-progress"),
+      ].map((n) => JSON.stringify(n.getBoundingClientRect())),
+    );
+  // 再描画の途中に測ると 0 の矩形を拾うため（main の CI で一度起きた）、
+  // 各部品が幅を持ち、続けて測っても同じになるまで待ってから基準にする。
+  let before: string[] = [];
+  await expect(async () => {
+    before = await rects();
+    expect(before.length).toBe(3);
+    for (const r of before) expect(JSON.parse(r).width).toBeGreaterThan(0);
+    expect(await rects()).toEqual(before);
+  }).toPass();
   const reads = f.reads(),
     posts = f.posts();
   await shortcut(page);
@@ -760,13 +770,7 @@ test("Uの強調でSP未設定のPBI行だけに静的な枠を付け、0・未�
   expect(
     await row("p0").evaluate((cell) => getComputedStyle(cell).boxShadow),
   ).toContain("inset");
-  expect(
-    await row("p0").evaluate((cell) =>
-      [
-        ...cell.querySelectorAll(".pbi-title, .pbi-context, .lane-progress"),
-      ].map((n) => JSON.stringify(n.getBoundingClientRect())),
-    ),
-  ).toEqual(before);
+  expect(await rects()).toEqual(before);
   await expect(row("p0").locator(".story-points")).toBeHidden();
   // 0 件の通知は、未設定の PBI が残っている間は出さない。
   await expect(page.locator("#announcement")).not.toHaveText(/0件です/);
