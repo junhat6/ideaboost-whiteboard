@@ -5736,6 +5736,8 @@ function reviewSprint() {
     return {
       sprint: current.title,
       period: `${reviewDateFormat.format(new Date(current.startAt))}–${end ? reviewDateFormat.format(end) : "終了未定"}`,
+      // 途中で増えた作業（#82）の基準。開始が分かる現在 Sprint だけ渡す。
+      since: current.startAt,
     };
   }
   return { sprint: chosen, period: "" };

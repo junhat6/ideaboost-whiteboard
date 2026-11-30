@@ -99,6 +99,27 @@ test("board copies only readable comment totals for the card bubble (#72)", asyn
   const none = await (await fixture().handler(req(), env)).json();
   assert.equal("commentCount" in none.tasks[0], false);
 });
+test("board copies only readable issue creation times for the review scope count (#82)", async () => {
+  const f = fixture({
+    createdAts: ["2026-10-20T01:00:00Z", "2026-10-29T03:00:00Z"],
+  });
+  const b = await (await f.handler(req(), env)).json();
+  assert.equal(b.lanes[0].createdAt, "2026-10-20T01:00:00Z");
+  assert.equal(b.tasks[0].createdAt, "2026-10-29T03:00:00Z");
+  assert.ok(
+    f.calls
+      .filter((c) =>
+        /query (ParentDetails|IssueDetails)/.test(c.parsed?.query ?? ""),
+      )
+      .every((c) => / createdAt /.test(c.parsed.query)),
+  );
+  for (const bad of ["not a date", 1700000000, null]) {
+    const g = fixture({ createdAts: [bad, bad] });
+    const d = await (await g.handler(req(), env)).json();
+    assert.equal("createdAt" in d.tasks[0], false);
+    assert.equal("createdAt" in d.lanes[0], false);
+  }
+});
 test("rejects revision/status conflict without mutation", async () => {
   for (const change of [
     { expectedRevision: "2020-01-01T00:00:00Z" },
