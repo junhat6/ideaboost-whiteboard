@@ -189,7 +189,8 @@ export function enhanceToolbarSelects(selects) {
             const all = document.createElement("span");
             all.className = "toolbar-select-symbol";
             all.setAttribute("aria-hidden", "true");
-            all.textContent = option.value ? "▦" : "◎";
+            all.textContent =
+              option.dataset.symbol || (option.value ? "▦" : "◎");
             row.append(all);
           }
           const text = document.createElement("span");

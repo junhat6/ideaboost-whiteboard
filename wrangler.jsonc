@@ -35,6 +35,13 @@
       "namespace_id": "8160003",
       "simple": { "limit": 5, "period": 60 },
     },
+    // 会議まとめの AI 生成（有料）の、利用者ごとの上限（ADR 015）。1 回の整理は数十秒かかるので、
+    // 押し直しの余裕だけ残して低く置く。dev は AI を有効にしないので置かない（有効にしても生成は 503）。
+    {
+      "name": "MEETINGS_LIMITER",
+      "namespace_id": "8160004",
+      "simple": { "limit": 3, "period": 60 },
+    },
   ],
   "assets": {
     "directory": "./web",

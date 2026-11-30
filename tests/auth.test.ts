@@ -455,3 +455,58 @@ test("メンバー対応表: 複数のメールを 1 人の主体にそろえ、
       broken,
     );
 });
+
+test("会議まとめの AI 生成はチームモードで利用者ごとの枠を通る。枠切れは 429、binding が無ければ 503 で、handler に届かない", async () => {
+  const keys: string[] = [];
+  let digests = 0;
+  const worker = createWorker(
+    async () => ({ id: "member", email: "member@example.com" }),
+    async () => null,
+    async (request: Request) => {
+      if (!new URL(request.url).pathname.startsWith("/api/meetings"))
+        return null;
+      digests++;
+      return Response.json({ ok: true });
+    },
+  );
+  const limiter = (success: boolean) => ({
+    limit: async ({ key }: { key: string }) => {
+      keys.push(key);
+      return { success };
+    },
+  });
+  const base = {
+    ...env,
+    MEETINGS_AI_ENABLED: "true",
+    ASSETS: { fetch: async () => new Response("asset") },
+  };
+  const call = (
+    e: Record<string, unknown>,
+    path = "/api/meetings/digest",
+    method = "POST",
+  ) =>
+    worker.fetch(
+      new Request("https://board.example" + path, {
+        method,
+        headers: {
+          Origin: "https://board.example",
+          "content-type": "application/json",
+        },
+        body: method === "POST" ? "{}" : undefined,
+      }),
+      e as any,
+    );
+  assert.equal(
+    (await call({ ...base, MEETINGS_LIMITER: limiter(true) })).status,
+    200,
+  );
+  assert.deepEqual(keys, ["meetings:member"]);
+  assert.equal(
+    (await call({ ...base, MEETINGS_LIMITER: limiter(false) })).status,
+    429,
+  );
+  assert.equal((await call(base)).status, 503);
+  // 一覧（GET）は AI を呼ばないので枠を使わない。
+  assert.equal((await call(base, "/api/meetings", "GET")).status, 200);
+  assert.equal(digests, 2);
+});

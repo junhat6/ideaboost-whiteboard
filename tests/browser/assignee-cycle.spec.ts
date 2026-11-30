@@ -78,3 +78,40 @@ test("検索欄の入力中・修飾キー付き・ダイアログ表示中は A
   await expect(filter(page)).toHaveValue("");
   expect(f.posts()).toBe(0);
 });
+
+test("担当者の居ない作業は「未割り当て」で絞り込め、A では人の後・全員の前に回る（#127）", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  const alice = { login: "alice", name: "アリス", avatarUrl: "" };
+  f.board.assigneeOptions = [...f.board.assigneeOptions, alice];
+  f.board.tasks[0].assignees = [alice];
+  f.board.tasks[1].assignees = [];
+  f.board.tasks[2].assignees = [];
+  await page.reload();
+  await expect(page.locator("#board")).toHaveAttribute("tabindex", "0");
+  const reads = f.reads();
+  await expect(filter(page).locator('option[value=":unassigned"]')).toHaveText(
+    "未割り当て",
+  );
+  await page.locator("#board").focus();
+  await page.keyboard.press("a");
+  await expect(page.locator("#announcement")).toHaveText(
+    "担当者: 検証担当者（1/2人目）",
+  );
+  await page.keyboard.press("a");
+  await expect(filter(page)).toHaveValue("alice");
+  await page.keyboard.press("a");
+  await expect(filter(page)).toHaveValue(":unassigned");
+  await expect(page.locator("#announcement")).toHaveText("担当者: 未割り当て");
+  await expect(page.locator("#assignee-filter-trigger")).toContainText(
+    "未割り当て",
+  );
+  await expect(cards(page)).toHaveCount(2);
+  await page.keyboard.press("a");
+  await expect(filter(page)).toHaveValue("");
+  await page.keyboard.press("Shift+A");
+  await expect(filter(page)).toHaveValue(":unassigned");
+  expect(f.reads()).toBe(reads);
+  expect(f.posts()).toBe(0);
+});

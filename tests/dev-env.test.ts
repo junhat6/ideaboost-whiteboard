@@ -65,6 +65,8 @@ test("dev は本番と別の Worker で、付箋を開き、GitHub の資格・�
   const prodLimits = config.ratelimits as { name: string; namespace_id: string }[];
   assert.deepEqual(prodLimits.map((r) => r.name).sort(), [
     "MCP_LIMITER",
+    // 会議まとめの AI 生成の利用者ごとの上限（ADR 015）。dev は AI を有効にしないので置かない。
+    "MEETINGS_LIMITER",
     // 付箋からの Issue 作成の上限（ADR 019）。dev は GitHub に書かないので置かない（作成は 403 で止まる）。
     "NOTE_ISSUE_LIMITER",
     "PUBLIC_LIMITER",
