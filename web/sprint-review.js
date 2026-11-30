@@ -3,6 +3,7 @@
 // ベロシティ・デモゴール・残ったタスクをまとめ、スライドと Markdown へ貼れる形でコピーする。
 // GitHub へは何も書かない。理由と反省（良かったこと / 次に変えること）は人が書き、この端末のブラウザ（表示範囲 × Sprint ごと・直近数件）にだけ残る。
 // 前回のベロシティはサーバーが終わった Sprint から読んで埋める。読めなければ人が書く。
+// PBI の担当者は PBI 自身の担当者を写すだけ（子 Task から推測しない）。
 // 残りの見積時間（PBI ごと・担当者別）はボードの PBI 行・担当者候補と同じ値を受け取って写すだけ。
 
 const canceled = (t) =>
@@ -48,6 +49,8 @@ export function reviewModel({
       number: lane.number ?? null,
       title: lane.title,
       url: lane.url || "",
+      // PBI 自身の担当者（ボードの PBI 行と同じ）。読めていない（配列が無い）なら null で、未割り当てと断定しない。
+      people: Array.isArray(lane.assignees) ? people(lane) : null,
       status: lane.status ?? null,
       done: complete(lane),
       canceled: canceled(lane),
@@ -131,6 +134,8 @@ const taskMeta = (t) =>
   ]
     .filter(Boolean)
     .join("・");
+const peopleText = (p) =>
+  p.people === null ? "—" : p.people.join("・") || "未割り当て";
 const hoursNumber = (n) =>
   new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 2 }).format(n);
 // PBI 行の残り h と同じ「残り / 全体」。対象が無い・断定できない PBI は「—」。
@@ -146,6 +151,7 @@ const PEOPLE_NOTE = "複数担当の作業は各人に全量を数える";
 const tableHeads = (m) => [
   "#",
   "PBI",
+  "担当",
   "SP",
   "状態",
   "タスク完了",
@@ -187,7 +193,7 @@ export function reviewMarkdown(
   );
   for (const p of m.pbis)
     out.push(
-      `| ${ref(p.number)} | ${cell(p.title)} | ${spText(p)} | ${statusText(p)} | ${p.taskDone}/${p.taskTotal} |${m.hoursAvailable ? ` ${laneHoursText(p.hours)} |` : ""}`,
+      `| ${ref(p.number)} | ${cell(p.title)} | ${cell(peopleText(p))} | ${spText(p)} | ${statusText(p)} | ${p.taskDone}/${p.taskTotal} |${m.hoursAvailable ? ` ${laneHoursText(p.hours)} |` : ""}`,
     );
   out.push("", "### デモゴールと受け入れ基準", "");
   for (const p of m.pbis) {
@@ -262,7 +268,7 @@ export function reviewHtml(
   const rows = m.pbis
     .map(
       (p) =>
-        `<tr><td>${escHtml(ref(p.number))}</td><td>${escHtml(p.title)}</td><td>${escHtml(spText(p))}</td><td>${escHtml(statusText(p))}</td><td>${p.taskDone}/${p.taskTotal}</td>${m.hoursAvailable ? `<td>${escHtml(laneHoursText(p.hours))}</td>` : ""}</tr>`,
+        `<tr><td>${escHtml(ref(p.number))}</td><td>${escHtml(p.title)}</td><td>${escHtml(peopleText(p))}</td><td>${escHtml(spText(p))}</td><td>${escHtml(statusText(p))}</td><td>${p.taskDone}/${p.taskTotal}</td>${m.hoursAvailable ? `<td>${escHtml(laneHoursText(p.hours))}</td>` : ""}</tr>`,
     )
     .join("");
   const goals = m.pbis
@@ -384,6 +390,14 @@ export function renderReview(root, m, notes) {
           { "data-review-pbi": p.id },
           el("td", {}, link(p.url, ref(p.number))),
           el("td", {}, p.title),
+          el(
+            "td",
+            {
+              class: `review-people-cell${p.people?.length ? "" : " review-unset"}`,
+              "data-review-pbi-people": p.id,
+            },
+            peopleText(p),
+          ),
           el(
             "td",
             p.spUnknown
