@@ -80,6 +80,11 @@ let state = clone(initial),
   dailyScope = null,
   dailyData = null,
   dailyEpoch = 0,
+  // デイリーの経過時間（D、#142）。null は計っていない。表示だけで GitHub へは書かない。
+  dailyTimer = null,
+  dailyTimerModule = null,
+  dailyTimerTick = null,
+  dailyTimerOverAnnounced = false,
   unestimatedObserver = null;
 function valid(s) {
   return (
@@ -1517,6 +1522,7 @@ function syncUnestimatedToggle() {
 }
 function paintUnestimatedHighlights() {
   paintDailyHighlights();
+  paintDailyTimer();
   $("#board").classList.toggle("unestimated-suspended", document.hidden);
   syncUnestimatedToggle();
   paintCardEstimates();
@@ -6251,6 +6257,148 @@ function handleAssigneeShortcut(e) {
   );
 }
 document.addEventListener("keydown", handleAssigneeShortcut);
+// デイリーの経過時間（D、#142）。共有している 1 画面の右下に、15 分の枠と話している人の時間を出す。
+// 表示だけで GitHub へは書かず、読み取りも増やさない。同じタブの再読み込みで続きから計れるよう
+// sessionStorage にだけ置く（使えなければタブの中だけで動く）。話している人は担当者の絞り込み
+// （A / Shift+A・選択肢）の値で、変わったら 0:00 から数え直す。
+const DAILY_TIMER_KEY = "ideaboost-daily-timer";
+function saveDailyTimer() {
+  try {
+    if (dailyTimer)
+      sessionStorage.setItem(DAILY_TIMER_KEY, JSON.stringify(dailyTimer));
+    else sessionStorage.removeItem(DAILY_TIMER_KEY);
+  } catch {
+    // 保存できなくても、このタブの中では計り続ける。
+  }
+}
+void import("./daily-timer.js")
+  .then((module) => {
+    dailyTimerModule = module;
+    $("#daily-timer").disabled = false;
+    let saved = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(DAILY_TIMER_KEY) || "null");
+    } catch {
+      saved = null;
+    }
+    const now = Date.now();
+    dailyTimer = module.parseTimer(saved, now);
+    if (!dailyTimer) {
+      saveDailyTimer();
+      return;
+    }
+    // 読み込んだ時点で枠を超えていれば、もう一度は知らせない。
+    dailyTimerOverAnnounced = now - dailyTimer.start >= module.DAILY_LIMIT_MS;
+    startDailyTimerTick();
+    paintDailyTimer();
+  })
+  .catch(() => {}); // 読めなければ D は効かず、ボードはそのまま使える。
+function startDailyTimerTick() {
+  clearInterval(dailyTimerTick);
+  dailyTimerTick = setInterval(paintDailyTimer, 1000);
+}
+function dailySpeakerName(value) {
+  if (!value) return "";
+  if (value === UNASSIGNED) return "未割り当て";
+  const option = [...$("#assignee-filter").options].find(
+    (o) => o.value === value,
+  );
+  return option?.textContent?.trim() || value;
+}
+function paintDailyTimer() {
+  const button = $("#daily-timer");
+  button.setAttribute("aria-pressed", String(!!dailyTimer));
+  button.dataset.tooltip = dailyTimer
+    ? "デイリーの時間を止める（D）"
+    : "デイリーの時間を計る（D）";
+  // 全画面でも残る画面の右下に固定で出す（ボードの再描画・ページ送りに左右されない）。
+  const display = $("#daily-timer-display");
+  if (!dailyTimer || !dailyTimerModule) {
+    display.hidden = true;
+    return;
+  }
+  const now = Date.now();
+  const next = dailyTimerModule.withSpeaker(
+    dailyTimer,
+    $("#assignee-filter").value,
+    now,
+  );
+  if (next !== dailyTimer) {
+    dailyTimer = next;
+    saveDailyTimer();
+  }
+  const speaker = dailySpeakerName(dailyTimer.speaker),
+    view = dailyTimerModule.timerView(dailyTimer, now, speaker);
+  display.hidden = false;
+  display.classList.toggle("over", view.over);
+  display.querySelector(".daily-timer-total").textContent = view.total;
+  const lap = display.querySelector(".daily-timer-lap");
+  lap.hidden = !view.lap;
+  display.querySelector(".daily-timer-speaker").textContent = view.lap
+    ? speaker
+    : "";
+  display.querySelector(".daily-timer-lap-time").textContent = view.lap || "";
+  // 毎秒の読み上げはしない（role=timer は既定で live でない）。開始・終了・超過は通知で知らせる。
+  display.setAttribute("aria-label", view.label);
+  if (view.over && !dailyTimerOverAnnounced) {
+    dailyTimerOverAnnounced = true;
+    announce("デイリー: 15 分たちました");
+  }
+}
+function toggleDailyTimer() {
+  if (!dailyTimerModule) return;
+  if (dailyTimer) {
+    const total = dailyTimerModule.clockText(Date.now() - dailyTimer.start);
+    dailyTimer = null;
+    clearInterval(dailyTimerTick);
+    dailyTimerTick = null;
+    saveDailyTimer();
+    paintDailyTimer();
+    announce(`デイリー: ${total} で終了`);
+    return;
+  }
+  const now = Date.now();
+  dailyTimer = {
+    start: now,
+    speaker: $("#assignee-filter").value,
+    speakerStart: now,
+  };
+  dailyTimerOverAnnounced = false;
+  saveDailyTimer();
+  startDailyTimerTick();
+  paintDailyTimer();
+  announce("デイリー: 時間を計り始めました（枠 15 分）");
+}
+$("#daily-timer").onclick = toggleDailyTimer;
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key?.toLowerCase() !== "d" ||
+    e.defaultPrevented ||
+    e.repeat ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey ||
+    e.isComposing ||
+    composing ||
+    commentComposing ||
+    dragged ||
+    !dailyTimerModule
+  )
+    return;
+  const writing = (node) =>
+    node?.closest?.(
+      'input,textarea,select,option,[role="combobox"],[role="textbox"],[role="slider"],[role="spinbutton"],[contenteditable],.cm-editor',
+    );
+  if (writing(e.target) || writing(document.activeElement)) return;
+  const overlays = document.querySelectorAll(
+    'dialog[open],[popover]:popover-open,[data-toolbar-popover]:not([hidden]),[role="dialog"],[role="menu"],[role="listbox"]',
+  );
+  if ([...overlays].some((el) => !el.hidden && el.getClientRects().length))
+    return;
+  e.preventDefault();
+  toggleDailyTimer();
+});
 // 全画面で発表する PBI の 1 行を大きくし、↓↑ で送る（#101、#19 案 C）。表示だけで GitHub へは
 // 書かず、読み取りも増やさない。全画面（閲覧モード）の間だけ使え、抜けると元の見え方に戻る。
 function syncPresentToggle() {
