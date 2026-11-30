@@ -345,6 +345,41 @@ export function dailyChanges(
   }
   return changes;
 }
+// デイリースクラム用（#97）: 未完了の末端作業が、前の学校日から遡って何学校日続けて
+// 今と同じ Status だったか。history は新しい順（[0] が前の学校日）で、観測が無い・照合できない
+// 日は null。null の日で数えるのをやめ、それより前を推測しない。STALE_DAYS 以上だけ返す。
+// 前の学校日の観測が無いときは null（「停滞 0 件」と断定しない）。
+export const STALE_DAYS = 2,
+  STALE_LOOKBACK = 6;
+export type DailyStale = { days: number; since: string };
+export function dailyStale(
+  current: BurnTask[],
+  history: { day: string; tasks: BurnTask[] | null }[],
+): Record<string, DailyStale> | null {
+  if (!history.length || history[0].tasks === null) return null;
+  const days = history.map((entry) => ({
+    day: entry.day,
+    byId:
+      entry.tasks === null
+        ? null
+        : new Map(entry.tasks.map((task) => [task.id, task])),
+  }));
+  const stale: Record<string, DailyStale> = {};
+  for (const task of current) {
+    if (task.complete || task.status === null || cancelledBurnTask(task))
+      continue;
+    let count = 0,
+      since = "";
+    for (const { day, byId } of days) {
+      const before = byId?.get(task.id);
+      if (!before || before.complete || before.status !== task.status) break;
+      count++;
+      since = day;
+    }
+    if (count >= STALE_DAYS) stale[task.id] = { days: count, since };
+  }
+  return stale;
+}
 // スプリントレビュー用: Sprint 開始以降の最初の記録（基準）に無く、今はその Sprint にある
 // 末端作業。開始前に起票して途中で Sprint へ入れた作業も拾う。見送り・取消は数えない。
 // 基準の記録が無い・照合できないときは呼び出し側で null にし、推測しない。
@@ -709,6 +744,39 @@ export class BurnHistory {
       boundaries: await this.endingBoundaries(source, time),
     };
   }
+  // 停滞（#97）を数えるための、前の学校日から遡る直近 STALE_LOOKBACK 日の観測。前の学校日の
+  // snapshot は読み済みのものを使い、残りは 1 回の batch get で読む（GitHub は読まない）。
+  private async staleHistory(
+    previous: { day: string | null; basis: "school-days" | "observed" },
+    schoolDays: string[],
+    records: Observation[],
+    previousTasks: BurnTask[] | null,
+  ) {
+    if (previous.day === null || previousTasks === null) return [];
+    const pool =
+      previous.basis === "school-days"
+        ? schoolDays
+        : records.map((record) => record.day);
+    const days = [...new Set(pool)]
+      .filter((day) => day < previous.day!)
+      .sort()
+      .reverse()
+      .slice(0, STALE_LOOKBACK - 1);
+    const found = days.map((day) => records.find((r) => r.day === day));
+    const keys = found.flatMap((record) => (record ? [record.snapshotKey] : []));
+    const snapshots = keys.length
+      ? await this.storage.get<unknown>(keys)
+      : new Map<string, unknown>();
+    return [
+      { day: previous.day, tasks: previousTasks },
+      ...days.map((day, i) => ({
+        day,
+        tasks: found[i]
+          ? observationTasks(snapshots.get(found[i]!.snapshotKey), found[i]!)
+          : null,
+      })),
+    ];
+  }
   private async schedule(milestone: number | null): Promise<SchoolSchedule> {
     if (milestone === null) return { schoolDays: [], revision: "0" };
     const key = `school-days:${milestone}`;
@@ -1004,6 +1072,15 @@ export class BurnHistory {
           changes: dailyChanges(source.tasks, previousTasks),
           ...(comments
             ? {
+                stale: dailyStale(
+                  source.tasks,
+                  await this.staleHistory(
+                    previous,
+                    schedule.schoolDays,
+                    sameScope,
+                    previousTasks,
+                  ),
+                ),
                 // 基準は前の学校日の JST の終わり。day: の記録は Status が変わったときだけ
                 // 書き直されるので、observedAt を基準にするとその日のコメントが揺れる。
                 comments: dailyComments(

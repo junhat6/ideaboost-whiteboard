@@ -5,6 +5,7 @@ import { setup } from "./fixtures";
 // 動いた・完了した・追加された付箋に印を付ける。観測が無い日は「未観測」と出して
 // 印を付けない。切替を押すまで観測を読まない（ボードの読み込みを増やさない）。
 // 前の学校日の後にコメントが付いた付箋は吹き出しを強調し、読めなければ 0 件と断定しない（#81）。
+// Doing・Wait のまま 2 学校日以上動いていない付箋には「停滞 N日」を付け、帯は付けない（#97）。
 const toggle = (page: Page) => page.locator("#highlight-daily");
 const card = (page: Page, id: string) => page.locator(`[data-task="${id}"]`);
 
@@ -168,6 +169,58 @@ test("前の学校日の後にコメントが付いた付箋は吹き出しを�
     "aria-label",
     "コメント 3件",
   );
+});
+
+test("Doing・Wait のまま動いていない付箋に停滞の日数を出し、ToDo や動いた付箋には付けない", async ({
+  page,
+}) => {
+  await ready(page, {
+    day: "2026-11-27",
+    basis: "school-days",
+    observedAt: "2026-11-27T09:00:00Z",
+    changes: { "t0-1-0": { kind: "moved", from: "未整理" } },
+    comments: [],
+    stale: {
+      // 動いた付箋（サーバーの不整合）・ToDo・表示外の PBI は数えない。
+      "t0-1-0": { days: 2, since: "2026-11-26" },
+      "t0-0-0": { days: 4, since: "2026-11-24" },
+      "t1-1-0": { days: 3, since: "2026-11-25" },
+      "t1-2-0": { days: 2, since: "2026-11-26" },
+      "t6-1-0": { days: 2, since: "2026-11-26" },
+    },
+  });
+  await shortcut(page);
+  await expect(page.locator(".board-head .daily-summary")).toHaveText(
+    "11/27→ 移動1・停滞2",
+  );
+  await expect(page.locator('[data-daily-kind="stale"]')).toHaveCount(2);
+  const doing = card(page, "t1-1-0");
+  await expect(doing.locator(".daily-cue")).toHaveText("停滞3日");
+  await expect(doing.locator(".daily-cue")).toHaveAttribute(
+    "aria-label",
+    "作業中 のまま 3 学校日（11/25 の観測から変化なし）",
+  );
+  await expect(doing).not.toHaveClass(/daily-changed/);
+  await expect(card(page, "t1-2-0").locator(".daily-cue")).toHaveText(
+    "停滞2日",
+  );
+  await expect(card(page, "t0-1-0").locator(".daily-cue")).toHaveText("移動");
+  await expect(card(page, "t0-0-0").locator(".daily-cue")).toHaveCount(0);
+  // 動いた印と色で区別し、印は付箋の中に収まる。
+  const colors = await Promise.all(
+    ["t0-1-0", "t1-1-0"].map((id) =>
+      card(page, id)
+        .locator(".daily-cue")
+        .evaluate((n) => getComputedStyle(n).color),
+    ),
+  );
+  expect(colors[0]).not.toBe(colors[1]);
+  const box = (await doing.boundingBox())!,
+    cue = (await doing.locator(".daily-cue").boundingBox())!;
+  expect(cue.x + cue.width).toBeLessThanOrEqual(box.x + box.width);
+  await shortcut(page);
+  await expect(page.locator(".daily-cue")).toHaveCount(0);
+  await expect(page.locator("[data-daily-kind]")).toHaveCount(0);
 });
 
 test("コメントを読めないときは 0 件と断定しない", async ({ page }) => {

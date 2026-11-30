@@ -11,6 +11,7 @@ import {
   completedBurnTask,
   previousSchoolDay,
   dailyComments,
+  dailyStale,
 } from "../worker/burndown.ts";
 function fixture(sourceOverride?: () => Promise<Response>) {
   let now = Date.parse("2026-10-27T14:00:00Z"),
@@ -844,6 +845,79 @@ test("comments=1 の GET だけ最終コメントを頼み、コメント時刻�
   );
   assert.equal(response.status, 200);
   assert.equal((await response.json()).daily.comments, null);
+});
+
+test("停滞は前の学校日から遡って同じ Status が続いた学校日だけ数え、観測の欠けた日より前を推測しない", () => {
+  const task = (id: string, status: string, complete = false): any => ({
+    id,
+    parent: "p",
+    estimate: 1,
+    status,
+    complete,
+    milestone: 9,
+  });
+  const now = [
+    task("a", "作業中"),
+    task("b", "作業中"),
+    task("c", "レビュー中"),
+    task("d", "見送り"),
+    task("e", "完了", true),
+    task("f", "作業中"),
+  ];
+  const day = (d: string, tasks: any[] | null) => ({ day: d, tasks });
+  const history = [
+    day("2026-10-27", [
+      task("a", "作業中"),
+      task("b", "壁打ち中"),
+      task("c", "レビュー中"),
+      task("d", "見送り"),
+      task("e", "完了", true),
+      task("f", "作業中"),
+    ]),
+    day("2026-10-26", [
+      task("a", "作業中"),
+      task("b", "作業中"),
+      task("c", "レビュー中"),
+      task("d", "見送り"),
+      task("e", "完了", true),
+    ]),
+    day("2026-10-23", null),
+    day("2026-10-22", [task("a", "作業中"), task("c", "レビュー中")]),
+  ];
+  // a・c は 10/26 まで同じ（10/23 は観測が無いのでそこで止める）。b は前日に動いた、
+  // f は 10/26 に無かったので 1 日。見送り・完了は数えない。
+  assert.deepEqual(dailyStale(now, history), {
+    a: { days: 2, since: "2026-10-26" },
+    c: { days: 2, since: "2026-10-26" },
+  });
+  // 前の学校日の観測が無ければ断定しない。遡る日が無ければ空。
+  assert.equal(dailyStale(now, [day("2026-10-27", null)]), null);
+  assert.equal(dailyStale(now, []), null);
+});
+
+test("comments=1 の GET は前の学校日から遡った観測で停滞を返し、通常の GET には足さない", async () => {
+  const f = fixture();
+  const daily = async () =>
+    (
+      await (
+        await f.history.fetch(
+          new Request("https://test/api/burndown?milestone=9&comments=1"),
+        )
+      ).json()
+    ).daily;
+  // JST 10/27 だけ観測済み: 前の学校日 10/26 は未観測なので null。
+  assert.equal((await daily()).stale, null);
+  // 10/28: 前の学校日 10/27 の 1 日だけでは停滞にしない。
+  f.advance(86400000);
+  assert.deepEqual((await daily()).stale, {});
+  // 10/29: a は 10/27・10/28 と作業中のまま（2 学校日）。b は 10/29 に動いたので外す。
+  f.advance(86400000);
+  f.data.tasks[1].status = "作業中";
+  assert.deepEqual((await daily()).stale, {
+    a: { days: 2, since: "2026-10-27" },
+  });
+  const plain: any = await (await f.read()).json();
+  assert.equal(Object.hasOwn(plain.daily, "stale"), false);
 });
 
 test("途中で Sprint から抜けた作業は基準の記録と今の観測の差で分け、#番号は保存しない", async () => {
