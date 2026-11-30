@@ -7,10 +7,10 @@
     - 本番は**自分のドメインのサブドメイン**（`scripts/deployment-check.mjs` の `host`）に載せる。workers.dev では managed OAuth が使えない前提のため（8 章）。旧 workers.dev は移行期間の転送だけ（5 章）
     - 旧 URL の転送は **2 週間**（2026-12-14 まで）。その後に `LEGACY_PUBLIC_PATH` と workers.dev を外す（別 Issue）
     - メンバー対応表（6 章）は**ログイン必須化と同時に入れる**。正本は Access のグループ（1 人 1 グループ）
-    - Access のセッションは **1 週間**（`168h`）
-  - 設定は `scripts/access-admin.mjs`（3.0）で agent が流す。2026-11-30 に本番と dev へ `apply` 済み: One-time PIN、CI 用 service token（GitHub の production environment の secret にも登録）、ポリシー `ideaboost-ci-smoke`、Access アプリ 2 つ（セッション 1 週間）、Worker の secret。新ホストは Access の背後になり、旧 workers.dev の旧 path は今までどおり public-temporary で動く
+    - Access のセッションは **1 か月**（`730h`、Access の上限）。最初は 1 週間（`168h`）にしたが、2026-11-30 にオーナーが「1 週間で切れるのは早い」と希望して延ばし、本番と dev へ `apply` した。退会はセッション切れを待たず 6 章の手順で取り消す
+  - 設定は `scripts/access-admin.mjs`（3.0）で agent が流す。2026-11-30 に本番と dev へ `apply` 済み: One-time PIN、CI 用 service token（GitHub の production environment の secret にも登録）、ポリシー `ideaboost-ci-smoke`、Access アプリ 2 つ（セッションは当初 1 週間、同日に 1 か月へ変更）、Worker の secret。新ホストは Access の背後になり、旧 workers.dev の旧 path は今までどおり public-temporary で動く
   - 4.3 の未確認事項は実機で確かめた（dev で一時的に service token を許可し、確認後に戻した）: service token の JWT で `/api/health` が 200（`accessMode: team`）、POST と `/mcp` が 403（`service_token_read_only`）。service token の分岐は `sub` を要求しないので、`sub` が空かどうかは結果に効かない。Access は service token の要求に `CF_Authorization` の Cookie を返さなかったため、claim の中身は見ていない
-  - **止まっている所:** メンバーのグループ（6 章）が 0 件。グループが無いと members ポリシーを付けられず、切り替えると誰もログインできないので、`switch` はグループができてから行う
+  - **2026-11-30 にログイン必須へ切り替えた**（`switch`）。メンバーのグループはオーナーの依頼で agent が作った（`members`、6 人）。新ホストは Access の One-time PIN、旧 URL は新ホストへ 1 回の 308
   - 有料契約はしない（Zero Trust の Free は 50 人まで）。
 - 関連: [../OPERATIONS.md](../OPERATIONS.md)（public-temporary の承認と境界）、[../ACTIONS-DEPLOYMENT.md](../ACTIONS-DEPLOYMENT.md)（CI 配信経路）、[../RELEASE.md](../RELEASE.md)（昇格の流れ）
 
@@ -120,7 +120,7 @@ One-time PIN にする理由: どのメールのドメイン（個人・学校�
 2. `workers.dev` の行で **Enable Cloudflare Access** を押す（2025-10-03 の changelog「One-click Access for Workers」）。Preview URLs は `preview_urls: false` なので対象外
 3. **Manage Cloudflare Access** から、自動で作られた Access アプリを開く
 4. アプリの **Application Audience (AUD) Tag** を控える。これを Worker の `ACCESS_AUD` に入れる（3 章では入れない。2 章の (3) で入れる）
-5. セッションの長さを決める（例: 24 時間〜1 週間。短いほど退会の反映が早く、長いほどログインの手間が減る）
+5. セッションの長さを決める（短いほど退会の反映が早く、長いほどログインの手間が減る。採用は 1 か月 `730h`、上の「決めたこと」）
 
 ### 3.3 ポリシー（A2）
 
@@ -213,8 +213,10 @@ service token で通った要求にも Access は `Cf-Access-Jwt-Assertion` を�
 
 ### 誰が・どの順で更新するか
 
-1. オーナー: Zero Trust でグループを足す・直す・消す（退会なら、その人のセッションも取り消す）
-2. agent: `node scripts/access-admin.mjs apply`（ポリシーと `MEMBER_DIRECTORY` を付け直す）
+メンバー一覧の元は、オーナーの手元のファイル（git の外、権限 600。1 行 1 人で「GitHub の login とメール」）。agent はそれを読むだけで、メールを表示・記録しない。
+
+1. オーナー: 一覧のファイルを直す（または Zero Trust でグループを直接直す）。退会なら、その人のセッションも Zero Trust で取り消す
+2. agent: `node scripts/access-admin.mjs members <ファイル>` → `apply` → `apply --dev`（グループ → ポリシーと `MEMBER_DIRECTORY`）。一覧から消えた人のグループは消さずに `stale` の数で知らせるので、確かめてから Zero Trust で消す
 
 1 だけで止まっても安全側に倒れる。足したのに 2 が遅れれば、その人は Worker の 403 で入れない。消したのに 2 が遅れても、Access が入口で拒否する。
 
@@ -263,6 +265,16 @@ Worker が既に行っていること（設定は不要）:
 
 - `@cloudflare/workers-oauth-provider` で Worker が DCR・CIMD・トークン発行を担い、ログインは Access for SaaS（OIDC）に任せる。8.1 で通らないクライアントがあるときに切り替える
 - 代償: コードが大きい（同意画面・トークンの保存・上流との連携）。Access for SaaS の client secret など、新しい secret と承認が要る
+
+### 8.2.1 2026-11-30 の実機の結果（dev → 本番の順で有効化済み）
+
+`access-admin.mjs apply` が両方の Access アプリに managed OAuth（`oauth_configuration`）を入れる。redirect URI は claude.ai・claude.com・ChatGPT の callback と、ループバック・localhost（Claude Code・Codex）。grant は 1 週間、access token は 15 分。
+
+- 未ログインの MCP クライアント（`/mcp` への POST）: 401 と `WWW-Authenticate: Bearer … resource_metadata="https://<host>/.well-known/cloudflare-access-protected-resource/mcp"`。その文書の `resource` は `https://<host>/mcp` と一致し、`authorization_servers` は team domain。Worker に `/.well-known/oauth-protected-resource` を足す必要は無い（Access が返す）
+- authorization server metadata: DCR（`registration_endpoint`）あり、PKCE は S256、`grant_types` は authorization_code と refresh_token。CIMD は metadata に記載なし
+- ブラウザ（`Accept: text/html` と `Sec-Fetch-Mode: navigate`）は今までどおり 302 でログインへ。ヘッダーの無い curl は 401 になった（以前は 302）
+- CI の service token の読み取りは変わらず 200
+- 未確認: 実際の AI クライアント（claude.ai・Claude Code・Codex・ChatGPT）からのログインと `notes_list`。メンバーが One-time PIN でログインする必要があり、agent はできない
 
 ### 8.3 未確認事項（実機の Access で確かめるまで決めない）
 

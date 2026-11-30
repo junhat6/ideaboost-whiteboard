@@ -4,6 +4,7 @@
 //   node scripts/access-admin.mjs status    何がそろっているかを数だけ出す（メール・秘密は出さない）
 //   node scripts/access-admin.mjs apply     OTP・CI 用 service token・ポリシー・Access アプリ・Worker の secret をそろえる
 //   node scripts/access-admin.mjs apply --dev   dev（ideaboost-whiteboard-dev）の Access アプリと secret をそろえる
+//   node scripts/access-admin.mjs members <file>   メンバー一覧（1 行 1 人: login とメール）から Access のグループを作り直す
 //   node scripts/access-admin.mjs claims    service token で入ったときの JWT の claim の名前と、sub が空かを出す
 //   node scripts/access-admin.mjs switch    本番 Worker をチームモードに切り替える（AUTH_MODE を外す）
 //
@@ -31,8 +32,29 @@ const { worker, host } = targets.production;
 const serviceTokenName = "ideaboost-ci-smoke";
 /** メンバーのグループ名。後ろはメンバーのキー（worker/auth.ts の MEMBER_KEY と同じ形）。 */
 export const MEMBER_GROUP = /^ideaboost:([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)$/;
-// 1 週間。学生のチームで毎日メールの PIN を打つ手間を避ける。退会は Zero Trust の画面でセッションを取り消す（runbook 6 章）。
-const sessionDuration = "168h";
+// 1 か月（Access の上限 730h）。2026-11-30 にオーナーが「1 週間で切れるのは早い」と希望して 168h から延ばした。
+// 退会の反映はセッション切れを待たず、Zero Trust の画面でセッションを取り消す（runbook 6 章）。
+const sessionDuration = "730h";
+/**
+ * リモート MCP（ADR 018、runbook 8.1）の Access managed OAuth。未ログインの MCP クライアントに 401 と OAuth の案内を返し、
+ * ログイン後はブラウザと同じ Access の JWT がオリジンに届く（Worker の認証と対応表をそのまま使う）。
+ * redirect URI は、使う AI クライアントの callback だけ。Claude Code・Codex などの手元のクライアントはループバックで受ける。
+ */
+const oauthConfiguration = {
+  enabled: true,
+  dynamic_client_registration: {
+    enabled: true,
+    allow_any_on_localhost: true,
+    allow_any_on_loopback: true,
+    allowed_uris: [
+      "https://claude.ai/api/mcp/auth_callback",
+      "https://claude.com/api/mcp/auth_callback",
+      "https://chatgpt.com/connector_platform_oauth_redirect",
+    ],
+  },
+  // grant はセッションと同じ 1 週間。access token は短くし、退会の反映を早める。
+  grant: { session_duration: sessionDuration, access_token_lifetime: "15m" },
+};
 const keychainAccess = "ideaboost-cloudflare-access";
 const keychainCi = "ideaboost-ci-smoke";
 
@@ -90,6 +112,56 @@ async function api(token, method, path, body) {
     throw new Error(`${method} ${path.replace(/[0-9a-f-]{32,}/g, "<id>")} failed: ${response.status} ${errors}`);
   }
   return data.result;
+}
+
+/**
+ * メンバー一覧のファイル（git の外、権限 600）を読む。1 行 1 人で「GitHub の login と、その人のメール（空白区切り）」。
+ * 形が誤っていれば、どの行かだけを言って止める（メールは出さない）。
+ */
+export function parseMembersFile(text) {
+  const members = {};
+  const seen = new Set();
+  text.split("\n").forEach((line, index) => {
+    const [login, ...emails] = line.trim().split(/[\s,]+/).filter(Boolean);
+    if (!login || login.startsWith("#")) return;
+    const key = login.toLowerCase();
+    const normalized = emails.map((e) => e.toLowerCase());
+    if (
+      !MEMBER_GROUP.test(`ideaboost:${key}`) ||
+      members[key] ||
+      !normalized.length ||
+      normalized.some((e) => !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(e) || seen.has(e))
+    )
+      throw new Error(`メンバー一覧の ${index + 1} 行目の形が違う（login の重複・メールの重複・メールの形）`);
+    normalized.forEach((e) => seen.add(e));
+    members[key] = normalized;
+  });
+  if (!Object.keys(members).length) throw new Error("メンバー一覧が空");
+  return members;
+}
+
+/** メンバー一覧から Access のグループ `ideaboost:<login>` を作る・直す。一覧に無いグループは消さずに数だけ出す。 */
+async function syncMemberGroups(file) {
+  const { readFile } = await import("node:fs/promises");
+  const members = parseMembersFile(await readFile(file, "utf8"));
+  const token = accessToken();
+  const groups = await api(token, "GET", "access/groups?per_page=100");
+  let created = 0;
+  let updated = 0;
+  for (const [key, emails] of Object.entries(members)) {
+    const name = `ideaboost:${key}`;
+    const body = { name, include: emails.map((email) => ({ email: { email } })) };
+    const existing = groups.find((g) => g.name === name);
+    if (existing) {
+      await api(token, "PUT", `access/groups/${existing.id}`, body);
+      updated++;
+    } else {
+      await api(token, "POST", "access/groups", body);
+      created++;
+    }
+  }
+  const stale = groups.filter((g) => MEMBER_GROUP.test(g.name ?? "") && !members[MEMBER_GROUP.exec(g.name)[1]]).length;
+  console.log(JSON.stringify({ members: Object.keys(members).length, emails: Object.values(members).flat().length, created, updated, stale }));
 }
 
 /** グループ一覧から対応表 `{キー: [メール]}` を作る。グループの Include の email 規則だけを数える。 */
@@ -218,6 +290,7 @@ async function apply(options = {}) {
     // One-time PIN だけでログインさせる（runbook 3.1）。選択画面を出さずに PIN へ進む。
     allowed_idps: [(s.otp ?? (await state(token)).otp).id],
     auto_redirect_to_identity: true,
+    ...(options.oauth === false ? {} : { oauth_configuration: oauthConfiguration }),
     policies: [ci, members].filter(Boolean).map((p, i) => ({ id: p.id, precedence: i + 1 })),
   };
   const existing = s.apps.find((a) => a.domain === target.host);
@@ -346,10 +419,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     status,
     apply: () => apply({ target, rotate: process.argv.includes("--rotate") }),
     claims,
+    members: () => syncMemberGroups(process.argv[3]),
     switch: switchToTeam,
   }[command];
   if (!run) {
-    console.error("usage: node scripts/access-admin.mjs status|apply [--dev] [--rotate]|claims|switch");
+    console.error("usage: node scripts/access-admin.mjs status|apply [--dev] [--rotate]|members <file>|claims|switch");
     process.exit(2);
   }
   run().catch((error) => {
