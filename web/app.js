@@ -1055,6 +1055,8 @@ function paintCurrentSprint() {
     $("#current-sprint-label").textContent = "";
     $("#current-sprint-label").removeAttribute("title");
     $("#current-sprint-dates").textContent = "";
+    $("#current-sprint-goal").hidden = true;
+    paintSprintGoal();
     return;
   }
   const data =
@@ -1088,7 +1090,94 @@ function paintCurrentSprint() {
     $("#current-sprint-label").textContent = label;
   if ($("#current-sprint-dates").textContent !== dates)
     $("#current-sprint-dates").textContent = dates;
+  $("#current-sprint-goal").hidden = status !== "current";
+  paintSprintGoal();
 }
+// Sprint の目標（#119）: 現在 Sprint の milestone の説明（割当メタデータを除いた原文）を読むだけ。
+// 要約・推測はせず、書くのは GitHub の milestone。デイリーで目標を見るために別タブを開いていたため。
+function sprintGoalState() {
+  if (!adapter?.loadCurrentSprint) return { status: "sample" };
+  const data =
+    currentSprintAdapter === adapter &&
+    currentSprintKey === currentSprintContext()
+      ? currentSprintResult
+      : null;
+  const current = data?.currentSprint;
+  if (
+    current &&
+    (Date.now() < Date.parse(current.startAt) ||
+      (current.endAt !== null && Date.now() >= Date.parse(current.endAt)))
+  )
+    return { status: "loading" };
+  return { status: data?.status || "loading", current };
+}
+function paintSprintGoal() {
+  const dialog = $("#sprint-goal-dialog");
+  if (!dialog?.open) return;
+  const { status, current } = sprintGoalState();
+  const text = $("#sprint-goal-text"),
+    edit = $("#sprint-goal-edit"),
+    scope = state.scope || {};
+  $("#sprint-goal-heading").textContent =
+    status === "current" ? `${current.title} の目標` : "Sprint の目標";
+  $("#sprint-goal-period").textContent =
+    status === "current" ? $("#current-sprint-dates").textContent : "";
+  const goal = status === "current" ? current.goal : null;
+  text.dataset.state = goal ? "goal" : status === "current" ? "empty" : status;
+  text.textContent =
+    status === "current"
+      ? goal || "この Sprint の milestone に目標が書かれていません。"
+      : status === "none"
+        ? "現在の Sprint がありません。"
+        : status === "unavailable"
+          ? "現在の Sprint を確認できません。"
+          : status === "sample"
+            ? "サンプル表示では Sprint の目標を読みません。"
+            : "現在の Sprint を確認中…";
+  const repoPart = /^[A-Za-z0-9_.-]+$/;
+  const href =
+    status === "current" &&
+    repoPart.test(scope.owner || "") &&
+    repoPart.test(scope.repo || "")
+      ? `https://github.com/${scope.owner}/${scope.repo}/milestones/${current.number}/edit`
+      : "";
+  edit.hidden = !href;
+  if (href) edit.href = href;
+  else edit.removeAttribute("href");
+}
+function openSprintGoal() {
+  const dialog = $("#sprint-goal-dialog");
+  if (dialog.open) return;
+  dialog.showModal();
+  paintSprintGoal();
+  dialog.querySelector(".close-dialog").focus();
+  void refreshCurrentSprint();
+}
+$("#current-sprint-goal").onclick = openSprintGoal;
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key?.toLowerCase() !== "g" ||
+    e.defaultPrevented ||
+    e.repeat ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey ||
+    e.isComposing ||
+    composing ||
+    commentComposing ||
+    dragged ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  const writing = (node) =>
+    node?.closest?.(
+      "input,textarea,select,[role=combobox],[contenteditable],.cm-editor",
+    );
+  if (writing(e.target) || writing(document.activeElement)) return;
+  e.preventDefault();
+  openSprintGoal();
+});
 async function refreshCurrentSprint(force = false) {
   const source = adapter;
   if (!source?.loadCurrentSprint || snapshotPending) return;
@@ -1143,7 +1232,12 @@ async function refreshCurrentSprint(force = false) {
             start >= end ||
             (end + 9 * 3600000) % 86400000 !== 0)) ||
         now < start ||
-        (end !== null && now >= end)
+        (end !== null && now >= end) ||
+        !(
+          sprint.goal === null ||
+          sprint.goal === undefined ||
+          (typeof sprint.goal === "string" && sprint.goal.length <= 8002)
+        )
       )
         throw Error("invalid_current_sprint");
     } else if (data.currentSprint !== null)

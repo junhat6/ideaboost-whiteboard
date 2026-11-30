@@ -6,6 +6,8 @@ import {
   currentSprintAssignmentWindow,
   currentSprintSelection,
   sprintAssignmentWindow,
+  sprintGoal,
+  SPRINT_GOAL_LIMIT,
 } from "./sprint-boundary.mjs";
 import { fixture, env, req } from "../tests/github-fixture.mjs";
 
@@ -42,6 +44,7 @@ const expected = {
   policy: "sprint-v2-exclusive-jst",
   startAt: "2026-10-27T15:00:00.000Z",
   endAt: "2026-11-03T15:00:00.000Z",
+  goal: null,
 };
 
 test("current sprint switches at exact JST midnight, start inclusive and end exclusive", () => {
@@ -449,4 +452,42 @@ test("current endpoint rejects parameters, unsupported methods, or missing princ
     401,
   );
   assert.equal(f.calls.length, 0);
+});
+
+test("sprint goal shows the human-written milestone text without assignment metadata", () => {
+  assert.equal(sprintGoal(null), null);
+  assert.equal(sprintGoal(marker("2026-10-28")), null);
+  assert.equal(sprintGoal("  \r\n\r\n  "), null);
+  assert.equal(
+    sprintGoal(
+      `開始: 2026-12-01（JST）。\r\n\r\n\r\n\r\n目標: 付箋を **Issue** にする  \n\n${marker("2026-12-01")}\n`,
+    ),
+    "開始: 2026-12-01（JST）。\n\n目標: 付箋を **Issue** にする",
+  );
+  // 閉じていないコメントの後ろは見せない（メタデータの断片を目標として出さない）。
+  assert.equal(sprintGoal("目標\n<!-- idea-boost-sprint:v2 {"), "目標");
+  const long = sprintGoal("あ".repeat(SPRINT_GOAL_LIMIT + 10));
+  assert.equal(Array.from(long).length, SPRINT_GOAL_LIMIT + 1);
+  assert.ok(long.endsWith("…"));
+});
+
+test("current sprint carries the goal of the selected milestone only", () => {
+  const rows = [
+    previous(),
+    milestone(10, {
+      description: `目標: 前の Sprint と混ぜない\n${marker("2026-10-28")}`,
+    }),
+  ].map((m) => ({
+    ...m,
+    hasAssignmentMetadata: true,
+    assignmentWindow: currentSprintAssignmentWindow(m),
+    goal: sprintGoal(m.description),
+  }));
+  assert.deepEqual(
+    currentSprintSelection(rows, Date.parse("2026-10-28T00:00:00Z")),
+    {
+      currentSprint: { ...expected, goal: "目標: 前の Sprint と混ぜない" },
+      status: "current",
+    },
+  );
 });

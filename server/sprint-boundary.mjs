@@ -74,6 +74,24 @@ export function currentSprintAssignmentWindow(milestone) {
   };
 }
 
+// Sprint の目標（#119）: milestone の説明から、割当メタデータなどの HTML コメントを除いた
+// 人が書いた文。GitHub の原文をそのまま見せるだけで、要約・推測・Markdown の解釈はしない。
+export const SPRINT_GOAL_LIMIT = 4000;
+export function sprintGoal(description) {
+  if (typeof description !== "string") return null;
+  const text = description
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!text) return null;
+  const chars = Array.from(text);
+  return chars.length > SPRINT_GOAL_LIMIT
+    ? chars.slice(0, SPRINT_GOAL_LIMIT).join("") + "…"
+    : text;
+}
+
 // The catalog reader supplies validated rows and marks only explicit assignment
 // metadata. Legacy/plain milestones do not claim a period; malformed marked
 // metadata does, so it cannot safely be ignored when choosing a current sprint.
@@ -97,6 +115,7 @@ export function currentSprintSelection(milestones, now = Date.now()) {
       number: current.number,
       title: current.title,
       ...current.assignmentWindow,
+      goal: current.goal ?? null,
     },
     status: "current",
   };
