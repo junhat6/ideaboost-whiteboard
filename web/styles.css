@@ -2551,6 +2551,17 @@ input[type="checkbox"] {
   width: 100%;
   flex-shrink: 0;
 }
+/* 受け入れ条件が未記入の PBI（#129）: 原文のゴールと取り違えないよう muted の 1 行。
+   警告色や枠は使わず、押すと従来どおり PBI の詳細を開いてその場で書ける。 */
+#board .goal-text.goal-missing {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  font-weight: 500;
+}
+#board .goal-text.goal-missing:hover {
+  color: var(--accent-hover);
+}
 
 .toolbar input,
 .toolbar select,

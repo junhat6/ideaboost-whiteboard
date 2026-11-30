@@ -140,6 +140,41 @@ test("Markdown remains literal and malicious HTML cannot execute", async ({
   await expect(page.locator(".goal-text").first()).not.toContainText("偽");
   expect(await page.evaluate(() => !!(window as any).pwned)).toBe(false);
 });
+// #129: リファインメントで「受け入れ条件が書かれていない PBI」を 6 行から見分ける。
+// 節がある PBI は原文だけ、見送りの PBI と本文を書き足した後は「未記入」を出さない。
+test("Demo goal shows a quiet missing cue only for PBIs without acceptance criteria", async ({
+  page,
+}) => {
+  const s = await setup(page);
+  s.board.lanes[1].body = "## 詳細\n本文だけで受け入れ条件の見出しが無い";
+  s.board.lanes[2].body = "## 受け入れ条件\n\n## 詳細\n節はあるが中身が空";
+  s.board.lanes[3].body = "";
+  (s.board.lanes[3] as any).status = "見送り";
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  const goals = page.locator(".goal-text");
+  await expect(page.locator(".goal-text.goal-missing")).toHaveCount(2);
+  await expect(goals.nth(0)).toContainText("原文の **Markdown** を保持する");
+  await expect(goals.nth(0)).not.toContainText("未記入");
+  await expect(goals.nth(1)).toHaveText("受け入れ条件 未記入");
+  await expect(goals.nth(1)).toHaveAttribute(
+    "aria-label",
+    /受け入れ条件が未記入です.*（#2）/,
+  );
+  await expect(goals.nth(2)).toHaveClass(/goal-missing/);
+  await expect(goals.nth(3)).not.toHaveClass(/goal-missing/);
+  await expect(goals.nth(3)).toHaveText("");
+  // 押すと従来どおり PBI の詳細が開き、その場で書ける。
+  await goals.nth(1).click();
+  await expect(page.locator("#details")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#details")).not.toBeVisible();
+  s.board.lanes[1].body = "## 受け入れ条件\n- 一覧で絞り込める";
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  await expect(goals.nth(1)).toHaveText("- 一覧で絞り込める");
+  await expect(page.locator(".goal-text.goal-missing")).toHaveCount(1);
+});
 test("auto refresh continues in editor, pauses in picker and resumes", async ({
   page,
 }) => {
