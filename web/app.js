@@ -684,6 +684,13 @@ function goal(body) {
   }
   return "";
 }
+// 担当者の絞り込みの「未割り当て」（#127）。GitHub の login に ":" は使えないので、人と衝突しない。
+const UNASSIGNED = ":unassigned";
+function unassignedTask(t) {
+  return Array.isArray(t.assignees)
+    ? t.assignees.length === 0
+    : !t.assignee || t.assignee === "none";
+}
 function person(t) {
   return t.assignees
     ? t.assignees.map((a) => a.name || a.login).join("・") || "未割り当て"
@@ -858,7 +865,9 @@ function assigneeHours() {
           Number.isFinite(t.estimateHours) &&
           t.estimateHours >= 0 &&
           t.estimateHours <= 1000));
-    for (const a of t.assignees) {
+    // 担当者の居ない作業は「未割り当て」の候補へまとめて数える（#127）。
+    const owners = t.assignees.length ? t.assignees : [{ login: UNASSIGNED }];
+    for (const a of owners) {
       if (!a?.login) continue;
       if (!result.has(a.login))
         result.set(a.login, {
@@ -1801,9 +1810,11 @@ function matching() {
     (t) =>
       ids.has(t.lane) &&
       (!a ||
-        (t.assignees
-          ? t.assignees.some((p) => p.login === a)
-          : t.assignee === a)) &&
+        (a === UNASSIGNED
+          ? unassignedTask(t)
+          : t.assignees
+            ? t.assignees.some((p) => p.login === a)
+            : t.assignee === a)) &&
       (!q ||
         `${t.title} ${t.body} ${state.lanes.find((l) => l.id === t.lane)?.title}`
           .toLocaleLowerCase()
@@ -1897,7 +1908,7 @@ function syncAssigneeFilter() {
       ...[...state.lanes, ...state.tasks].flatMap((i) => i.assignees || []),
     ].map((a) => [a.login, a]),
   );
-  if (chosen && !users.has(chosen))
+  if (chosen && chosen !== UNASSIGNED && !users.has(chosen))
     users.set(chosen, { login: chosen, name: chosen + "（現在の候補外）" });
   const hours = assigneeHours();
   const html =
@@ -1907,7 +1918,14 @@ function syncAssigneeFilter() {
         const h = assigneeHoursText(hours.get(a.login));
         return `<option value="${esc(a.login)}" data-login="${esc(a.login)}" data-avatar="${esc(a.avatarUrl || "")}"${h ? ` data-hours="${esc(h)}"` : ""}>${esc(a.name || a.login)}</option>`;
       })
-      .join("");
+      .join("") +
+    // 表示中の PBI に担当者の居ない作業があるときだけ出す（選んでいる間は残す、#127）。
+    (chosen === UNASSIGNED || unassignedOnBoard()
+      ? (() => {
+          const h = assigneeHoursText(hours.get(UNASSIGNED));
+          return `<option value="${UNASSIGNED}" data-symbol="○"${h ? ` data-hours="${esc(h)}"` : ""}>未割り当て</option>`;
+        })()
+      : "");
   if (select.innerHTML !== html) {
     select.innerHTML = html;
     select.value = chosen;
@@ -6056,11 +6074,16 @@ void import("./assignee-cycle.js")
     cycleAssignee = module.cycleAssignee;
   })
   .catch(() => {}); // 読めなければ A は効かず、担当者の選択肢はそのまま使える。
+function unassignedOnBoard() {
+  const lanes = new Set(selectedLanes().map((l) => l.id));
+  return state.tasks.some((t) => lanes.has(t.lane) && unassignedTask(t));
+}
 function assigneesOnBoard() {
   const lanes = new Set(selectedLanes().map((l) => l.id));
   const logins = new Set();
   for (const t of state.tasks) {
     if (!lanes.has(t.lane)) continue;
+    if (unassignedTask(t)) logins.add(UNASSIGNED);
     if (Array.isArray(t.assignees)) {
       for (const a of t.assignees) if (a?.login) logins.add(a.login);
     } else if (t.assignee && t.assignee !== "none") logins.add(t.assignee);
@@ -6096,15 +6119,12 @@ function handleAssigneeShortcut(e) {
   const select = $("#assignee-filter");
   if (select.disabled) return;
   const order = [...select.options].map((o) => o.value).filter(Boolean);
-  const next = cycleAssignee(
-    order,
-    assigneesOnBoard(),
-    select.value,
-    e.shiftKey ? -1 : 1,
-  );
+  // 「未割り当て」は選択肢の末尾にあり、人を回った後・「全員」の前に送る（#127）。
+  const present = assigneesOnBoard();
+  const next = cycleAssignee(order, present, select.value, e.shiftKey ? -1 : 1);
   e.preventDefault();
   if (!next) {
-    announce("担当者: 表示中の PBI に担当者の付いた作業がありません");
+    announce("担当者: 表示中の PBI に作業がありません");
     return;
   }
   if (next.value !== select.value) {
@@ -6115,9 +6135,11 @@ function handleAssigneeShortcut(e) {
     ? select.selectedOptions[0]?.textContent || next.value
     : "全員";
   announce(
-    next.value
-      ? `担当者: ${name}（${next.index}/${next.total}人目）`
-      : "担当者: 全員",
+    next.value === UNASSIGNED
+      ? "担当者: 未割り当て"
+      : next.value
+        ? `担当者: ${name}（${next.index}/${next.total - (present.has(UNASSIGNED) ? 1 : 0)}人目）`
+        : "担当者: 全員",
   );
 }
 document.addEventListener("keydown", handleAssigneeShortcut);
