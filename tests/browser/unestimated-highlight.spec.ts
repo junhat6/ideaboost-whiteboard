@@ -721,3 +721,90 @@ test("多数の小さい付箋でも細い輪郭とlabelはtitle・担当者の�
   expect(f.posts()).toBe(0);
   expect(f.burndownReads()).toBe(0);
 });
+
+// #102: リファインメントで SP を付けていない PBI を 6 行から目で探さないよう、U の強調で
+// 公開確認済みの SP 未設定（null）の PBI 行にも静的な枠を付ける。0・未取得・見送りは付けない。
+test("Uの強調でSP未設定のPBI行だけに静的な枠を付け、0・未取得・見送りには付けずレイアウトを動かさない", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  (f.board as any).storyPoints = {
+    // p0=未設定, p1=0, p2=未取得（値なし）, p3=3, p4=見送りの未設定, p5=未設定
+    values: { 1: null, 2: 0, 4: 3, 5: null, 6: null },
+  };
+  (f.board.lanes[4] as any).status = "見送り";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const row = (id: string) => page.locator(`#board [data-pbi-row="${id}"]`);
+  await expect(page.locator(".points-unset-highlight")).toHaveCount(0);
+  const before = await row("p0").evaluate((cell) =>
+    [...cell.querySelectorAll(".pbi-title, .pbi-context, .lane-progress")].map(
+      (n) => JSON.stringify(n.getBoundingClientRect()),
+    ),
+  );
+  const reads = f.reads(),
+    posts = f.posts();
+  await shortcut(page);
+  await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".points-unset-highlight")).toHaveCount(2);
+  for (const id of ["p0", "p5"]) {
+    await expect(row(id)).toHaveClass(/points-unset-highlight/);
+    await expect(row(id).locator(".points-unset-cue")).toHaveText(
+      "Story points 未設定",
+    );
+  }
+  for (const id of ["p1", "p2", "p3", "p4"])
+    await expect(row(id)).not.toHaveClass(/points-unset-highlight/);
+  // 静的な枠: 動きを持たず、文字・SP 欄・進捗の位置と幅を変えない。
+  await expect(row("p0")).toHaveCSS("animation-name", "none");
+  expect(
+    await row("p0").evaluate((cell) => getComputedStyle(cell).boxShadow),
+  ).toContain("inset");
+  expect(
+    await row("p0").evaluate((cell) =>
+      [
+        ...cell.querySelectorAll(".pbi-title, .pbi-context, .lane-progress"),
+      ].map((n) => JSON.stringify(n.getBoundingClientRect())),
+    ),
+  ).toEqual(before);
+  await expect(row("p0").locator(".story-points")).toBeHidden();
+  // 0 件の通知は、未設定の PBI が残っている間は出さない。
+  await expect(page.locator("#announcement")).not.toHaveText(/0件です/);
+  await shortcut(page);
+  await expect(
+    page.locator(".points-unset-highlight, .points-unset-cue"),
+  ).toHaveCount(0);
+  expect(f.reads()).toBe(reads);
+  expect(f.posts()).toBe(posts);
+  expect(f.burndownReads()).toBe(0);
+});
+
+test("SPを扱うボードの0件通知は、タスクとPBIの両方が0件のときだけ対象を分かる文言で出す", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  for (const task of f.board.tasks) (task as any).estimateHours = 0;
+  (f.board as any).storyPoints = {
+    // 見送りの未設定は数えない。p6 はページ外。
+    values: { 1: 0, 2: 1, 3: 2, 4: 3, 5: null, 6: 5, 7: null },
+  };
+  (f.board.lanes[4] as any).status = "見送り";
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await shortcut(page);
+  await expect(page.locator("#announcement.visible")).toHaveText(
+    "未見積もりのタスクと Story points 未設定の PBI は0件です",
+  );
+  await expect(page.locator(".points-unset-highlight")).toHaveCount(0);
+  await shortcut(page);
+  // 表示中の PBI の SP が 1 件でも未取得なら 0 件と断定しない。
+  (f.board as any).storyPoints = {
+    values: { 1: 0, 2: 1, 4: 3, 5: null, 6: 5 },
+  };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await shortcut(page);
+  await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#announcement")).not.toHaveText(/0件です/);
+  expect(f.posts()).toBe(0);
+});

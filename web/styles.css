@@ -3523,6 +3523,21 @@ input[type="checkbox"] {
   letter-spacing: 0;
   white-space: nowrap;
 }
+/* SP 未設定の PBI 行（#102）: タスクの静的な輪郭と同じ accent の内側 2px。
+   box-shadow なので行の文字・SP 欄の幅・レイアウトを動かさず、動きも持たない。 */
+.pbi-cell.points-unset-highlight {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.points-unset-cue {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 @keyframes unestimated-halo {
   0%,
   100% {
@@ -5257,4 +5272,28 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 #board.overview .task-comments + .task-estimate {
   margin-left: auto;
   min-width: 44px;
+}
+
+/* 全画面（F）の閲覧モード（#100）。詳細は読むだけにし、書き込みの手段を出さない。
+   下書きは隠すだけで捨てない。全画面を抜けると同じ詳細がそのまま編集に戻る。 */
+.view-only-note {
+  display: none;
+  margin: 0 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.detail-dialog.view-only .view-only-note {
+  display: block;
+}
+.detail-dialog.view-only #rename-issue,
+.detail-dialog.view-only .editor-statusbar .dialog-actions,
+.detail-dialog.view-only #recover-edit,
+.detail-dialog.view-only .editor-hint,
+.detail-dialog.view-only .form-row > label,
+.detail-dialog.view-only #estimate-hours-editor,
+.detail-dialog.view-only #parent-editor,
+.detail-dialog.view-only #story-point-editor,
+.detail-dialog.view-only #comment-form,
+.detail-dialog.view-only .detail-footer {
+  display: none;
 }
