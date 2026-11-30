@@ -19,3 +19,13 @@ test("ideaboost:<キー> のグループだけを対応表にし、Worker の検
   });
   assert.equal(parseMemberDirectory(JSON.stringify(directory))?.get("a@school.example.edu"), "member-a");
 });
+
+test("メンバー一覧のファイル: login ごとにメールをまとめ、重複や形の誤りは行番号だけ出して止める", async () => {
+  const { parseMembersFile } = await import("../scripts/access-admin.mjs");
+  assert.deepEqual(parseMembersFile("Member-A a@example.com A2@school.example.edu\n\n# comment\nmember-b b@example.com\n"), {
+    "member-a": ["a@example.com", "a2@school.example.edu"],
+    "member-b": ["b@example.com"],
+  });
+  for (const bad of ["member-a", "member-a not-an-email", "member-a a@example.com\nmember-a b@example.com", "member-a a@example.com\nmember-b A@example.com", "Bad_Key a@example.com"])
+    assert.throws(() => parseMembersFile(bad), (e: Error) => !e.message.includes("@"));
+});

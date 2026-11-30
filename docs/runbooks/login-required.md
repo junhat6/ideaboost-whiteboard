@@ -10,7 +10,7 @@
     - Access のセッションは **1 週間**（`168h`）
   - 設定は `scripts/access-admin.mjs`（3.0）で agent が流す。2026-11-30 に本番と dev へ `apply` 済み: One-time PIN、CI 用 service token（GitHub の production environment の secret にも登録）、ポリシー `ideaboost-ci-smoke`、Access アプリ 2 つ（セッション 1 週間）、Worker の secret。新ホストは Access の背後になり、旧 workers.dev の旧 path は今までどおり public-temporary で動く
   - 4.3 の未確認事項は実機で確かめた（dev で一時的に service token を許可し、確認後に戻した）: service token の JWT で `/api/health` が 200（`accessMode: team`）、POST と `/mcp` が 403（`service_token_read_only`）。service token の分岐は `sub` を要求しないので、`sub` が空かどうかは結果に効かない。Access は service token の要求に `CF_Authorization` の Cookie を返さなかったため、claim の中身は見ていない
-  - **止まっている所:** メンバーのグループ（6 章）が 0 件。グループが無いと members ポリシーを付けられず、切り替えると誰もログインできないので、`switch` はグループができてから行う
+  - **2026-11-30 にログイン必須へ切り替えた**（`switch`）。メンバーのグループはオーナーの依頼で agent が作った（`members`、6 人）。新ホストは Access の One-time PIN、旧 URL は新ホストへ 1 回の 308
   - 有料契約はしない（Zero Trust の Free は 50 人まで）。
 - 関連: [../OPERATIONS.md](../OPERATIONS.md)（public-temporary の承認と境界）、[../ACTIONS-DEPLOYMENT.md](../ACTIONS-DEPLOYMENT.md)（CI 配信経路）、[../RELEASE.md](../RELEASE.md)（昇格の流れ）
 
@@ -213,8 +213,10 @@ service token で通った要求にも Access は `Cf-Access-Jwt-Assertion` を�
 
 ### 誰が・どの順で更新するか
 
-1. オーナー: Zero Trust でグループを足す・直す・消す（退会なら、その人のセッションも取り消す）
-2. agent: `node scripts/access-admin.mjs apply`（ポリシーと `MEMBER_DIRECTORY` を付け直す）
+メンバー一覧の元は、オーナーの手元のファイル（git の外、権限 600。1 行 1 人で「GitHub の login とメール」）。agent はそれを読むだけで、メールを表示・記録しない。
+
+1. オーナー: 一覧のファイルを直す（または Zero Trust でグループを直接直す）。退会なら、その人のセッションも Zero Trust で取り消す
+2. agent: `node scripts/access-admin.mjs members <ファイル>` → `apply` → `apply --dev`（グループ → ポリシーと `MEMBER_DIRECTORY`）。一覧から消えた人のグループは消さずに `stale` の数で知らせるので、確かめてから Zero Trust で消す
 
 1 だけで止まっても安全側に倒れる。足したのに 2 が遅れれば、その人は Worker の 403 で入れない。消したのに 2 が遅れても、Access が入口で拒否する。
 

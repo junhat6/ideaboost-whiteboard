@@ -4,6 +4,7 @@
 //   node scripts/access-admin.mjs status    何がそろっているかを数だけ出す（メール・秘密は出さない）
 //   node scripts/access-admin.mjs apply     OTP・CI 用 service token・ポリシー・Access アプリ・Worker の secret をそろえる
 //   node scripts/access-admin.mjs apply --dev   dev（ideaboost-whiteboard-dev）の Access アプリと secret をそろえる
+//   node scripts/access-admin.mjs members <file>   メンバー一覧（1 行 1 人: login とメール）から Access のグループを作り直す
 //   node scripts/access-admin.mjs claims    service token で入ったときの JWT の claim の名前と、sub が空かを出す
 //   node scripts/access-admin.mjs switch    本番 Worker をチームモードに切り替える（AUTH_MODE を外す）
 //
@@ -90,6 +91,56 @@ async function api(token, method, path, body) {
     throw new Error(`${method} ${path.replace(/[0-9a-f-]{32,}/g, "<id>")} failed: ${response.status} ${errors}`);
   }
   return data.result;
+}
+
+/**
+ * メンバー一覧のファイル（git の外、権限 600）を読む。1 行 1 人で「GitHub の login と、その人のメール（空白区切り）」。
+ * 形が誤っていれば、どの行かだけを言って止める（メールは出さない）。
+ */
+export function parseMembersFile(text) {
+  const members = {};
+  const seen = new Set();
+  text.split("\n").forEach((line, index) => {
+    const [login, ...emails] = line.trim().split(/[\s,]+/).filter(Boolean);
+    if (!login || login.startsWith("#")) return;
+    const key = login.toLowerCase();
+    const normalized = emails.map((e) => e.toLowerCase());
+    if (
+      !MEMBER_GROUP.test(`ideaboost:${key}`) ||
+      members[key] ||
+      !normalized.length ||
+      normalized.some((e) => !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(e) || seen.has(e))
+    )
+      throw new Error(`メンバー一覧の ${index + 1} 行目の形が違う（login の重複・メールの重複・メールの形）`);
+    normalized.forEach((e) => seen.add(e));
+    members[key] = normalized;
+  });
+  if (!Object.keys(members).length) throw new Error("メンバー一覧が空");
+  return members;
+}
+
+/** メンバー一覧から Access のグループ `ideaboost:<login>` を作る・直す。一覧に無いグループは消さずに数だけ出す。 */
+async function syncMemberGroups(file) {
+  const { readFile } = await import("node:fs/promises");
+  const members = parseMembersFile(await readFile(file, "utf8"));
+  const token = accessToken();
+  const groups = await api(token, "GET", "access/groups?per_page=100");
+  let created = 0;
+  let updated = 0;
+  for (const [key, emails] of Object.entries(members)) {
+    const name = `ideaboost:${key}`;
+    const body = { name, include: emails.map((email) => ({ email: { email } })) };
+    const existing = groups.find((g) => g.name === name);
+    if (existing) {
+      await api(token, "PUT", `access/groups/${existing.id}`, body);
+      updated++;
+    } else {
+      await api(token, "POST", "access/groups", body);
+      created++;
+    }
+  }
+  const stale = groups.filter((g) => MEMBER_GROUP.test(g.name ?? "") && !members[MEMBER_GROUP.exec(g.name)[1]]).length;
+  console.log(JSON.stringify({ members: Object.keys(members).length, emails: Object.values(members).flat().length, created, updated, stale }));
 }
 
 /** グループ一覧から対応表 `{キー: [メール]}` を作る。グループの Include の email 規則だけを数える。 */
@@ -346,10 +397,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     status,
     apply: () => apply({ target, rotate: process.argv.includes("--rotate") }),
     claims,
+    members: () => syncMemberGroups(process.argv[3]),
     switch: switchToTeam,
   }[command];
   if (!run) {
-    console.error("usage: node scripts/access-admin.mjs status|apply [--dev] [--rotate]|claims|switch");
+    console.error("usage: node scripts/access-admin.mjs status|apply [--dev] [--rotate]|members <file>|claims|switch");
     process.exit(2);
   }
   run().catch((error) => {
