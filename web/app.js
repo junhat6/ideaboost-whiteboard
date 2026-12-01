@@ -2620,16 +2620,107 @@ function openEstimateEditor(field, kind, id) {
       : "時間（0〜1000）。Enter で保存、Esc で取消、空欄で未設定";
   input.value = base === null || base === undefined ? "" : String(base);
   showEstimateError("");
+  root.dataset.field = field;
   root.hidden = false;
   placeEstimateEditor();
   input.focus();
   input.select();
+  if (field === "storyPoints") void loadPointExamples(estimateEditor);
+  else showPointExamples(null);
+}
+// SP の見本（#167）。前回のベロシティと同じ /api/velocity（5 分は使い回す）から読むだけ。
+// 読めないときは値を断定しない。入力・保存は見本の有無に関わらず今までどおり使える。
+let pointExampleView = null;
+async function loadPointExamples(editor) {
+  showPointExamples({ editor, state: "loading" });
+  let module = null;
+  try {
+    [module] = await Promise.all([estimateInputModule, loadReviewVelocity()]);
+  } catch {
+    module = null;
+  }
+  if (estimateEditor !== editor) return;
+  const velocity = reviewNotes.velocity;
+  showPointExamples(
+    module && velocity.state === "ok"
+      ? {
+          editor,
+          state: "ok",
+          module,
+          ...module.pointExamples(velocity.sprints, editor.number),
+        }
+      : { editor, state: "unavailable" },
+  );
+}
+function showPointExamples(view) {
+  const box = $("#estimate-popover-examples"),
+    status = box.querySelector(".estimate-examples-status"),
+    list = box.querySelector(".estimate-examples-list");
+  pointExampleView = view;
+  list.replaceChildren();
+  if (!view) {
+    box.hidden = true;
+    status.textContent = "";
+    return;
+  }
+  box.hidden = false;
+  if (view.state === "loading") status.textContent = "見本を読み込み中…";
+  else if (view.state !== "ok") status.textContent = "見本を読めません";
+  else if (!view.groups.length)
+    status.textContent = view.partial
+      ? "見本を読めない Sprint があります"
+      : "終わった Sprint に SP 付きの完了 PBI がありません";
+  else
+    status.textContent = view.partial ? "一部の Sprint は読めませんでした" : "";
+  status.hidden = !status.textContent;
+  for (const group of view.groups ?? []) {
+    const row = document.createElement("li"),
+      value = document.createElement("span"),
+      items = document.createElement("span");
+    row.dataset.points = String(group.points);
+    value.className = "estimate-example-points";
+    value.textContent = `${group.points}`;
+    items.className = "estimate-example-items";
+    for (const item of group.items) {
+      const line = document.createElement("span"),
+        text = `#${item.number} ${item.title}${item.sprint ? `（${item.sprint}）` : ""}`;
+      line.className = "estimate-example";
+      line.textContent = text;
+      line.title = text;
+      items.append(line);
+    }
+    row.append(value, items);
+    list.append(row);
+  }
+  markPointExample();
+  placeEstimateEditor();
+}
+// 打っている値が SP の目盛りと一致すれば、その見本の行に印を付ける。
+function markPointExample() {
+  const view = pointExampleView;
+  if (view?.state !== "ok") return;
+  const parsed = view.module.parseEstimateInput(
+    $("#estimate-popover-input").value,
+    "storyPoints",
+  );
+  for (const row of document.querySelectorAll(
+    "#estimate-popover-examples li",
+  )) {
+    const current =
+      parsed.ok &&
+      parsed.value !== null &&
+      Number(row.dataset.points) === parsed.value;
+    row.classList.toggle("is-current", current);
+    if (current) row.setAttribute("aria-current", "true");
+    else row.removeAttribute("aria-current");
+  }
 }
 function closeEstimateEditor(focusAnchor = false) {
   const editor = estimateEditor;
   if (!editor) return;
   estimateEditor = null;
   $("#estimate-popover").hidden = true;
+  showPointExamples(null);
   showEstimateError("");
   if (focusAnchor) estimateAnchor(editor)?.focus({ preventScroll: true });
 }
@@ -2718,9 +2809,10 @@ $("#estimate-popover-input").addEventListener("keydown", (event) => {
     closeEstimateEditor(true);
   }
 });
-$("#estimate-popover-input").addEventListener("input", () =>
-  showEstimateError(""),
-);
+$("#estimate-popover-input").addEventListener("input", () => {
+  showEstimateError("");
+  markPointExample();
+});
 $("#estimate-popover").addEventListener("focusout", (event) => {
   // 外へ移ったら取り消す。打ちかけの値を黙って保存しない。
   if (!$("#estimate-popover").contains(event.relatedTarget))

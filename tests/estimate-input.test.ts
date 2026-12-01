@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   parseEstimateInput,
+  pointExamples,
   STORY_POINT_SCALE,
 } from "../web/estimate-input.js";
 
@@ -47,4 +48,49 @@ test("Estimate hours accepts finite 0..1000 without rounding", () => {
 
 test("unknown fields are never writable", () => {
   assert.equal(parseEstimateInput("1", "title").ok, false);
+});
+
+// 契約（#167）: SP の見本は終わった Sprint の新しい順に SP ごと最大 2 件。開いている PBI 自身・
+// 形の崩れた行は出さず、読めなかった Sprint があれば partial で知らせる（見本が揃っていると断定しない）。
+test("point examples group by SP, newest sprint first, without the edited PBI", () => {
+  const ex = (
+    number: number,
+    points: unknown,
+    title: unknown = `PBI ${number}`,
+  ) => ({
+    number,
+    title,
+    points,
+  });
+  assert.deepEqual(
+    pointExamples(
+      [
+        { title: "Sprint 9", examples: [ex(1, 3), ex(2, 3), ex(9, 1)] },
+        { title: "Sprint 8", velocity: null },
+        {
+          title: "Sprint 7",
+          examples: [ex(3, 3), ex(4, 0.1), ex(5, "8"), ex(6, 5, ""), ex(2, 5)],
+        },
+      ],
+      9,
+    ),
+    {
+      groups: [
+        {
+          points: 0.1,
+          items: [{ number: 4, title: "PBI 4", sprint: "Sprint 7" }],
+        },
+        {
+          points: 3,
+          items: [
+            { number: 1, title: "PBI 1", sprint: "Sprint 9" },
+            { number: 2, title: "PBI 2", sprint: "Sprint 9" },
+          ],
+        },
+      ],
+      partial: true,
+    },
+  );
+  assert.deepEqual(pointExamples([], 1), { groups: [], partial: false });
+  assert.deepEqual(pointExamples(null, 1), { groups: [], partial: false });
 });

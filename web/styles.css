@@ -5533,6 +5533,66 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .estimate-popover-error {
   color: var(--error);
 }
+/* SP の見本（#167）。題が読めるよう SP の入力欄だけ幅を広げ、1 行ごとに省略する（全文は title）。 */
+.estimate-popover[data-field="storyPoints"] {
+  width: 320px;
+}
+.estimate-examples {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.estimate-examples[hidden] {
+  display: none;
+}
+.estimate-examples h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.estimate-examples-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.estimate-examples-status[hidden] {
+  display: none;
+}
+.estimate-examples-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.estimate-examples-list li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.estimate-examples-list li.is-current {
+  background: var(--selected);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.estimate-example-points {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.estimate-example-items {
+  display: grid;
+  min-width: 0;
+}
+.estimate-example {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* 付箋のコメント数（#72）。コメントがある作業だけ、見積 h の左に吹き出しと件数を 11px muted で置く。 */
 .task-comments {
