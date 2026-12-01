@@ -1149,6 +1149,84 @@ dialog dd {
   color: var(--muted);
   font-weight: 400;
 }
+/* プランニングの負荷（#158）: 担当者ごとの残り見積と 6 日間の稼働の目安。
+   候補の一覧を押し下げすぎないよう、人ごとの値は折り返す 1 行のチップに収める。 */
+.picker-load {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--soft);
+}
+.picker-load-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+}
+.picker-load-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.picker-capacity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+#pbi-daily-hours {
+  width: 64px;
+  min-height: 32px;
+  padding: 4px 6px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+#pbi-daily-hours[aria-invalid="true"] {
+  border-color: var(--pbi-error);
+}
+#pbi-capacity {
+  color: var(--muted);
+  font-size: 12px;
+}
+#pbi-load-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#pbi-load-list li {
+  display: flex;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#pbi-load-list .load-who {
+  max-width: 12em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#pbi-load-list .load-hours {
+  font-weight: 600;
+}
+#pbi-load-list li.plan-unset .load-hours {
+  color: var(--muted);
+  font-weight: 400;
+}
+#pbi-load-list li.load-over {
+  border-color: var(--pbi-error);
+  color: var(--pbi-error);
+}
 .pbi-option:has(input:disabled) {
   opacity: 0.5;
 }
