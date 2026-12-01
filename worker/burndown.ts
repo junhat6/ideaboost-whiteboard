@@ -564,7 +564,15 @@ async function readSmallBody(request: Request) {
 export const DAILY_LIMIT_MS = 15 * 60000,
   DAILY_LOG_MIN_MS = 60000,
   DAILY_LOG_MAX_MS = 4 * 3600000,
-  DAILY_LOG_MAX_DAYS = 60;
+  DAILY_LOG_MAX_DAYS = 60,
+  // 受信の控え（#164）は直近のこの件数だけ残す。別の端末の記録を挟んだ送り直しも同じ結果を返す。
+  DAILY_RECEIPTS_MAX = 32;
+type DailyReceipt = {
+  id: string;
+  input: string;
+  milestone: number;
+  entry: DailyLogEntry;
+};
 export type DailyLogEntry = {
   day: string;
   durationMs: number;
@@ -845,6 +853,18 @@ export class BurnHistory {
       await this.remove([...expired].flatMap(([k, v]) => [k, v.snapshotKey]));
       await this.storage.delete(dayKey);
     }
+    // デイリーの時間（#164）も観測と同じ 180 日で落とす。Sprint ごとのキーは空になったら消し、
+    // 変わらなければ書かない。
+    const logs = await this.storage.list<unknown>({ prefix: "daily-log:" });
+    for (const [logKey, value] of logs) {
+      const items = Array.isArray(value) ? value : [],
+        kept = items.filter(
+          (e) => validDailyLogEntry(e) && e.day >= oldest,
+        );
+      if (kept.length === 0) await this.storage.delete(logKey);
+      else if (kept.length !== items.length)
+        await this.storage.put(logKey, kept);
+    }
     return {
       source,
       commentActivity,
@@ -1016,13 +1036,14 @@ export class BurnHistory {
       const milestone = this.activeMilestones(source, boundaries)[0]?.number;
       if (milestone === undefined)
         return Response.json({ error: "sprint_unavailable" }, { status: 404 });
-      const receipt = await this.storage.get<{
-        id: string;
-        input: string;
-        milestone: number;
-        entry: DailyLogEntry;
-      }>("daily-receipt");
-      if (receipt?.id === requestId)
+      const stored = await this.storage.get<unknown>("daily-receipts"),
+        receipts: DailyReceipt[] = Array.isArray(stored) ? stored : [],
+        // v1.0.51 までの 1 件だけの控えも読む（次の書き込みで新しいキーへ移る）。
+        legacy = await this.storage.get<DailyReceipt>("daily-receipt"),
+        receipt =
+          receipts.find((r) => r?.id === requestId) ??
+          (legacy?.id === requestId ? legacy : undefined);
+      if (receipt)
         return receipt.input === input
           ? Response.json({
               ok: true,
@@ -1045,8 +1066,15 @@ export class BurnHistory {
         .slice(-DAILY_LOG_MAX_DAYS);
       await this.storage.put({
         [`daily-log:${milestone}`]: kept,
-        "daily-receipt": { id: requestId, input, milestone, entry },
+        "daily-receipts": [
+          ...receipts,
+          ...(legacy && !receipts.some((r) => r?.id === legacy.id)
+            ? [legacy]
+            : []),
+          { id: requestId, input, milestone, entry },
+        ].slice(-DAILY_RECEIPTS_MAX),
       });
+      if (legacy) await this.storage.delete("daily-receipt");
       return Response.json({ ok: true, milestone, entry });
     });
   }
