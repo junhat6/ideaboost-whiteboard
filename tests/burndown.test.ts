@@ -11,6 +11,7 @@ import {
   completedBurnTask,
   previousSchoolDay,
   dailyComments,
+  dailyCommentSince,
   dailyStale,
   sprintStalls,
 } from "../worker/burndown.ts";
@@ -814,6 +815,12 @@ test("新しいコメントは前の学校日の最終観測より後の最終�
   assert.equal(dailyComments(tasks, { a: null, b: null }, since), null);
   assert.equal(dailyComments(tasks, { a: null, b: null, c: null }, null), null);
   assert.equal(dailyComments(tasks, null, since), null);
+  // 基準は前の学校日の JST の終わり。観測が無ければ基準を返さない（新着と断定しない）。
+  assert.equal(
+    dailyCommentSince("2026-10-27", true),
+    "2026-10-27T15:00:00.000Z",
+  );
+  assert.equal(dailyCommentSince("2026-10-27", false), null);
 });
 
 test("comments=1 の GET だけ最終コメントを頼み、コメント時刻は観測の記録を増やさない", async () => {
@@ -823,6 +830,7 @@ test("comments=1 の GET だけ最終コメントを頼み、コメント時刻�
   f.data.commentActivity = { a: f.data.observedAt, b: null };
   let result: any = await (await f.read()).json();
   assert.equal(Object.hasOwn(result.daily, "comments"), false);
+  assert.equal(Object.hasOwn(result.daily, "commentsSince"), false);
   assert.deepEqual(f.options, [undefined, undefined]);
   const recorded = () =>
     [...f.map.keys()].filter((k) => k.startsWith("observation:")).length;
@@ -836,6 +844,11 @@ test("comments=1 の GET だけ最終コメントを頼み、コメント時刻�
   ).json();
   assert.deepEqual(f.options.at(-1), { comments: true });
   assert.deepEqual(result.daily.comments, ["a"]);
+  // 詳細の「新着」（#171）は付箋の強調と同じ基準（前の学校日の JST の終わり）を受け取る。
+  assert.equal(
+    Date.parse(result.daily.commentsSince),
+    Date.parse(`${result.daily.day}T00:00:00+09:00`) + 86400000,
+  );
   // 署名にコメント時刻を入れないので、Status が同じなら観測は増えない。
   assert.equal(recorded(), before);
   // 形が壊れていれば null（「読めない」）。観測そのものは失敗させない。
@@ -1390,7 +1403,9 @@ test("デイリーの時間は観測と同じ 180 日で落とし、受信の控
   assert.equal(f.map.has("daily-receipt"), false);
   f.advance(86400000);
   assert.deepEqual(
-    await (await f.history.fetch(dailyRequest({ ...body, requestId: a }))).json(),
+    await (
+      await f.history.fetch(dailyRequest({ ...body, requestId: a }))
+    ).json(),
     first,
   );
   assert.equal(

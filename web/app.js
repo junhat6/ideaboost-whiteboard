@@ -1789,6 +1789,7 @@ function paintDailyHighlights() {
     changes && Array.isArray(dailyData.comments) ? dailyData.comments : [],
   );
   const day = dailyDay(dailyData?.day);
+  paintNewComments();
   const tasks = new Map(state.tasks.map((t) => [t.id, t]));
   for (const card of $("#board").querySelectorAll("[data-task]")) {
     const change =
@@ -1916,6 +1917,10 @@ async function loadDaily() {
       result = {
         ...data.daily,
         comments: data.daily.comments ?? null,
+        commentsSince:
+          typeof data.daily.commentsSince === "string"
+            ? data.daily.commentsSince
+            : null,
         stale: validStale(data.daily.stale) ? data.daily.stale : null,
       };
   } catch {
@@ -1925,6 +1930,42 @@ async function loadDaily() {
   dailyData = result;
   paintDailyHighlights();
   announce(`前の学校日からの変化: ${dailySummaryText()}`);
+}
+// 詳細のコメント一覧の「新着」（#171）。基準は付箋の強調と同じ commentsSince（サーバーの
+// dailyCommentSince）だけを使い、手元で計算し直さない。強調が OFF・観測なし・読み込み中・
+// 失敗のときは基準が無いので印を付けない（全件を新着にしない）。
+function dailyCommentsSince() {
+  const since = dailyData?.commentsSince;
+  return highlightDaily &&
+    dailyAvailable() &&
+    dailyData?.changes &&
+    typeof since === "string" &&
+    Number.isFinite(Date.parse(since))
+    ? Date.parse(since)
+    : null;
+}
+function paintNewComments() {
+  const since = dailyCommentsSince(),
+    label = `前の学校日（${dailyDay(dailyData?.day)}）の後のコメント`;
+  for (const article of $("#comments-list").querySelectorAll(
+    ".issue-comment",
+  )) {
+    const at = Date.parse(article.dataset.createdAt ?? "");
+    const fresh = since !== null && Number.isFinite(at) && at > since;
+    article.classList.toggle("comment-new", fresh);
+    let mark = article.querySelector(".comment-new-mark");
+    if (!fresh) mark?.remove();
+    else {
+      if (!mark) {
+        mark = document.createElement("span");
+        mark.className = "comment-new-mark";
+        mark.textContent = "新着";
+        article.querySelector("header strong")?.before(mark);
+      }
+      // 文字の「新着」は見出しの一部として読み上げられる（span の aria-label は読まれないことがある）。
+      mark.title = label;
+    }
+  }
 }
 function clearUnestimatedHighlights() {
   highlightUnestimated = false;
@@ -4473,6 +4514,9 @@ function renderComments() {
       document.createElement("div");
     article.className = "issue-comment";
     article.dataset.commentId = String(c.id);
+    if (typeof c.createdAt === "string")
+      article.dataset.createdAt = c.createdAt;
+    else delete article.dataset.createdAt;
     if (oldKeys?.body !== bodyKey) {
       if (composerModule) composerModule.preview(c.body, body);
       else body.textContent = c.body;
@@ -4535,6 +4579,8 @@ function renderComments() {
       if (body) composerModule?.clearPreview(body);
       article.remove();
     }
+  // 「さらに読み込む」で足したコメントにも同じ基準で付ける（#171）。
+  paintNewComments();
 }
 function stopPrivateScope(message) {
   clearPicker();

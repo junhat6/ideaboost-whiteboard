@@ -1912,6 +1912,16 @@ dialog dt,
 .issue-comment header img {
   border-radius: 50%;
 }
+/* 前の学校日の後のコメント（#171）。付箋の「新」と同じ accent の枠で、色だけに頼らず「新着」の文字で示す。 */
+.comment-new-mark {
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+}
 .comment-content {
   width: 100%;
   max-width: 100ch;

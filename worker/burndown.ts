@@ -465,6 +465,14 @@ export function validCommentActivity(value: unknown): value is CommentActivity {
     )
   );
 }
+// 付箋の強調と詳細の「新着」の基準（#81・#171）。前の学校日の JST の終わり。
+// day: の記録は Status が変わったときだけ書き直されるので、observedAt を基準にすると
+// その日のコメントが揺れる。観測が無ければ null（新着と断定しない）。
+export function dailyCommentSince(day: string | null, observed: boolean) {
+  return observed && day
+    ? new Date(Date.parse(`${day}T00:00:00+09:00`) + 86400000).toISOString()
+    : null;
+}
 export function dailyComments(
   current: BurnTask[],
   activity: CommentActivity | null,
@@ -858,9 +866,7 @@ export class BurnHistory {
     const logs = await this.storage.list<unknown>({ prefix: "daily-log:" });
     for (const [logKey, value] of logs) {
       const items = Array.isArray(value) ? value : [],
-        kept = items.filter(
-          (e) => validDailyLogEntry(e) && e.day >= oldest,
-        );
+        kept = items.filter((e) => validDailyLogEntry(e) && e.day >= oldest);
       if (kept.length === 0) await this.storage.delete(logKey);
       else if (kept.length !== items.length)
         await this.storage.put(logKey, kept);
@@ -1330,17 +1336,13 @@ export class BurnHistory {
                     previousTasks,
                   ),
                 ),
-                // 基準は前の学校日の JST の終わり。day: の記録は Status が変わったときだけ
-                // 書き直されるので、observedAt を基準にするとその日のコメントが揺れる。
                 comments: dailyComments(
                   source.tasks,
                   commentActivity,
-                  previousTasks
-                    ? new Date(
-                        Date.parse(`${previous.day}T00:00:00+09:00`) + 86400000,
-                      ).toISOString()
-                    : null,
+                  dailyCommentSince(previous.day, !!previousTasks),
                 ),
+                // 詳細のコメント一覧の「新着」（#171）も同じ基準で印を付ける。
+                commentsSince: dailyCommentSince(previous.day, !!previousTasks),
               }
             : {}),
         },

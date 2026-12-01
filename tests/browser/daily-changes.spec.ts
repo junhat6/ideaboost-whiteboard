@@ -271,3 +271,95 @@ test("見積時間の field を読めない構成では切替を出さない", a
   await page.keyboard.press("y");
   await expect(page.locator(".daily-changed")).toHaveCount(0);
 });
+
+// 契約（#171）: 強調 ON の間、詳細のコメント一覧で付箋の強調と同じ基準（サーバーの commentsSince）
+// より後に作られたコメントに文字の「新着」を付ける。「さらに読み込む」で足した分にも付け、
+// 基準が無い（未観測）・強調 OFF のときは付けない（全件を新着にしない）。
+const comment = (id: number, createdAt: string) => ({
+  id,
+  body: `コメント${id}`,
+  url: `https://github.com/engineer-first/idea-boost/issues/100#issuecomment-${id}`,
+  createdAt,
+  author: { login: "tester", type: "User" },
+});
+async function routeComments(page: Page) {
+  await page.route("**/api/issues/*/comments*", (route) =>
+    new URL(route.request().url()).searchParams.get("page") === "2"
+      ? route.fulfill({
+          json: {
+            comments: [comment(3, "2026-11-28T00:00:00Z")],
+            nextPage: null,
+          },
+        })
+      : route.fulfill({
+          json: {
+            comments: [
+              comment(1, "2026-11-27T14:59:59Z"),
+              comment(2, "2026-11-27T15:00:01Z"),
+            ],
+            nextPage: 2,
+          },
+        }),
+  );
+}
+const article = (page: Page, id: number) =>
+  page.locator(`.issue-comment[data-comment-id="${id}"]`);
+
+test("詳細のコメント一覧で、前の学校日の後のコメントに「新着」を付け、さらに読み込んだ分にも付ける", async ({
+  page,
+}) => {
+  await ready(page, {
+    day: "2026-11-27",
+    basis: "school-days",
+    observedAt: "2026-11-27T09:00:00Z",
+    changes: {},
+    comments: [],
+    commentsSince: "2026-11-27T15:00:00.000Z",
+  });
+  await routeComments(page);
+  await shortcut(page);
+  await expect(page.locator(".board-head .daily-summary")).toHaveText(
+    "11/27から変化なし",
+  );
+  await page.locator(".task-title").first().click();
+  await expect(article(page, 2)).toBeVisible();
+  await expect(article(page, 1).locator(".comment-new-mark")).toHaveCount(0);
+  const mark = article(page, 2).locator(".comment-new-mark");
+  await expect(mark).toHaveText("新着");
+  await expect(mark).toHaveAttribute(
+    "title",
+    "前の学校日（11/27）の後のコメント",
+  );
+  // 見出しの一部として読み上げられる（色だけに頼らない）。
+  await expect(article(page, 2).locator("header")).toContainText("新着");
+  await page.locator("#comments-more").click();
+  await expect(article(page, 3).locator(".comment-new-mark")).toHaveText(
+    "新着",
+  );
+  await expect(page.locator(".comment-new-mark")).toHaveCount(2);
+});
+
+test("前の学校日が未観測・強調 OFF なら詳細のコメントに「新着」を付けない", async ({
+  page,
+}) => {
+  await ready(page, {
+    day: "2026-11-27",
+    basis: "school-days",
+    observedAt: null,
+    changes: null,
+    comments: null,
+    commentsSince: null,
+  });
+  await routeComments(page);
+  await page.locator(".task-title").first().click();
+  await expect(article(page, 2)).toBeVisible();
+  await expect(page.locator(".comment-new-mark")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await shortcut(page);
+  await expect(page.locator(".board-head .daily-summary")).toHaveText(
+    "11/27 は未観測",
+  );
+  await page.locator(".task-title").first().click();
+  await expect(article(page, 2)).toBeVisible();
+  await expect(page.locator(".comment-new-mark")).toHaveCount(0);
+});
