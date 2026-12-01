@@ -252,3 +252,80 @@ test("全画面は閲覧モード: ドラッグ・見積入力・保存を出さ
   await expect(page.locator("#save-issue")).toBeEnabled();
   expect(f.writes).toEqual([]);
 });
+
+// SP の見本（#167）。今後守る契約: 終わった Sprint の完了 PBI を SP ごとに並べ、打った値の行に印を付ける。
+// 開いている PBI 自身は出さない。読めないときは断定せず、入力・保存はそのまま使える。見積時間には出さない。
+test("SP の入力欄に終わった Sprint の完了 PBI を SP ごとの見本として並べ、読めなくても保存できる", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  f.velocity.json = {
+    ok: true,
+    sprints: [
+      {
+        number: 9,
+        title: "Sprint 9",
+        velocity: 8,
+        pbis: 3,
+        unpointed: 0,
+        examples: [
+          { number: 1, title: "開いている PBI 自身", points: 3 },
+          { number: 41, title: "ログイン画面を作る", points: 3 },
+          { number: 42, title: "通知を送る", points: 5 },
+        ],
+      },
+      {
+        number: 8,
+        title: "Sprint 8",
+        velocity: 1,
+        pbis: 1,
+        unpointed: 0,
+        examples: [{ number: 31, title: "文言を直す", points: 1 }],
+      },
+    ],
+  };
+  const edit = page.locator('[data-edit-points="p0"]');
+  const examples = page.locator("#estimate-popover-examples");
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  await expect(examples.locator("li")).toHaveText([
+    "1#31 文言を直す（Sprint 8）",
+    "3#41 ログイン画面を作る（Sprint 9）",
+    "5#42 通知を送る（Sprint 9）",
+  ]);
+  await expect(examples).not.toContainText("開いている PBI 自身");
+  await expect(examples.locator('li[aria-current="true"]')).toHaveCount(0);
+  await input(page).fill("3");
+  await expect(examples.locator('li[aria-current="true"]')).toHaveAttribute(
+    "data-points",
+    "3",
+  );
+  await input(page).fill("4");
+  await expect(examples.locator('li[aria-current="true"]')).toHaveCount(0);
+  // 入力欄は見本を並べても画面の中に収まる。
+  const box = await popover(page).boundingBox();
+  const view = page.viewportSize()!;
+  expect(box!.x + box!.width).toBeLessThanOrEqual(view.width);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(view.height);
+  await page.keyboard.press("Escape");
+  expect(f.writes).toHaveLength(0);
+
+  // 見積時間の入力欄には見本を出さない。
+  await hours(page).click();
+  await expect(popover(page)).toBeVisible();
+  await expect(examples).toBeHidden();
+  await page.keyboard.press("Escape");
+
+  // 読めない（503）ときは「読めません」とだけ出し、保存はそのまま使える。
+  await page.reload();
+  f.velocity.status = 503;
+  f.velocity.json = { error: "story_points_unavailable" };
+  await page.locator('[data-edit-points="p0"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(examples).toContainText("見本を読めません");
+  await expect(examples.locator("li")).toHaveCount(0);
+  await input(page).fill("2");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => f.writes.length).toBe(1);
+  expect(f.writes[0]).toMatchObject({ storyPoints: 2 });
+});

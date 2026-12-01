@@ -625,7 +625,7 @@ export function createHandler({
       const repository = (
         await gql(
           env,
-          `query SprintVelocity($number:Int!,$after:String) { repository(owner:"${OWNER}",name:"${REPO}") { nameWithOwner isPrivate milestone(number:$number) { number issues(first:50,after:$after,states:[CLOSED]) { totalCount nodes { number state stateReason repository { nameWithOwner } issueType { name } projectItems(first:10,includeArchived:true) { nodes { project { number owner { ... on Organization { login } } } ${POINT_VALUE} } pageInfo { hasNextPage } } } pageInfo { hasNextPage endCursor } } } } }`,
+          `query SprintVelocity($number:Int!,$after:String) { repository(owner:"${OWNER}",name:"${REPO}") { nameWithOwner isPrivate milestone(number:$number) { number issues(first:50,after:$after,states:[CLOSED]) { totalCount nodes { number title state stateReason repository { nameWithOwner } issueType { name } projectItems(first:10,includeArchived:true) { nodes { project { number owner { ... on Organization { login } } } ${POINT_VALUE} } pageInfo { hasNextPage } } } pageInfo { hasNextPage endCursor } } } } }`,
           { number, after },
         )
       )?.repository;

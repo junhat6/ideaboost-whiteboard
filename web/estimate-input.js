@@ -36,3 +36,47 @@ export function parseEstimateInput(raw, field) {
     };
   return { ok: true, value };
 }
+
+// SP を付けるときの見本（#167）。終わった Sprint（/api/velocity の新しい順）の完了 PBI を、
+// SP の値ごとに新しい Sprint から最大 perPoint 件。開いている PBI 自身（exclude）は出さない。
+// 戻り値: { groups: [{ points, items: [{ number, title, sprint }] }]（SP の小さい順）, partial }。
+// partial は読めなかった Sprint がある（見本が欠けているかもしれない）こと。
+export function pointExamples(sprints, exclude, perPoint = 2) {
+  const groups = new Map(),
+    seen = new Set();
+  let partial = false;
+  for (const sprint of Array.isArray(sprints) ? sprints : []) {
+    if (!Array.isArray(sprint?.examples)) {
+      partial = true;
+      continue;
+    }
+    for (const example of sprint.examples) {
+      const { number, title, points } = example ?? {};
+      if (
+        !Number.isSafeInteger(number) ||
+        number === exclude ||
+        seen.has(number) ||
+        typeof title !== "string" ||
+        !title ||
+        typeof points !== "number" ||
+        !Number.isFinite(points)
+      )
+        continue;
+      const items = groups.get(points) ?? [];
+      if (items.length >= perPoint) continue;
+      seen.add(number);
+      items.push({
+        number,
+        title,
+        sprint: typeof sprint.title === "string" ? sprint.title : "",
+      });
+      groups.set(points, items);
+    }
+  }
+  return {
+    groups: [...groups]
+      .sort((a, b) => a[0] - b[0])
+      .map(([points, items]) => ({ points, items })),
+    partial,
+  };
+}

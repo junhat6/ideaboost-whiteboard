@@ -59,6 +59,7 @@ const item = (value, project = 3, login = "engineer-first") => ({
 });
 const issue = (number, { type = "PBI", reason = "COMPLETED", items } = {}) => ({
   number,
+  title: `PBI ${number}`,
   state: "CLOSED",
   stateReason: reason,
   repository: { nameWithOwner: "engineer-first/idea-boost" },
@@ -105,7 +106,21 @@ test("velocity sums completed PBIs only and reports unset or off-project SP as a
       ],
       scope,
     ),
-    { velocity: 3.5, pbis: 4, unpointed: 2 },
+    {
+      velocity: 3.5,
+      pbis: 4,
+      unpointed: 2,
+      // SP の見本（#167）は SP が読めた完了 PBI だけ。見送り・Task・未設定・他 Project は出さない。
+      examples: [
+        { number: 1, title: "PBI 1", points: 3 },
+        { number: 2, title: "PBI 2", points: 0.5 },
+      ],
+    },
+  );
+  // 題が読めない PBI は見本にしないが、ベロシティには足す。
+  assert.deepEqual(
+    sprintVelocity([{ ...issue(7, { items: [item(5)] }), title: "  " }], scope),
+    { velocity: 5, pbis: 1, unpointed: 0, examples: [] },
   );
   // 想定外の値・ページ切れは数えずに例外（その Sprint は「取得できません」）。
   for (const broken of [
@@ -232,6 +247,10 @@ test("velocity endpoint reads the last three ended sprints between fresh public 
         velocity: 8,
         pbis: 3,
         unpointed: 1,
+        examples: [
+          { number: 1, title: "PBI 1", points: 3 },
+          { number: 2, title: "PBI 2", points: 5 },
+        ],
       },
       {
         number: 8,
@@ -241,6 +260,7 @@ test("velocity endpoint reads the last three ended sprints between fresh public 
         velocity: 8,
         pbis: 1,
         unpointed: 0,
+        examples: [{ number: 4, title: "PBI 4", points: 8 }],
       },
       // 読めなかった Sprint は 0 ではなく null。
       {

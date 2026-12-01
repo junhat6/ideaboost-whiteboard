@@ -44,7 +44,9 @@ const sum = (values) =>
 export function sprintVelocity(nodes, { owner, repo, project }) {
   let pbis = 0,
     unpointed = 0;
-  const points = [];
+  const points = [],
+    // SP を付けるときの見本（#167）。SP が読めた完了 PBI だけ。題が無ければ見本にしない（合計には足す）。
+    examples = [];
   for (const issue of nodes) {
     if (
       !issue ||
@@ -75,7 +77,15 @@ export function sprintVelocity(nodes, { owner, repo, project }) {
     const value = projectPoint(own[0].pointsValue ?? null);
     if (value === undefined) throw new Error("velocity_unverified");
     if (value === null) unpointed++;
-    else points.push(value);
+    else {
+      points.push(value);
+      if (typeof issue.title === "string" && issue.title.trim())
+        examples.push({
+          number: issue.number,
+          title: issue.title.trim().slice(0, 200),
+          points: value,
+        });
+    }
   }
-  return { velocity: sum(points), pbis, unpointed };
+  return { velocity: sum(points), pbis, unpointed, examples };
 }
