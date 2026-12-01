@@ -2630,33 +2630,27 @@ function openEstimateEditor(field, kind, id) {
 }
 // SP の見本（#167）。前回のベロシティと同じ /api/velocity（5 分は使い回す）から読むだけ。
 // 読めないときは値を断定しない。入力・保存は見本の有無に関わらず今までどおり使える。
-let pointExampleView = null;
-async function loadPointExamples(editor) {
-  showPointExamples({ editor, state: "loading" });
+// ボードの入力欄と詳細の SP 選択（#172）で同じ読み方・同じ見た目を使う。
+async function readPointExamples(exclude) {
+  estimateInputModule ||= import("./estimate-input.js");
   let module = null;
   try {
     [module] = await Promise.all([estimateInputModule, loadReviewVelocity()]);
   } catch {
     module = null;
   }
-  if (estimateEditor !== editor) return;
   const velocity = reviewNotes.velocity;
-  showPointExamples(
-    module && velocity.state === "ok"
-      ? {
-          editor,
-          state: "ok",
-          module,
-          ...module.pointExamples(velocity.sprints, editor.number),
-        }
-      : { editor, state: "unavailable" },
-  );
+  return module && velocity.state === "ok"
+    ? {
+        state: "ok",
+        module,
+        ...module.pointExamples(velocity.sprints, exclude),
+      }
+    : { state: "unavailable" };
 }
-function showPointExamples(view) {
-  const box = $("#estimate-popover-examples"),
-    status = box.querySelector(".estimate-examples-status"),
+function renderPointExamples(box, view) {
+  const status = box.querySelector(".estimate-examples-status"),
     list = box.querySelector(".estimate-examples-list");
-  pointExampleView = view;
   list.replaceChildren();
   if (!view) {
     box.hidden = true;
@@ -2692,28 +2686,41 @@ function showPointExamples(view) {
     row.append(value, items);
     list.append(row);
   }
-  markPointExample();
-  placeEstimateEditor();
 }
-// 打っている値が SP の目盛りと一致すれば、その見本の行に印を付ける。
-function markPointExample() {
-  const view = pointExampleView;
-  if (view?.state !== "ok") return;
-  const parsed = view.module.parseEstimateInput(
-    $("#estimate-popover-input").value,
-    "storyPoints",
-  );
-  for (const row of document.querySelectorAll(
-    "#estimate-popover-examples li",
-  )) {
+// 選んでいる（打っている）値が SP の目盛りと一致すれば、その見本の行に印を付ける。
+function markPointExamples(box, value) {
+  for (const row of box.querySelectorAll("li")) {
     const current =
-      parsed.ok &&
-      parsed.value !== null &&
-      Number(row.dataset.points) === parsed.value;
+      typeof value === "number" && Number(row.dataset.points) === value;
     row.classList.toggle("is-current", current);
     if (current) row.setAttribute("aria-current", "true");
     else row.removeAttribute("aria-current");
   }
+}
+let pointExampleView = null;
+async function loadPointExamples(editor) {
+  showPointExamples({ state: "loading" });
+  const view = await readPointExamples(editor.number);
+  if (estimateEditor !== editor) return;
+  showPointExamples(view);
+}
+function showPointExamples(view) {
+  pointExampleView = view;
+  renderPointExamples($("#estimate-popover-examples"), view);
+  if (!view) return;
+  markPointExample();
+  placeEstimateEditor();
+}
+function markPointExample() {
+  if (pointExampleView?.state !== "ok") return;
+  const parsed = pointExampleView.module.parseEstimateInput(
+    $("#estimate-popover-input").value,
+    "storyPoints",
+  );
+  markPointExamples(
+    $("#estimate-popover-examples"),
+    parsed?.ok ? parsed.value : null,
+  );
 }
 function closeEstimateEditor(focusAnchor = false) {
   const editor = estimateEditor;
@@ -3583,11 +3590,30 @@ function pointsAvailable() {
     Object.hasOwn(pointsValues, editorLatest?.number)
   );
 }
+// 詳細の SP 選択の見本（#172）。開いた PBI ごとに 1 回読み、選び直しでは印だけ動かす。
+let detailPointExamples = null;
+async function loadDetailPointExamples(number) {
+  const token = (detailPointExamples = {
+    number,
+    view: { state: "loading" },
+  });
+  renderPointExamples($("#detail-point-examples"), token.view);
+  const view = await readPointExamples(number);
+  if (detailPointExamples !== token) return;
+  token.view = view;
+  const box = $("#detail-point-examples");
+  renderPointExamples(box, view);
+  markPointExamples(box, editorPoints);
+}
 function renderPointsChoices() {
   const group = $("#story-point-editor");
   const ready = pointsAvailable();
   group.hidden = !ready;
   if (!ready) return;
+  const number = editorLatest.number;
+  if (detailPointExamples?.number !== number)
+    void loadDetailPointExamples(number);
+  else markPointExamples($("#detail-point-examples"), editorPoints);
   renderNumberChoices(
     $("#story-point-choices"),
     [0.1, 1, 2, 3, 5, 8, 13, null],
@@ -5452,7 +5478,11 @@ document.addEventListener("pointerdown", (event) => {
 document.addEventListener("focusin", (event) => {
   if (!event.target.closest(".issue-close-split")) dismissCloseMenu();
 });
-$("#details").addEventListener("close", () => dismissCloseMenu());
+$("#details").addEventListener("close", () => {
+  dismissCloseMenu();
+  // 次に開いたときに読み直す（Sprint が終わった直後の見本を取りこぼさない。5 分のキャッシュは共通）。
+  detailPointExamples = null;
+});
 $("#details").addEventListener("click", (e) => {
   if (e.target !== $("#details")) return;
   const bounds = $("#details").getBoundingClientRect();
