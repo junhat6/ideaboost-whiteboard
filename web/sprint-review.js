@@ -9,6 +9,7 @@
 // 途中で抜けた作業（#91）は記録でだけ数える（初日の終わりに Sprint にあり、今は別の Sprint・見送り/取消・Sprint 外のタスク）。
 // タスクはバーンダウンの記録（#85）が使えるとき、Sprint 初日の終わりの記録に無かったもので数え、開始前に起票して途中で入れた作業も拾う。
 // Sprint 中の停滞（#151）はバーンダウンの記録でだけ数え、反省の先頭に並べる（表示中の PBI の下のタスクだけ）。
+// デイリーの時間（#156）は D で止めたときに残した記録を、日ごとの長さと 15 分超過の回数で反省に並べる（名前は無い）。
 // Sprint の目標（#122）は現在 Sprint の milestone の説明（#119 と同じ原文）を写すだけで、要約・推測はしない。
 
 const canceled = (t) =>
@@ -44,6 +45,7 @@ const people = (t) =>
  *   sprintGoal?: string|null,
  *   left?: {items: {kind: "moved"|"cancelled"|"out", number: number|null, to?: string}[], planDay: string, baselineDay: string},
  *   stalls?: {planDay: string, items: {id: string, status: string, days: number, since: string, until: string, ongoing: boolean}[]},
+ *   dailies?: {limitMs: number, items: {day: string, durationMs: number, done: number, total: number}[]},
  *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
  *     people: {login: string, name: string, value: {remaining: number, unestimated: number, done?: number, tasks?: number}|null}[]}}} input
  */
@@ -59,6 +61,7 @@ export function reviewModel({
   entered,
   left,
   stalls,
+  dailies,
   hours,
   sprintGoal,
 }) {
@@ -103,6 +106,7 @@ export function reviewModel({
     added: addedDuring(since, lanes, tasks, entered),
     left: leftDuring(since, left),
     stalls: stallsDuring(since, stalls, lanes, tasks),
+    dailies: dailiesDuring(since, dailies),
     sprint: sprint || "",
     period: period || "",
     // undefined: 節を出さない / "": 現在 Sprint だが目標が未記入 / 文字列: 目標の原文。
@@ -210,6 +214,40 @@ function stallsDuring(since, stalls, lanes, tasks) {
     ];
   });
   return { items, planDay: stalls.planDay };
+}
+
+// デイリーの時間（#156）。現在 Sprint の記録が読めたときだけ返す（読めなければ null で「記録なし」と断定しない）。
+// 形の合わない 1 件は捨てる。日付の古い順。
+function dailiesDuring(since, dailies) {
+  if (
+    typeof since !== "string" ||
+    !dailies ||
+    !Array.isArray(dailies.items) ||
+    !Number.isSafeInteger(dailies.limitMs) ||
+    dailies.limitMs <= 0
+  )
+    return null;
+  const items = dailies.items
+    .filter(
+      (i) =>
+        i &&
+        DAY.test(i.day) &&
+        Number.isSafeInteger(i.durationMs) &&
+        i.durationMs > 0 &&
+        Number.isSafeInteger(i.done) &&
+        Number.isSafeInteger(i.total) &&
+        i.done >= 0 &&
+        i.done <= i.total,
+    )
+    .map((i) => ({
+      day: i.day,
+      durationMs: i.durationMs,
+      done: i.done,
+      total: i.total,
+      over: i.durationMs >= dailies.limitMs,
+    }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+  return { limitMs: dailies.limitMs, items };
 }
 
 // 見送り・取消を除いた表示中の PBI とその下の作業のうち、Sprint 開始以降に起票したもの（開始ちょうどを含む）。
@@ -349,6 +387,22 @@ const STALLS_NOTE =
 const stallWhen = (i) =>
   `${i.status} のまま ${i.days} 学校日（${shortDay(i.since)}〜${shortDay(i.until)}${i.ongoing ? "・今も" : ""}）`;
 const stallsCount = (st) => `${st.items.length}件`;
+const DAILIES_LABEL = "デイリーの時間（記録）";
+const DAILIES_NOTE =
+  "D で計って止めた日の長さ（1 分以上）。同じ日に何度か止めたときは長いほう";
+const minutesText = (ms) => {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+};
+const limitText = (d) => `${Math.round(d.limitMs / 60000)}分`;
+const dailiesCount = (d) =>
+  `${d.items.length}回・${limitText(d)}超過 ${d.items.filter((i) => i.over).length}回`;
+const dailyWhen = (d, i) =>
+  `${shortDay(i.day)} ${minutesText(i.durationMs)}` +
+  (i.over
+    ? `（${limitText(d)}を ${minutesText(i.durationMs - d.limitMs)} 超過）`
+    : "") +
+  (i.total ? `・話した ${i.done}/${i.total}人` : "");
 const leftRef = (i) => `${ref(i.number)}${i.to ? `→${i.to}` : ""}`;
 const leftText = (l) =>
   `${l.items.length}件${leftBreakdown(l) ? `（${leftBreakdown(l)}）` : ""}${
@@ -475,6 +529,15 @@ export function reviewMarkdown(
     }
     out.push(`（${STALLS_NOTE}）`, "");
   }
+  if (m.dailies) {
+    out.push(`#### ${DAILIES_LABEL}（${dailiesCount(m.dailies)}）`, "");
+    if (!m.dailies.items.length) out.push("なし", "");
+    else {
+      for (const i of m.dailies.items) out.push(`- ${dailyWhen(m.dailies, i)}`);
+      out.push("");
+    }
+    out.push(`（${DAILIES_NOTE}）`, "");
+  }
   if (carried) out.push(`#### ${carriedLabel(carried)}`, "", carried.text, "");
   for (const [key, label] of REFLECTION) {
     const text = (reflection[key] || "").trim();
@@ -567,7 +630,16 @@ export function reviewHtml(
           : "<p>なし</p>"
       }<p>（${escHtml(STALLS_NOTE)}）</p>`
     : "";
-  const reflected = `<h3>反省</h3>${stalled}${carried ? `<h4>${escHtml(carriedLabel(carried))}</h4><p>${lines(carried.text)}</p>` : ""}${REFLECTION.map(
+  const dailied = m.dailies
+    ? `<h4>${escHtml(`${DAILIES_LABEL}（${dailiesCount(m.dailies)}）`)}</h4>${
+        m.dailies.items.length
+          ? `<ul>${m.dailies.items
+              .map((i) => `<li>${escHtml(dailyWhen(m.dailies, i))}</li>`)
+              .join("")}</ul>`
+          : "<p>なし</p>"
+      }<p>（${escHtml(DAILIES_NOTE)}）</p>`
+    : "";
+  const reflected = `<h3>反省</h3>${stalled}${dailied}${carried ? `<h4>${escHtml(carriedLabel(carried))}</h4><p>${lines(carried.text)}</p>` : ""}${REFLECTION.map(
     ([key, label]) => {
       const text = (reflection[key] || "").trim();
       return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
@@ -669,7 +741,35 @@ function stallsElement(m) {
     el("span", { class: "review-added-note" }, `${STALLS_NOTE}。`),
   );
 }
-// 記録（#85・#91・#151）が後から届いたとき、入力中の理由・反省を作り直さずにこの 3 か所だけ差し替える。
+// デイリーの時間（#156）は停滞の次、前回の「次に変えること」より前に出す。
+function dailiesElement(m) {
+  if (!m.dailies) return null;
+  const d = m.dailies;
+  return el(
+    "section",
+    { id: "review-dailies", class: "review-stalls review-dailies" },
+    el(
+      "span",
+      { class: "review-stat-label" },
+      `${DAILIES_LABEL}（${dailiesCount(d)}）`,
+    ),
+    d.items.length
+      ? el(
+          "ul",
+          { class: "review-stalls-list" },
+          ...d.items.map((i) =>
+            el(
+              "li",
+              { "data-review-daily": i.day, class: i.over ? "over" : "" },
+              dailyWhen(d, i),
+            ),
+          ),
+        )
+      : el("p", { class: "review-unset" }, "記録したデイリーはありません"),
+    el("span", { class: "review-added-note" }, `${DAILIES_NOTE}。`),
+  );
+}
+// 記録（#85・#91・#151・#156）が後から届いたとき、入力中の理由・反省を作り直さずにこの 4 か所だけ差し替える。
 export function renderAdded(root, m) {
   const swap = (selector, next, after) => {
     const current = root.querySelector(selector);
@@ -684,6 +784,11 @@ export function renderAdded(root, m) {
       : "#review-velocity-trend",
   );
   swap("#review-stalls", stallsElement(m), () => "#review-reflection-heading");
+  swap("#review-dailies", dailiesElement(m), () =>
+    root.querySelector("#review-stalls")
+      ? "#review-stalls"
+      : "#review-reflection-heading",
+  );
 }
 export function renderReview(root, m, notes) {
   const stat = (label, value, hint = "") =>
@@ -908,7 +1013,7 @@ export function renderReview(root, m, notes) {
         ].filter(Boolean)
       : []),
     el("h3", { id: "review-reflection-heading" }, "反省"),
-    ...[stallsElement(m)].filter(Boolean),
+    ...[stallsElement(m), dailiesElement(m)].filter(Boolean),
     el("div", { id: "review-carried", class: "review-carried", hidden: true }),
     reflection,
   );

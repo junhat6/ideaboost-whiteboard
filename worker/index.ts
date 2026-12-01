@@ -278,11 +278,14 @@ export function createWorker(
         headers.set("x-verified-user-id", user.id);
         const internal = new Request(request, { headers });
         if (
-          ["/api/burndown", "/api/burndown/schedule"].includes(
-            new URL(request.url).pathname,
-          )
+          [
+            "/api/burndown",
+            "/api/burndown/schedule",
+            "/api/burndown/daily",
+          ].includes(new URL(request.url).pathname)
         ) {
-          const settings = new URL(request.url).pathname.endsWith("/schedule");
+          // schedule（学校日程）と daily（デイリーの時間の記録、#156）は POST だけ。GET は読み取りだけ。
+          const settings = new URL(request.url).pathname !== "/api/burndown";
           if (request.method !== (settings ? "POST" : "GET"))
             throw new AccessError(405, "method_not_allowed");
           const params = new URL(request.url).searchParams;

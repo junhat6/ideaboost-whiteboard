@@ -320,6 +320,7 @@ test("service token の主体はスモークが読む経路と静的ファイル
     ["/api/team-notes", "POST"],
     ["/api/issues/2", "POST"],
     ["/api/burndown/schedule", "POST"],
+    ["/api/burndown/daily", "POST"],
     ["/mcp", "POST"],
   ]) {
     const response = await call(path, method);

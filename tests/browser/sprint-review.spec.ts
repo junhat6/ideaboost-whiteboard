@@ -322,6 +322,19 @@ test("review summary adds tasks missing from the first-day record and ignores an
             { id: "moved", kind: "moved", number: 301, milestone: 11 },
           ],
         },
+        // デイリーの時間（#156）。日付の古い順に並べ、15 分以上は「超過」と文言で出す。
+        dailyLog: {
+          limitMs: 15 * 60000,
+          items: [
+            { day: "2026-10-29", durationMs: 9 * 60000, done: 6, total: 6 },
+            {
+              day: "2026-10-28",
+              durationMs: 17 * 60000 + 30000,
+              done: 5,
+              total: 6,
+            },
+          ],
+        },
         // Sprint 中の停滞（#151）。ボードに無いタスク（gone）は出さない。
         stalls: {
           planDay: "2026-10-28",
@@ -393,11 +406,34 @@ test("review summary adds tasks missing from the first-day record and ignores an
     "href",
     f.board.tasks[1].url,
   );
+  // 停滞の次に、記録したデイリーの時間を並べる（#156）。
+  const dailies = dialog.locator("#review-dailies");
+  await expect(dailies).toContainText(
+    "デイリーの時間（記録）（2回・15分超過 1回）",
+  );
+  await expect(dailies.locator("[data-review-daily]")).toHaveText([
+    "10/28 17:30（15分を 2:30 超過）・話した 5/6人",
+    "10/29 9:00・話した 6/6人",
+  ]);
+  expect(
+    await dialog.evaluate(
+      (root) =>
+        !!(
+          root
+            .querySelector("#review-stalls")!
+            .compareDocumentPosition(root.querySelector("#review-dailies")!) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+        ),
+    ),
+  ).toBe(true);
   await dialog.locator("#sprint-review-copy").click();
   await expect(dialog.locator("#sprint-review-status")).toContainText(
     "コピーしました",
   );
   const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text).toContain(
+    "#### デイリーの時間（記録）（2回・15分超過 1回）\n\n- 10/28 17:30（15分を 2:30 超過）・話した 5/6人\n- 10/29 9:00・話した 6/6人\n",
+  );
   expect(text).toMatch(
     /### 反省\n\n#### Sprint 中の停滞（1件）\n\n- #101 .+ — 作業中 のまま 3 学校日（10\/28〜10\/31・今も）\n/,
   );
@@ -425,6 +461,7 @@ test("review summary adds tasks missing from the first-day record and ignores an
   // 別の Sprint の記録なら、抜けた作業も停滞も 0件と断定せず出さない。
   await expect(dialog.locator("#review-left")).toHaveCount(0);
   await expect(dialog.locator("#review-stalls")).toHaveCount(0);
+  await expect(dialog.locator("#review-dailies")).toHaveCount(0);
   expect(f.posts()).toBe(before);
 });
 

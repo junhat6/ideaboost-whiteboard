@@ -6384,16 +6384,19 @@ function toggleDailyTimer() {
         dailyTimerModule.withSpeaker(dailyTimer, "", now),
         dailyPeople(),
       );
+    const record = dailyTimerModule.dailyRecord(dailyTimer, now, round);
     dailyTimer = null;
     dailySpeakerToRestore = null;
     clearInterval(dailyTimerTick);
     dailyTimerTick = null;
     saveDailyTimer();
     paintDailyTimer();
-    announce(
+    const ended =
       `デイリー: ${total} で終了` +
-        (round.total ? `（話した ${round.done}/${round.total} 人）` : ""),
-    );
+      (round.total ? `（話した ${round.done}/${round.total} 人）` : "");
+    announce(ended);
+    // サンプル表示では残さない。1 分未満（押し間違い）も残さない。
+    if (adapter && record) void recordDaily(record, ended);
     return;
   }
   const now = Date.now();
@@ -6408,6 +6411,30 @@ function toggleDailyTimer() {
   startDailyTimerTick();
   paintDailyTimer();
   announce("デイリー: 時間を計り始めました（枠 15 分）");
+}
+// デイリーの時間を現在 Sprint の記録に残す（#156）。レビュー用まとめの反省に並ぶ。
+// 結果が分からないときも自動で送り直さない（同じ日は長いほうが残るので、次に止めたときに残る）。
+async function recordDaily(record, ended) {
+  let saved = false;
+  try {
+    const response = await fetch("api/burndown/daily", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...record, requestId: crypto.randomUUID() }),
+    });
+    const data = await response.json().catch(() => ({}));
+    saved = response.ok && data?.ok === true;
+  } catch {
+    saved = false;
+  }
+  // まとめが 5 分使い回す記録を捨て、次に開いたときに今の記録を読む。
+  reviewEntered = { adapter: null, sprint: "", until: 0, value: null };
+  announce(
+    `${ended}。` +
+      (saved
+        ? "Sprint の記録に残しました"
+        : "記録に残せませんでした（送り直しはしません）"),
+  );
 }
 $("#daily-timer").onclick = toggleDailyTimer;
 document.addEventListener("keydown", (e) => {
@@ -6791,6 +6818,15 @@ async function loadReviewEntered(sprint) {
       typeof data.stalls.planDay === "string"
         ? { planDay: data.stalls.planDay, items: data.stalls.items }
         : null;
+    // デイリーの時間（#156）。形が合わなければ出さないだけ。途中で増えた作業の記録が無くても使う。
+    const dailies =
+      data?.dailyLog &&
+      Array.isArray(data.dailyLog.items) &&
+      Number.isSafeInteger(data.dailyLog.limitMs)
+        ? { limitMs: data.dailyLog.limitMs, items: data.dailyLog.items }
+        : null;
+    if (response.ok && data?.ok === true && title === sprint.sprint && dailies)
+      value = { dailies };
     if (
       response.ok &&
       data?.ok === true &&
@@ -6807,6 +6843,7 @@ async function loadReviewEntered(sprint) {
         baselineDay: entered.baselineDay,
         left,
         stalls,
+        dailies,
       };
   } catch {
     value = null;
@@ -6881,13 +6918,15 @@ async function openSprintReview() {
   if (recorded) {
     const next = reviewModule.reviewModel({
       ...reviewInput,
-      entered: recorded,
+      entered: recorded.ids ? recorded : undefined,
       left: recorded.left ?? undefined,
       stalls: recorded.stalls ?? undefined,
+      dailies: recorded.dailies ?? undefined,
     });
     model.added = next.added;
     model.left = next.left;
     model.stalls = next.stalls;
+    model.dailies = next.dailies;
     reviewModule.renderAdded($("#sprint-review-body"), model);
   }
 }

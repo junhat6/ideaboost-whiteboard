@@ -280,11 +280,24 @@ test("学校日程POSTも固定path・Origin・rate後に既存History DOだけ�
     ["/api/burndown?comments=2", "GET", 400],
     ["/api/burndown?comments=1&comments=1", "GET", 400],
     ["/api/burndown/schedule?milestone=9&comments=1", "POST", 400],
+    // デイリーの時間の記録（#156）は POST だけ。Origin が違えば DO に届かない。
+    ["/api/burndown/daily", "POST", 200],
+    ["/api/burndown/daily", "GET", 405],
+    ["/api/burndown/daily?comments=1", "POST", 400],
   ] as const)
     assert.equal(
       (await worker.fetch(request(suffix, method), bindings)).status,
       status,
       suffix,
     );
-  assert.equal(calls, 3);
+  assert.equal(
+    (
+      await worker.fetch(
+        request("/api/burndown/daily", "POST", "https://evil.test"),
+        bindings,
+      )
+    ).status,
+    403,
+  );
+  assert.equal(calls, 4);
 });
