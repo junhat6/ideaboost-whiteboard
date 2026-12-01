@@ -2,6 +2,7 @@
 // 守るもの: 欄と本文の形は付箋からの Task と同じ・親は経路の PBI に固定・PBI ごとの DO で
 // 同じ requestId を二重に作らず、結果不明は fence・部分保存は番号と未完了の段を返して自動でやり直さない・
 // 書き込み停止・Origin・作成専用の枠（付箋の Issue 化と共有、無ければ閉じる）。
+// 見積 h・担当者（#194）: 任意。書けないと分かるものは作る前に断り、作った後の失敗は部分保存の段に出す。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { validatePbiTask } from "../server/note-issue.mjs";
@@ -151,6 +152,122 @@ test("PBI ごとの DO: 同じ requestId は受領を返して二重に作らず
     post(task({ requestId: "pbi_task_000000004", parent: 8 })),
   );
   assert.equal(bad.status, 400);
+});
+
+const hoursEnv = {
+  ...env,
+  ESTIMATE_HOURS_READ_ENABLED: "true",
+  ESTIMATE_HOURS_FIELD_ID: "123",
+  ESTIMATE_HOURS_NODE_ID: "IFN_test",
+  ESTIMATE_HOURS_PROJECT_FIELD_ID: "PVTF_test",
+};
+
+test("見積 h・担当者の欄: 未指定は欄ごと無く、指定は形を確かめる", () => {
+  const code = (v: unknown) => {
+    try {
+      validatePbiTask(v, 7);
+      return "ok";
+    } catch (e: any) {
+      return e.code;
+    }
+  };
+  const plain = validatePbiTask(task(), 7);
+  assert.equal(Object.hasOwn(plain, "estimateHours"), false);
+  assert.equal(Object.hasOwn(plain, "assignees"), false);
+  const v = validatePbiTask(
+    task({ estimateHours: 0.5, assignees: ["alice"] }),
+    7,
+  );
+  assert.equal(v.estimateHours, 0.5);
+  assert.deepEqual(v.assignees, ["alice"]);
+  for (const estimateHours of [null, -1, 1001, "2", Number.NaN])
+    assert.equal(code(task({ estimateHours })), "invalid_estimate_hours");
+  for (const assignees of [[], ["a b"], ["alice", "Alice"], "alice", [1]])
+    assert.equal(code(task({ assignees })), "invalid_assignees");
+});
+
+test("見積 h・担当者を決めて作る: 作成と同じ要求で担当者、続けて見積 h を書き、読み直して確かめる", async () => {
+  const g = github();
+  const r = await g.handler(
+    post(task({ estimateHours: 3, assignees: ["Alice"] })),
+    hoursEnv,
+  );
+  assert.equal(r!.status, 200, JSON.stringify(await r!.clone().json()));
+  assert.deepEqual(g.creates()[0].body.assignees, ["Alice"]);
+  assert.deepEqual(
+    g.hourWrites().map((c) => c.body),
+    [{ issue_field_values: [{ field_id: 123, value: 3 }] }],
+  );
+  // 未指定なら今までと同じ要求（担当者の確認・見積の欄の確認・見積の書き込みをしない）。
+  const plain = github();
+  await plain.handler(post(task()), hoursEnv);
+  assert.equal(Object.hasOwn(plain.creates()[0].body, "assignees"), false);
+  assert.equal(
+    plain.calls.some((c) => /assignees|issue-field/.test(c.url)),
+    false,
+  );
+});
+
+test("見積 h・担当者: 書けないと分かれば作らず、作った後の失敗は部分保存の段に出す", async () => {
+  for (const [options, e, body, error] of [
+    [{}, env, { estimateHours: 2 }, "estimate_hours_unavailable"],
+    [
+      { hoursPrivate: true },
+      hoursEnv,
+      { estimateHours: 2 },
+      "estimate_hours_not_public",
+    ],
+    [{}, hoursEnv, { assignees: ["mallory"] }, "assignee_not_assignable"],
+  ] as const) {
+    const g = github(options);
+    const r = await g.handler(post(task(body)), e);
+    assert.equal(((await r!.json()) as any).error, error);
+    assert.equal(g.creates().length, 0, error);
+  }
+  for (const [options, failed] of [
+    [{ hoursFailure: true }, ["estimateHours"]],
+    [{ dropAssignees: true }, ["assignees"]],
+  ] as const) {
+    const g = github(options);
+    const data = (await (await g.handler(
+      post(task({ estimateHours: 2, assignees: ["bob"] })),
+      hoursEnv,
+    ))!.json()) as any;
+    assert.equal(data.error, "partial_issue");
+    assert.equal(data.issue.number, 42);
+    assert.deepEqual(data.failed, failed);
+    assert.equal(g.creates().length, 1);
+  }
+});
+
+test("見積 h・担当者つきの要求も、同じ requestId の再送で作り直さず見積も書き直さない", async () => {
+  const g = github();
+  const c = new MutationCoordinator(new MemoryLedger(), (r) =>
+    g.handler(r, hoursEnv),
+  );
+  const body = task({ estimateHours: 4, assignees: ["alice"] });
+  assert.equal((await c.fetch(post(body))).status, 200);
+  const again = (await (await c.fetch(post(body))).json()) as any;
+  assert.equal(again.alreadyProcessed, true);
+  assert.equal(g.creates().length, 1);
+  assert.equal(g.hourWrites().length, 1);
+  // 同じ requestId で見積だけ変えた要求は別の要求として断る（黙って書き直さない）。
+  const changed = (await (
+    await c.fetch(post({ ...body, estimateHours: 5 }))
+  ).json()) as any;
+  assert.equal(changed.error, "request_id_reused");
+  assert.equal(g.hourWrites().length, 1);
+  // 見積の段が失敗した部分保存も、再送で書き直さない。
+  const p = github({ hoursFailure: true });
+  const pc = new MutationCoordinator(new MemoryLedger(), (r) =>
+    p.handler(r, hoursEnv),
+  );
+  await pc.fetch(post(body));
+  const replay = (await (await pc.fetch(post(body))).json()) as any;
+  assert.equal(replay.partial, true);
+  assert.deepEqual(replay.failed, ["estimateHours"]);
+  assert.equal(p.hourWrites().length, 1);
+  assert.equal(p.creates().length, 1);
 });
 
 const publicPath = "/b/" + "a".repeat(48);

@@ -18,6 +18,7 @@ const allowed = new Map([
   ["/editor-bundle.js", "editor-bundle.js"],
   ["/diagram-worker.js", "diagram-worker.js"],
   ["/api-adapter.js", "api-adapter.js"],
+  ["/task-plan.js", "task-plan.js"],
   ["/team-notes.js", "team-notes.js"],
   ["/pbi-task.js", "pbi-task.js"],
   ["/meeting.js", "meeting.js"],

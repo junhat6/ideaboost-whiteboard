@@ -141,6 +141,92 @@ test("作成後の段の失敗は部分保存として Issue 番号と未完了�
   assert.deepEqual(d.failed, ["type"]);
 });
 
+// 見積 h・担当者（#196）: Task のときだけ任意で受け、「＋タスク」（#194）と同じ判定・書く順・部分保存。
+const hoursEnv = {
+  ...env,
+  ESTIMATE_HOURS_READ_ENABLED: "true",
+  ESTIMATE_HOURS_FIELD_ID: "123",
+  ESTIMATE_HOURS_NODE_ID: "IFN_test",
+  ESTIMATE_HOURS_PROJECT_FIELD_ID: "PVTF_test",
+};
+
+test("付箋からの Task も見積 h・担当者を決めて作れる。PBI では受けず、未指定は今までと同じ要求", async () => {
+  const code = (v: unknown) => {
+    try {
+      validateNoteIssue(v);
+      return "ok";
+    } catch (e: any) {
+      return e.code;
+    }
+  };
+  // PBI の見積は SP で別。種類に無い欄として断る（黙って捨てない）。
+  for (const extra of [{ estimateHours: 2 }, { assignees: ["alice"] }])
+    assert.equal(
+      code(task({ type: "PBI", story: "s", ...extra })),
+      "invalid_fields",
+    );
+  assert.equal(code(task({ estimateHours: -1 })), "invalid_estimate_hours");
+  assert.equal(code(task({ assignees: [] })), "invalid_assignees");
+  const g = github();
+  const r = await g.handler(
+    post(task({ parent: 7, estimateHours: 3, assignees: ["Alice"] })),
+    hoursEnv,
+  );
+  assert.equal(r!.status, 200, JSON.stringify(await r!.clone().json()));
+  assert.deepEqual(g.creates()[0].body.assignees, ["Alice"]);
+  assert.deepEqual(
+    g.hourWrites().map((c) => c.body),
+    [{ issue_field_values: [{ field_id: 123, value: 3 }] }],
+  );
+  const plain = github();
+  await plain.handler(post(task()), hoursEnv);
+  assert.equal(Object.hasOwn(plain.creates()[0].body, "assignees"), false);
+  assert.equal(
+    plain.calls.some((c) => /assignees|issue-field/.test(c.url)),
+    false,
+  );
+  // 書けないと分かれば作らない。作った後の失敗は部分保存の段に出す。
+  const unassignable = github();
+  const denied = (await (await unassignable.handler(
+    post(task({ assignees: ["mallory"] })),
+    hoursEnv,
+  ))!.json()) as any;
+  assert.equal(denied.error, "assignee_not_assignable");
+  assert.equal(unassignable.creates().length, 0);
+  const failing = github({ hoursFailure: true });
+  const partial = (await (await failing.handler(
+    post(task({ estimateHours: 2 })),
+    hoursEnv,
+  ))!.json()) as any;
+  assert.equal(partial.error, "partial_issue");
+  assert.deepEqual(partial.failed, ["estimateHours"]);
+  assert.equal(
+    Object.hasOwn(validateNoteIssue(task()), "estimateHours"),
+    false,
+  );
+  assert.equal(Object.hasOwn(validateNoteIssue(task()), "assignees"), false);
+
+  // 付箋ごとの DO: 同じ requestId の再送は作り直さず見積も書き直さない。別の requestId でも 1 枚から 1 件だけ。
+  const once = github();
+  const c = new MutationCoordinator(new MemoryLedger(), (r) =>
+    once.handler(r, hoursEnv),
+  );
+  const body = task({ estimateHours: 4, assignees: ["alice"] });
+  assert.equal((await c.fetch(post(body))).status, 200);
+  const replay = (await (await c.fetch(post(body))).json()) as any;
+  assert.equal(replay.alreadyProcessed, true);
+  const changed = (await (
+    await c.fetch(post({ ...body, estimateHours: 5 }))
+  ).json()) as any;
+  assert.equal(changed.error, "request_id_reused");
+  const another = (await (
+    await c.fetch(post({ ...body, requestId: "note_issue_00000009" }))
+  ).json()) as any;
+  assert.equal(another.error, "note_already_issued");
+  assert.equal(once.creates().length, 1);
+  assert.equal(once.hourWrites().length, 1);
+});
+
 test("付箋ごとの DO: 結果不明は fence で止め、作れたら別の requestId でも二重に作らず同じ Issue を返す", async () => {
   // 作成の送信が通信エラー: 結果不明。同じ付箋からの次の作成は GitHub に送らない。
   const lost = github({ createFailure: "network" });

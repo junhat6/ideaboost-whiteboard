@@ -9,11 +9,13 @@
   const ISSUE_BASE = "https://github.com/engineer-first/idea-boost/issues/";
   const OPTIONAL = ["how", "acceptance", "notes"];
   const FIELD_NAMES = { title: "タイトル", why: "Why" };
+  // 担当者・見積 h の部品（window.TaskPlan）は index.html で先に読む task-plan.js が前提。
   const STEP_NAMES = {
     type: "種類",
     parent: "親 PBI",
     project: "Project への追加",
     status: "Status",
+    ...window.TaskPlan.STEP_NAMES,
   };
   const messages = {
     invalid_title: "タイトルは 1〜256 文字で書いてください。",
@@ -36,6 +38,7 @@
     sign_in_required: "ログインし直してください。",
     origin_mismatch:
       "このページからの操作として確認できませんでした。再読み込みしてください。",
+    ...window.TaskPlan.messages,
   };
   const AMBIGUOUS =
     "タスクが作られたか確認できません。再送はしていません。二重に作らないよう、GitHub で確かめてください。";
@@ -100,12 +103,21 @@
     select.value = String(selected);
   }
 
+  // 担当者と見積 h（#194）。入力部品・送る形は付箋からの Task と共通（task-plan.js）。
+  const plan = {
+    assignee: field("assignee"),
+    hours: field("estimateHours"),
+    hoursField: document.getElementById("pbi-task-hours-field"),
+  };
+
   function read() {
     const value = (name) => field(name)?.value ?? "";
     return {
       title: value("title"),
       parent: value("parent"),
       status: value("status"),
+      assignee: value("assignee"),
+      estimateHours: value("estimateHours"),
       why: value("why"),
       how: value("how"),
       acceptance: value("acceptance"),
@@ -119,6 +131,7 @@
     field("status").value = draft.status || "未整理";
     if (!field("status").value) field("status").value = "未整理";
     fillParents(Number(draft.parent) || origin);
+    window.TaskPlan.fill(plan, draft);
   }
 
   function showError(text, link) {
@@ -225,6 +238,8 @@
       why: draft.why,
     };
     for (const k of OPTIONAL) if (draft[k].trim()) body[k] = draft[k];
+    // 見積 h・担当者は選んだときだけ送る（未指定は今までと同じ要求）。
+    Object.assign(body, window.TaskPlan.body(plan, draft));
     drafts.set(from, draft);
     busy = true;
     showError("");
@@ -248,7 +263,7 @@
             ? "ただし次が済んでいません。再送はしないので、GitHub で直してください: " +
               (e.failed || []).map((x) => STEP_NAMES[x] || x).join("、") +
               "。"
-            : "ただし Project・Status・親 PBI が反映されたか確かめられませんでした。GitHub で確かめてください。";
+            : `ただし Project・Status・親 PBI${window.TaskPlan.unverified(body)} が反映されたか確かめられませんでした。GitHub で確かめてください。`;
       } else if (e.ambiguous) {
         blocked.add(parent);
         // 作られていれば、親を選び直して同じ内容を別の PBI の下に作ると 2 件になる。この下書きからは

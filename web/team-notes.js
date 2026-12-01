@@ -1166,6 +1166,7 @@
     parent: "親 PBI",
     project: "Project への追加",
     status: "Status",
+    ...window.TaskPlan?.STEP_NAMES,
   };
   const issueMessages = {
     invalid_title: "タイトルは 1〜256 文字で書いてください。",
@@ -1188,6 +1189,7 @@
     sign_in_required: "ログインし直してください。",
     origin_mismatch:
       "このページからの操作として確認できませんでした。再読み込みしてください。",
+    ...window.TaskPlan?.messages,
   };
   const issueDrafts = new Map();
   // 結果不明になった付箋。同じ画面からは作り直させない（DO 側でも止まる）。
@@ -1204,7 +1206,13 @@
       : null;
   }
 
-  const issueField = (name) => issueForm.elements.namedItem(name);
+  const issueField = (name) => issueForm?.elements.namedItem(name);
+  // Task の担当者と見積 h（#196）。入力部品・送る形は PBI の「＋タスク」と共通（task-plan.js）。
+  const issuePlan = {
+    assignee: issueField("assignee"),
+    hours: issueField("estimateHours"),
+    hoursField: document.getElementById("note-issue-hours-field"),
+  };
   const issueType = () =>
     issueForm.querySelector('input[name="type"]:checked')?.value === "PBI"
       ? "PBI"
@@ -1283,6 +1291,8 @@
       title: value("title"),
       parent: value("parent"),
       status: value("status"),
+      assignee: value("assignee"),
+      estimateHours: value("estimateHours"),
       story: value("story"),
       why: value("why"),
       experience: value("experience"),
@@ -1308,6 +1318,7 @@
       issueField(name).value = draft[name] ?? "";
     if (!issueField("status").value) issueField("status").value = "未整理";
     fillParents(draft.parent);
+    window.TaskPlan?.fill(issuePlan, draft);
     setIssueType(draft.type);
   }
 
@@ -1471,6 +1482,9 @@
     };
     for (const k of ISSUE_FIELDS[form.type])
       if (form[k].trim()) body[k] = form[k];
+    // Task の見積 h・担当者は選んだときだけ送る（未指定と PBI は今までと同じ要求）。
+    if (form.type === "Task" && window.TaskPlan)
+      Object.assign(body, window.TaskPlan.body(issuePlan, form));
     issueDrafts.set(note.id, form);
     issueBusy = true;
     showIssueError("");
@@ -1498,8 +1512,7 @@
             (e.data.failed || []).map((x) => STEP_NAMES[x] || x).join("、") +
             "。";
         else
-          warning =
-            "ただし Project・Status・親 PBI が反映されたか確かめられませんでした。GitHub で確かめてください。";
+          warning = `ただし Project・Status・親 PBI${window.TaskPlan?.unverified(body) ?? ""} が反映されたか確かめられませんでした。GitHub で確かめてください。`;
       } else if (e.ambiguous) {
         issueBlocked.add(note.id);
         reportIssueError(

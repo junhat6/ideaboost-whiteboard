@@ -202,3 +202,113 @@ test("Close 済みの PBI には入口を出さない", async ({ page }) => {
   await expect(page.locator('[data-task-for-pbi="1"]')).toHaveCount(0);
   await expect(page.locator('[data-task-for-pbi="2"]')).toHaveCount(1);
 });
+
+// #194: プランニングで分解したその場で、担当者と見積 h も決めて作る。
+test("担当者と見積 h もキーボードだけで選んで作り、読み直しで付箋に出る。未選択なら送らない", async ({
+  page,
+}) => {
+  const { board } = await setup(page);
+  (board.scope as any).estimateHoursField = true;
+  board.assigneeOptions.push({
+    login: "alice",
+    name: null,
+    avatarUrl: "https://avatars.githubusercontent.com/u/2?v=4",
+  } as any);
+  await page.evaluate(() => (window as any).Whiteboard.refreshAfterNoteIssue());
+  const posts = await fakeCreate(page, async (route, body) => {
+    const number = 903 + posts.length - 1;
+    board.tasks.push({
+      ...board.tasks[0],
+      id: `t-${number}`,
+      nodeId: `t-${number}`,
+      number,
+      url: created(number).url,
+      title: body.title,
+      status: "未整理",
+      lane: "p1",
+      assignees: board.assigneeOptions.filter((a) =>
+        (body.assignees || []).includes(a.login),
+      ),
+      subIssueCount: 0,
+      parentId: "p1",
+      estimateHours: body.estimateHours ?? null,
+    } as any);
+    return route.fulfill({ json: { ok: true, issue: created(number) } });
+  });
+  await page.locator('[data-task-for-pbi="2"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#pbi-task-assignee")).toHaveValue("");
+  await expect(page.locator("#pbi-task-hours")).toHaveValue("");
+  // 欄が増えても、ダイアログは 1 画面に収まる（スクロールせずに作るボタンまで届く）。
+  const box = (await dialog(page).boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+  await page.keyboard.type("担当を決めるタスク");
+  // タイトル → 親 PBI → Status → 担当者 → 見積 h の順に Tab で移る。
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  await expect(page.locator("#pbi-task-assignee")).toBeFocused();
+  // 頭文字の入力で選ぶ（矢印キーの挙動は OS ごとに違うため、試験では使わない）。
+  await page.keyboard.type("a");
+  await expect(page.locator("#pbi-task-assignee")).toHaveValue("alice");
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#pbi-task-hours")).toBeFocused();
+  await page.keyboard.type("3");
+  await expect(page.locator("#pbi-task-hours")).toHaveValue("3");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("見積を先に決める。");
+  await page.keyboard.press(submitKey);
+  await expect(dialog(page)).toBeHidden();
+  expect(posts[0].body).toMatchObject({
+    assignees: ["alice"],
+    estimateHours: 3,
+  });
+  const card = page.locator('[data-task="t-903"]');
+  await expect(card).toHaveCount(1);
+  await expect(card.locator(".task-estimate")).toHaveText("3h");
+  await expect(card.locator(".person")).toHaveAttribute(
+    "aria-label",
+    "担当者: alice",
+  );
+
+  // 選ばなければ今までと同じ要求（欄ごと送らない）。
+  await page.locator('[data-task-for-pbi="2"]').focus();
+  await page.keyboard.press("Enter");
+  await page.locator("#pbi-task-title").fill("題");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由");
+  await page.keyboard.press(submitKey);
+  await expect(dialog(page)).toBeHidden();
+  expect(posts[1].body).not.toHaveProperty("assignees");
+  expect(posts[1].body).not.toHaveProperty("estimateHours");
+});
+
+test("見積 h を書けない接続では見積 h を出さず送らない。見積の段だけ失敗した部分保存は文字で示す", async ({
+  page,
+}) => {
+  await setup(page);
+  const posts = await fakeCreate(page, (route) =>
+    route.fulfill({
+      status: 502,
+      json: {
+        ok: false,
+        error: "partial_issue",
+        partial: true,
+        ambiguous: false,
+        issue: created(904),
+        failed: ["assignees"],
+      },
+    }),
+  );
+  await clickAdd(page, 2);
+  await expect(page.locator("#pbi-task-hours-field")).toBeHidden();
+  await expect(page.locator("#pbi-task-assignee")).toBeVisible();
+  await page.locator("#pbi-task-title").fill("題");
+  await page.locator("#pbi-task-assignee").selectOption("tester");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由");
+  await page.locator("#pbi-task-submit").click();
+  const error = page.locator("#pbi-task-error");
+  await expect(error).toContainText("タスク #904 を作りました");
+  await expect(error).toContainText("担当者");
+  expect(posts[0].body.assignees).toEqual(["tester"]);
+  expect(posts[0].body).not.toHaveProperty("estimateHours");
+  await expect(page.locator("#pbi-task-submit")).toBeDisabled();
+});

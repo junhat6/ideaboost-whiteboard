@@ -3422,9 +3422,13 @@ function milestoneEditorState() {
     unknown: m !== null && !(m && Number.isSafeInteger(m.number)),
   };
 }
+// 子タスクの持ち越し中（#200）は Sprint の変更をもう一度押させない（2 回の持ち越しが混ざると
+// 子タスクが 2 つの Sprint に分かれ、保存中の Issue に当たった側が失敗と誤って知らせるため）。
+let milestoneCarrying = false;
 function milestoneMoveBlocked(view) {
   return (
     !view ||
+    milestoneCarrying ||
     view.unknown ||
     viewOnly() ||
     pending ||
@@ -3440,10 +3444,45 @@ function milestoneMoveBlocked(view) {
     !milestoneOptions
   );
 }
+// Sprint の持ち越し（#200）。バーンダウンとまとめはタスク自身の milestone で数える（ADR 022）ので、
+// PBI だけ移すと未完了の子タスクが古い Sprint に残る。PBI と同じ Sprint にいる、Done・見送り以外の
+// Open な子タスクだけを一緒に移す（完了した作業は終わった Sprint の実績として残す）。
+const sameMilestone = (m, current) =>
+  current
+    ? Number.isSafeInteger(m?.number) && m.number === current.number
+    : m === null;
+function carryTasks(view) {
+  if (!view || editing?.kind !== "PBI") return [];
+  return state.tasks.filter(
+    (t) =>
+      t.lane === view.item.id &&
+      t.state === "OPEN" &&
+      ["ToDo", "Doing", "Wait"].includes(statusColumn(t.status)) &&
+      Number.isSafeInteger(t.number) &&
+      sameMilestone(t.milestone, view.current),
+  );
+}
+function renderMilestoneCarry(view) {
+  const root = $("#milestone-carry"),
+    input = $("#milestone-carry-input");
+  const tasks = carryTasks(view);
+  // 別の PBI を開いたら既定（一緒に移す）へ戻す。描き直し・再取得・閲覧モードの往復では選択を保つ。
+  if (view && root.dataset.item !== view.item.id) {
+    root.dataset.item = view.item.id;
+    input.checked = true;
+  }
+  root.hidden = !tasks.length;
+  if (root.hidden) return;
+  $("#milestone-carry-label").textContent =
+    `未完了の子タスク ${tasks.length} 件も一緒に移す`;
+  root.title = tasks.map((t) => `#${t.number}`).join(" ");
+  input.disabled = milestoneMoveBlocked(view);
+}
 function renderMilestoneEditor() {
   const view = milestoneEditorState();
   const root = $("#milestone-editor");
   root.hidden = !view || viewOnly();
+  renderMilestoneCarry(root.hidden ? null : view);
   if (root.hidden) return;
   loadMilestoneOptions();
   const select = $("#milestone-select"),
@@ -3517,6 +3556,11 @@ async function moveMilestone() {
   if (target === (view.current?.number ?? null)) return;
   const source = adapter,
     item = { kind: editing.kind, id: editing.id };
+  // 一緒に移す子タスクは押したときに決める（PBI の保存後の再取得で集合を変えない）。
+  const carry =
+    !$("#milestone-carry").hidden && $("#milestone-carry-input").checked
+      ? carryTasks(view).map((t) => t.id)
+      : [];
   const baseline = clone(view.item);
   baseline.milestone = view.current ? clone(view.current) : null;
   const draft = Object.fromEntries(
@@ -3535,11 +3579,72 @@ async function moveMilestone() {
   if (source !== adapter) return;
   // 失敗したら候補を読み直す（閉じた・消えた milestone を候補に残さない。自動再送ではない）。
   if (!confirmed) loadMilestoneOptions(true);
+  if (!confirmed || !carry.length) {
+    announce(
+      confirmed
+        ? `${label}を ${name} にしました。ボードの表示範囲は次の再取得で変わります`
+        : `${label}の変更結果を確認してください。自動再送はしません。`,
+    );
+    return;
+  }
+  announce(`${label}を ${name} にしました。子タスクも移しています`);
+  milestoneCarrying = true;
+  renderMilestoneEditor();
+  let result;
+  try {
+    result = await carryMilestone(carry, view.current, target, source);
+  } finally {
+    milestoneCarrying = false;
+    renderMilestoneEditor();
+  }
+  if (!result) return;
+  const { moved, skipped, stopped } = result;
+  // 止まった 1 件（送って失敗した・保存中だった）の後ろの、送っていない件数。
+  const rest = stopped ? carry.length - carry.indexOf(stopped.id) - 1 : 0;
   announce(
-    confirmed
-      ? `${label}を ${name} にしました。ボードの表示範囲は次の再取得で変わります`
-      : `${label}の変更結果を確認してください。自動再送はしません。`,
+    stopped
+      ? `${label}を ${name} にし、子タスク ${carry.length} 件のうち ${moved} 件を移しました。${issueLabel(stopped)} で止まり、その後の ${rest} 件は送っていません。${issueLabel(stopped)} の保存を確認してください。自動再送はしません。`
+      : `${label}を ${name} にし、未完了の子タスク ${moved} 件も移しました${
+          skipped ? `（その間に変わった ${skipped} 件は動かしていません）` : ""
+        }。ボードの表示範囲は次の再取得で変わります`,
   );
+}
+// 子タスクを 1 件ずつ、前の 1 件の成功を確かめてから送る（Issue 別の保存 job・DO 経由）。
+// 失敗・結果不明・保存中の Issue に当たったらそこで止め、残りは送らない（自動再送しない）。
+// 送る直前の手元の値で前提を作り、その間に Sprint・Status が変わった子タスクは動かさない。
+async function carryMilestone(ids, from, target, source) {
+  let moved = 0,
+    skipped = 0;
+  for (const id of ids) {
+    if (source !== adapter) return null;
+    const task = issue("Task", id);
+    if (
+      !task ||
+      task.state !== "OPEN" ||
+      !["ToDo", "Doing", "Wait"].includes(statusColumn(task.status)) ||
+      !sameMilestone(task.milestone, from)
+    ) {
+      // 既に付け替え先にいるもの・その間に完了や別 Sprint へ移ったものは送らない。
+      skipped++;
+      continue;
+    }
+    if (issueSaves.has(id)) return { moved, skipped, stopped: task };
+    const baseline = clone(task);
+    const draft = Object.fromEntries(
+      editorFields.map((key) => [key, fieldValue(baseline, key)]),
+    );
+    const ok = await startIssueSave(
+      { kind: "Task", id },
+      baseline,
+      draft,
+      { milestone: target },
+      source,
+    );
+    if (source !== adapter) return null;
+    if (!ok) return { moved, skipped, stopped: baseline };
+    moved++;
+  }
+  return { moved, skipped, stopped: null };
 }
 $("#milestone-select").addEventListener("change", renderMilestoneEditor);
 $("#milestone-move").addEventListener("click", () => void moveMilestone());
@@ -8301,6 +8406,13 @@ window.Whiteboard = {
   announce,
   /** サンプル表示か（GitHub に接続していない）。PBI からのタスク作成はサンプルでは作らない。 */
   isSample: () => !adapter,
+  /** PBI からタスクを作るときの担当者候補（#194）。ボードの担当者候補と同じ。 */
+  assigneeOptions: () =>
+    (state?.assigneeOptions || [])
+      .filter((a) => typeof a?.login === "string" && a.login)
+      .map((a) => ({ login: a.login, name: a.name || null })),
+  /** 見積 h を書ける接続か（詳細の見積と同じ条件）。 */
+  hoursEnabled: () => !!adapter && state?.scope?.estimateHoursField === true,
   /** PBI からその場で子タスクを作る（ADR 025）。接続先が作成に対応していなければ null。 */
   createTask: (pbi, body) =>
     typeof adapter?.createTask === "function"

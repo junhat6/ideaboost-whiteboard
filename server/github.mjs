@@ -1516,25 +1516,28 @@ export function createHandler({
       throw new ApiError(503, "story_points_unavailable");
     return result.values[number];
   }
-  async function hourValue(env, number) {
+  /** 見積 h の欄が設定どおり・全員に公開されているか。読む前と後、作る前に確かめる。 */
+  async function assertHoursField(env) {
     const contract = hoursContract(env);
     if (!contract) throw new ApiError(503, "estimate_hours_unavailable");
-    const verify = async () => {
-      await assertPublic(env);
-      const fields = await api(env, `/orgs/${OWNER}/issue-fields`);
-      if (
-        !Array.isArray(fields) ||
-        fields.filter(
-          (f) =>
-            f.id === contract.id &&
-            f.name === "Estimate Hours" &&
-            f.data_type === "number" &&
-            f.visibility === "all",
-        ).length !== 1
-      )
-        throw new ApiError(403, "estimate_hours_not_public");
-    };
-    await verify();
+    await assertPublic(env);
+    const fields = await api(env, `/orgs/${OWNER}/issue-fields`);
+    if (
+      !Array.isArray(fields) ||
+      fields.filter(
+        (f) =>
+          f.id === contract.id &&
+          f.name === "Estimate Hours" &&
+          f.data_type === "number" &&
+          f.visibility === "all",
+      ).length !== 1
+    )
+      throw new ApiError(403, "estimate_hours_not_public");
+    return contract;
+  }
+  async function hourValue(env, number) {
+    const contract = await assertHoursField(env);
+    const verify = () => assertHoursField(env);
     let value = null,
       found = false,
       complete = false;
@@ -2169,6 +2172,18 @@ export function createHandler({
       if (parent.state !== "open") throw new ApiError(400, "parent_closed");
       parentDatabaseId = parent.id;
     }
+    // PBI からの作成で見積 h・担当者も決める（#194）。書けないと分かるものは作る前に断る
+    // （作ってから「見積だけ書けない」部分保存を、確かめられた理由で起こさない）。
+    const setHours = Object.hasOwn(input, "estimateHours");
+    const setAssignees = Object.hasOwn(input, "assignees");
+    const hoursField = setHours ? (await assertHoursField(env)).id : null;
+    if (setAssignees) {
+      const allowed = new Set(
+        (await assignees(env)).map((a) => a.login.toLowerCase()),
+      );
+      if (input.assignees.some((a) => !allowed.has(a.toLowerCase())))
+        throw new ApiError(400, "assignee_not_assignable");
+    }
     let created;
     try {
       created = await api(env, `/repos/${OWNER}/${REPO}/issues`, {
@@ -2180,6 +2195,8 @@ export function createHandler({
           ...(parentDatabaseId === null
             ? {}
             : { parent_issue_id: parentDatabaseId }),
+          // 担当者は作成と同じ要求で付ける（下の読み直しで確かめる）。
+          ...(setAssignees ? { assignees: input.assignees } : {}),
         },
       });
     } catch (e) {
@@ -2237,12 +2254,31 @@ export function createHandler({
       } catch {
         /* 下の読み直しで確かめる */
       }
-    // 書き込みの応答ではなく GitHub の現在の状態で、種類・親・Project・Status を確かめる。
+    if (setHours)
+      try {
+        // 作成から時間がたつので、書く直前にも欄が公開のままか確かめる（非公開になっていれば書かない）。
+        await assertHoursField(env);
+        await api(
+          env,
+          `/repos/${OWNER}/${REPO}/issues/${created.number}/issue-field-values`,
+          {
+            method: "POST",
+            body: {
+              issue_field_values: [
+                { field_id: hoursField, value: input.estimateHours },
+              ],
+            },
+          },
+        );
+      } catch {
+        /* 下の読み直しで確かめる */
+      }
+    // 書き込みの応答ではなく GitHub の現在の状態で、種類・親・Project・Status（・担当者・見積 h）を確かめる。
     try {
       const back = await gql(
         env,
         `query NoteIssueReadback($number:Int!) { repository(owner:"${OWNER}",name:"${REPO}") { issue(number:$number) {
-          id issueType { name } parent { number }
+          id issueType { name } parent { number } ${setAssignees ? "assignees(first:10) { nodes { login } }" : ""}
           projectItems(first:20,includeArchived:false) { nodes { isArchived project { id } fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }
         } } }`,
         { number: created.number },
@@ -2258,6 +2294,12 @@ export function createHandler({
       if (!item) failed.push("project", "status");
       else if (item.fieldValueByName?.name !== input.status)
         failed.push("status");
+      if (
+        setAssignees &&
+        (!Array.isArray(actual.assignees?.nodes) ||
+          !equalUsers(input.assignees, actual.assignees.nodes))
+      )
+        failed.push("assignees");
     } catch {
       return {
         status: 502,
@@ -2271,6 +2313,14 @@ export function createHandler({
         },
       };
     }
+    // 見積 h は Issue の欄の値を読んで確かめる。読めなければ書けたと言わない。
+    if (setHours)
+      try {
+        if ((await hourValue(env, created.number)) !== input.estimateHours)
+          failed.push("estimateHours");
+      } catch {
+        failed.push("estimateHours");
+      }
     if (failed.length)
       return {
         status: 502,

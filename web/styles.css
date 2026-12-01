@@ -3155,6 +3155,24 @@ input[type="checkbox"] {
 .parent-note:empty {
   display: none;
 }
+/* Sprint の持ち越し（#200）。PBI と一緒に未完了の子タスクも移すかを選ぶ。 */
+.detail-dialog .milestone-carry {
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+  align-items: center;
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink);
+}
+.detail-dialog .milestone-carry input {
+  width: auto;
+  margin: 0;
+}
+.detail-dialog .milestone-carry[hidden] {
+  display: none;
+}
 .saved-draft-recovery {
   max-width: min(560px, 80vw);
   padding: 12px;
@@ -5088,6 +5106,10 @@ main > #board-scroll {
 }
 .note-issue-row:has(> [data-for="Task"][hidden]) {
   grid-template-columns: 180px;
+}
+/* 見積 h を書けない接続では、担当者だけを全幅で出す（#194・#196）。 */
+.task-plan:has(> .task-plan-hours[hidden]) {
+  grid-template-columns: 1fr;
 }
 .note-issue-field {
   display: grid;

@@ -7,6 +7,9 @@ import { setup } from "./fixtures";
 // - 閉じた milestone は選べない
 // - 競合・結果不明は自動再送せず、状態を示して再取得を促す
 // - 全画面の閲覧モードでは出さない
+// - PBI を移すとき、同じ Sprint にいる未完了の子タスクも既定で一緒に移す（#200）。PBI の成功を
+//   確かめてから 1 件ずつ送り、完了・見送り・Close 済み・別 Sprint の子タスクは動かさない。
+//   途中で失敗したら残りを送らない。選択を外せば PBI だけ移す
 const TASK = "t0-1-0"; // #105
 const select = (page: Page) => page.locator("#milestone-select");
 const move = (page: Page) => page.locator("#milestone-move");
@@ -24,10 +27,10 @@ async function ready(
   const writes: any[] = [];
   await page.route(/\/api\/issues\/\d+$/, (r) => {
     const body = r.request().postDataJSON();
-    writes.push(body);
-    const custom = response?.(body);
-    if (custom) return r.fulfill(custom);
     const n = Number(new URL(r.request().url()).pathname.split("/").pop());
+    writes.push({ ...body, __number: n });
+    const custom = response?.({ ...body, __number: n });
+    if (custom) return r.fulfill(custom);
     const item = [...f.board.lanes, ...f.board.tasks].find(
       (i: any) => i.number === n,
     )!;
@@ -177,4 +180,102 @@ test("候補を読めないときは理由を示して押させず、描き直�
   await page.waitForTimeout(1000);
   expect(reads).toBe(1);
   expect(f.writes).toHaveLength(0);
+});
+
+// 持ち越しの対象: p0（#1）の子タスク 17 件のうち、Done の 4 件と、下で外す 4 件を除いた 9 件。
+function carryFixture(board: any) {
+  const task = (id: string) => board.tasks.find((t: any) => t.id === id);
+  task("t0-0-0").milestone = { ...SPRINT1, number: 2, title: "Sprint 2" };
+  task("t0-1-0").milestone = null;
+  task("t0-0-1").state = "CLOSED";
+  task("t0-2-0").status = "見送り";
+}
+const CARRIED = [102, 103, 104, 106, 107, 108, 111, 112, 113];
+async function openPbi(page: Page) {
+  await page.locator('[data-pbi="p0"]').first().click();
+  await expect(page.locator("#details")).toBeVisible();
+  await expect(page.locator("#milestone-editor")).toBeVisible();
+}
+
+test("PBI の Sprint を変えると、同じ Sprint の未完了の子タスクも 1 件ずつ一緒に移す", async ({
+  page,
+}) => {
+  let inflight = 0,
+    most = 0;
+  const f = await ready(page, undefined, carryFixture);
+  // 1 件ずつ送ることを確かめるため、応答を少し遅らせて同時に送られた数を数える。
+  await page.route(/\/api\/issues\/\d+$/, async (r) => {
+    most = Math.max(most, ++inflight);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    inflight--;
+    return r.fallback();
+  });
+  await openPbi(page);
+  const carry = page.locator("#milestone-carry");
+  await expect(carry).toBeVisible();
+  await expect(carry).toContainText("未完了の子タスク 9 件も一緒に移す");
+  await expect(page.locator("#milestone-carry-input")).toBeChecked();
+  await select(page).selectOption("2");
+  await move(page).click();
+  // 持ち越しの途中はもう一度変えられない（2 回の持ち越しを混ぜない）。
+  await expect(page.locator("#milestone-carry-input")).toBeDisabled();
+  await expect(page.locator("#announcement")).toContainText(
+    "未完了の子タスク 9 件も移しました",
+    { timeout: 15000 },
+  );
+  const numbers = f.writes.map((w: any) => w.__number);
+  expect(numbers).toEqual([1, ...CARRIED]);
+  for (const w of f.writes) {
+    expect(w).toMatchObject({ milestone: 2, expectedMilestone: 1 });
+    for (const key of ["title", "body", "assignees", "status", "close"])
+      expect(w).not.toHaveProperty(key);
+  }
+  expect(most).toBe(1);
+  // 移した後は、Sprint 2 にいる子タスク（移した 9 件と元から居た #100）が次の持ち越しの対象になる。
+  await expect(select(page)).toHaveValue("2");
+  await expect(carry).toContainText("未完了の子タスク 10 件");
+});
+
+test("選択を外せば PBI だけ移す", async ({ page }) => {
+  const f = await ready(page, undefined, carryFixture);
+  await openPbi(page);
+  await page.locator("#milestone-carry-input").uncheck();
+  await select(page).selectOption("2");
+  await move(page).click();
+  await expect(page.locator("#announcement")).toContainText(
+    "Sprint 2 にしました",
+  );
+  await page.waitForTimeout(500);
+  expect(f.writes.map((w: any) => w.__number)).toEqual([1]);
+});
+
+test("子タスクの途中で失敗したら残りを送らず、何件移して何件残ったかを知らせる", async ({
+  page,
+}) => {
+  const f = await ready(
+    page,
+    (body) =>
+      body.__number === CARRIED[2]
+        ? { status: 409, json: { ok: false, error: "conflict" } }
+        : undefined,
+    carryFixture,
+  );
+  await openPbi(page);
+  await select(page).selectOption("2");
+  await move(page).click();
+  await expect(page.locator("#announcement")).toContainText(
+    "9 件のうち 2 件を移しました",
+    { timeout: 15000 },
+  );
+  await expect(page.locator("#announcement")).toContainText(
+    "その後の 6 件は送っていません",
+  );
+  await expect(page.locator("#save-problems")).toContainText(
+    `#${CARRIED[2]} 保存を確認`,
+  );
+  await page.waitForTimeout(800);
+  expect(f.writes.map((w: any) => w.__number)).toEqual([
+    1,
+    ...CARRIED.slice(0, 3),
+  ]);
 });
