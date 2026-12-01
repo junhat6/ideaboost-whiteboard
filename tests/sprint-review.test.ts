@@ -6,6 +6,9 @@ import {
   boardImageSvg,
   pbiTableImageSvg,
   goalImageSvg,
+  REMAINING_IMAGE_ROWS,
+  remainingImageSvg,
+  reflectionImageSvg,
   carriedChange,
   restoreNotes,
   reviewHtml,
@@ -1002,4 +1005,190 @@ test("goal image fits six PBIs on one 16:9 slide, marks missing goals and cuts l
     }),
   ).markup;
   assert.doesNotMatch(short, /data-goal-cut/);
+});
+
+test("remaining-task image uses the written reasons, reads （記入） when empty, says なし for zero and counts cut rows", () => {
+  const lanes = [
+    lane("p1", 1),
+    lane("p2", 2, { title: "<A&B>" }),
+    lane("p3", 3),
+  ];
+  const tasks = [
+    task("t11", "p1", { estimateHours: 2.5 }),
+    task("t12", "p1", { status: null }),
+    task("t13", "p1", { status: "完了" }),
+    task("t21", "p2"),
+  ];
+  const m = reviewModel({
+    lanes,
+    tasks,
+    points: () => 3,
+    goal,
+    sprint: "Sprint 10",
+  });
+  const reasons = new Map([["t11", "  レビュー待ち  "]]);
+  const { markup, width, height } = remainingImageSvg(m, reasons);
+  assert.equal(width, 1600);
+  assert.equal(height, 900);
+  // Markdown と同じ PBI・同じ順・同じ理由（未記入は「（記入）」）。完了したタスクと残りの無い PBI は描かない。
+  const rows = [
+    ...markup.matchAll(
+      /data-remaining-(pbi|task)="(\d*)"(?: data-reason="(\w+)")?/g,
+    ),
+  ].map(([, k, n, r]) => `${k} #${n}${r ? ` ${r}` : ""}`);
+  assert.deepEqual(rows, [
+    "pbi #1",
+    "task #11 set",
+    "task #12 unset",
+    "pbi #2",
+    "task #21 unset",
+  ]);
+  const md = reviewMarkdown(m, { reasons });
+  assert.ok(
+    md.includes(
+      "#11 タスク t11（作業中・担当 担当A・2.5h）— 理由: レビュー待ち",
+    ),
+  );
+  assert.ok(
+    md.includes("#12 タスク t12（未設定・担当 担当A）— 理由: （記入）"),
+  );
+  assert.match(markup, /data-remaining-reason="">レビュー待ち</);
+  assert.match(markup, /data-remaining-reason="">（記入）</);
+  assert.match(markup, />作業中・2.5h</);
+  assert.match(markup, />未設定・未見積</);
+  assert.match(markup, />#2 &lt;A&amp;B&gt;（残り 1件）</);
+  assert.doesNotMatch(markup, /data-remaining-hidden|data-remaining-none/);
+
+  // 0 件は「なし」の 1 枚。
+  const none = remainingImageSvg(
+    reviewModel({
+      lanes,
+      tasks: [task("t13", "p1", { status: "完了" })],
+      points: () => 3,
+      goal,
+    }),
+  );
+  assert.equal(none.height, 900);
+  assert.match(none.markup, /data-remaining-none="">なし</);
+  assert.doesNotMatch(none.markup, /data-remaining-task/);
+
+  // 行が多いときは 1 枚に収まる行数で切り、入らなかった件数を画像の中に出す。見出しだけの行を最後に残さない。
+  const many = reviewModel({
+    lanes,
+    tasks: [
+      ...Array.from({ length: 12 }, (_, i) => task(`t1${i + 10}`, "p1")),
+      ...Array.from({ length: 6 }, (_, i) => task(`t2${i + 10}`, "p2")),
+      task("t31", "p3"),
+    ],
+    points: () => 3,
+    goal,
+  });
+  const cut = remainingImageSvg(many).markup;
+  const drawnTasks = [...cut.matchAll(/data-remaining-task=/g)].length;
+  const drawnPbis = [...cut.matchAll(/data-remaining-pbi=/g)].length;
+  assert.equal(drawnTasks + drawnPbis, REMAINING_IMAGE_ROWS);
+  assert.equal(drawnPbis, 2);
+  assert.match(
+    cut,
+    new RegExp(`data-remaining-hidden="">ほか ${19 - drawnTasks}件`),
+  );
+  const ys = [...cut.matchAll(/<text x="[\d.]+" y="([\d.]+)"/g)].map((x) =>
+    Number(x[1]),
+  );
+  assert.ok(Math.max(...ys) <= 900 - 16, String(Math.max(...ys)));
+});
+
+// 反省の画像（#160）: 人が書いた 2 欄を左右のカードに、記録の節はあるものだけ下の帯に描く。
+// 未記入は「（記入）」、入りきらない本文は「…」で切って欄の名前を画像に書き、記録の多い節は「ほか N件」。
+test("reflection image draws both written fields, only the recorded sections and says what was cut", () => {
+  const base = {
+    lanes: [lane("p1", 1)],
+    tasks: [task("t11", "p1", { title: "<A&B>" })],
+    points: () => 3,
+    goal,
+    sprint: "Sprint 10",
+  };
+  const plain = reflectionImageSvg(reviewModel(base), {
+    reflection: { good: "  - 毎日デモできた\n早めに共有した ", change: "" },
+  });
+  assert.equal(plain.width, 1600);
+  assert.equal(plain.height, 900);
+  assert.match(plain.markup, />Sprint 10 反省</);
+  assert.match(
+    plain.markup,
+    /data-reflection-card="good" data-reflection="set" data-cut="false"/,
+  );
+  assert.match(
+    plain.markup,
+    /data-reflection-card="change" data-reflection="unset"/,
+  );
+  // 箇条書きの記号は「・」にそろえ、段落はそのまま。未記入は Markdown と同じ「（記入）」。
+  assert.match(plain.markup, /data-reflection-line="">・毎日デモできた</);
+  assert.match(plain.markup, /data-reflection-line="">早めに共有した</);
+  assert.match(plain.markup, /data-reflection-line="">（記入）</);
+  // 記録が無い Sprint は帯を描かない（0 件と断定しない）。切っていなければ注記も無い。
+  assert.doesNotMatch(
+    plain.markup,
+    /data-reflection-record|data-reflection-cut/,
+  );
+
+  const recorded = reviewModel({
+    ...base,
+    since: "2026-10-27T15:00:00.000Z",
+    stalls: {
+      planDay: "2026-10-28",
+      items: [
+        {
+          id: "t11",
+          status: "レビュー中",
+          days: 2,
+          since: "2026-10-28",
+          until: "2026-10-30",
+          ongoing: false,
+        },
+      ],
+    },
+    dailies: {
+      limitMs: 15 * 60000,
+      items: Array.from({ length: 12 }, (_, i) => ({
+        day: `2026-10-${String(28 + (i % 4)).padStart(2, "0")}`,
+        durationMs: (10 + i) * 60000,
+        done: 3,
+        total: 4,
+      })),
+    },
+  });
+  const long = "長い反省の文".repeat(400);
+  const full = reflectionImageSvg(recorded, {
+    reflection: { good: long, change: "見積を先に書く" },
+    carried: { sprint: "Sprint 9", text: "Wait を毎朝見る" },
+  }).markup;
+  const records = [...full.matchAll(/data-reflection-record="(\w+)"/g)].map(
+    ([, k]) => k,
+  );
+  assert.deepEqual(records, ["stalls", "dailies", "carried"]);
+  assert.match(full, />Sprint 中の停滞（1件）</);
+  assert.match(full, />#11 &lt;A&amp;B&gt; — レビュー中 のまま 2 学校日/);
+  assert.match(full, />デイリーの時間（記録）（12回・15分超過 /);
+  assert.match(full, /data-reflection-record-line="">ほか \d+件</);
+  assert.match(full, />前回（Sprint 9）に決めた「次に変えること」</);
+  assert.match(full, />Wait を毎朝見る</);
+  assert.match(
+    full,
+    /data-reflection-card="good" data-reflection="set" data-cut="true"/,
+  );
+  assert.match(
+    full,
+    /data-reflection-cut="">「…」で切った欄（良かったこと）は、まとめに全文があります</,
+  );
+  // 停滞が 0 件の Sprint は「なし」と描く（記録はあるので節は残す）。
+  const none = reflectionImageSvg(
+    reviewModel({
+      ...base,
+      since: "2026-10-27T15:00:00.000Z",
+      stalls: { planDay: "2026-10-28", items: [] },
+    }),
+  ).markup;
+  assert.match(none, /data-reflection-record="stalls"/);
+  assert.match(none, /data-reflection-record-line="">なし</);
 });

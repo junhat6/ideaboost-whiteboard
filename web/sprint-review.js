@@ -1853,3 +1853,375 @@ export function goalImageSvg(m) {
   out.push("</svg>");
   return { markup: out.join(""), width: W, height: H };
 }
+
+// 残ったタスクと理由の表画像（#155）。スライドの「残ったタスクと理由」を表に作り直さずに貼るため、
+// まとめの Markdown と同じ PBI ごとの残ったタスク・同じ順に、番号・題・状態/見積・理由を 16:9 の 1 枚に描く。
+// 理由は画面で記入した内容（未記入は Markdown と同じ「（記入）」）。PBI ごとに見出し行を置き、
+// 1 枚に収まる行数を超えたら先頭から入るだけ描いて、画像の中に「ほか N件」を出す（切ったことを画像だけで分かるようにする）。
+export const REMAINING_IMAGE_WIDTH = 1600;
+export const REMAINING_IMAGE_HEIGHT = 900;
+// 見出し行とタスク行を合わせた 1 枚の行数（1600×900 で本文 18px）。
+export const REMAINING_IMAGE_ROWS = 15;
+const UNSET_REASON = "（記入）";
+// 画像の「状態/見積」は状態と見積だけにする（担当は列幅を奪うため Markdown にだけ残す）。見積の無い作業は「未見積」。
+const remainingMeta = (t) =>
+  `${t.status || "未設定"}・${t.hours === null ? "未見積" : `${hoursNumber(t.hours)}h`}`;
+
+/**
+ * 1 枚に入る行の並び（PBI の見出し行と、その下のタスク行）と、入らなかったタスクの件数。
+ * 見出しだけが最後の行に残る並びは作らない（見出しの下に 1 件も無い PBI を描かない）。
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {number} max
+ */
+export function remainingRows(m, max = REMAINING_IMAGE_ROWS) {
+  const rows = [];
+  let shown = 0;
+  for (const p of m.pbis) {
+    if (!p.remaining.length) continue;
+    if (rows.length + 2 > max) break;
+    rows.push({ kind: "pbi", pbi: p });
+    for (const t of p.remaining) {
+      if (rows.length >= max) break;
+      rows.push({ kind: "task", pbi: p, task: t });
+      shown++;
+    }
+  }
+  return { rows, hidden: m.remainingTasks - shown };
+}
+
+/**
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {Map<string,string>} [reasons] 画面で記入した理由（タスク ID → 文）
+ * @returns {{markup: string, width: number, height: number}}
+ */
+export function remainingImageSvg(m, reasons = new Map()) {
+  const W = REMAINING_IMAGE_WIDTH,
+    H = REMAINING_IMAGE_HEIGHT,
+    pad = 32,
+    top = 108,
+    headHeight = 44,
+    rowHeight = 44,
+    numberWidth = 110,
+    titleWidth = 560,
+    metaWidth = 300,
+    reasonWidth = W - pad * 2 - numberWidth - titleWidth - metaWidth;
+  const x = {
+    number: pad,
+    title: pad + numberWidth,
+    meta: pad + numberWidth + titleWidth,
+    reason: pad + numberWidth + titleWidth + metaWidth,
+  };
+  const text = (tx, ty, size, weight, fill, value, extra = "") =>
+    `<text x="${tx}" y="${ty}" font-size="${size}" font-weight="${weight}" fill="${fill}" font-family="sans-serif"${extra}>${xml(value)}</text>`;
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="${boardPalette.background}"/>`,
+    text(
+      pad,
+      54,
+      28,
+      700,
+      boardPalette.ink,
+      `${m.sprint || "スプリント"} 残ったタスクと理由${m.period ? `（${m.period}）` : ""}`,
+    ),
+    text(
+      pad,
+      86,
+      16,
+      400,
+      boardPalette.muted,
+      `残ったタスク ${m.remainingTasks}件`,
+    ),
+  ];
+  if (!m.remainingTasks) {
+    out.push(
+      text(
+        W / 2,
+        H / 2 + 20,
+        48,
+        700,
+        boardPalette.muted,
+        "なし",
+        ' text-anchor="middle" data-remaining-none=""',
+      ),
+      "</svg>",
+    );
+    return { markup: out.join(""), width: W, height: H };
+  }
+  const { rows, hidden } = remainingRows(m);
+  const tableBottom = top + headHeight + rowHeight * rows.length;
+  out.push(
+    `<rect x="${pad}" y="${top}" width="${W - pad * 2}" height="${headHeight}" fill="${boardPalette.head}"/>`,
+    text(x.number + 14, top + 29, 17, 700, boardPalette.ink, "#"),
+    text(x.title + 14, top + 29, 17, 700, boardPalette.ink, "タスク"),
+    text(x.meta + 14, top + 29, 17, 700, boardPalette.ink, "状態/見積"),
+    text(x.reason + 14, top + 29, 17, 700, boardPalette.ink, "理由"),
+  );
+  const grid = [];
+  rows.forEach((row, r) => {
+    const y = top + headHeight + rowHeight * r,
+      base = y + 29;
+    if (row.kind === "pbi") {
+      const p = row.pbi;
+      out.push(
+        `<g data-remaining-pbi="${p.number ?? ""}">`,
+        `<rect x="${pad}" y="${y}" width="${W - pad * 2}" height="${rowHeight}" fill="${boardPalette.lane}"/>`,
+        text(
+          x.number + 14,
+          base,
+          18,
+          700,
+          boardPalette.ink,
+          fit(
+            `${ref(p.number)} ${p.title}（残り ${p.remaining.length}件）`,
+            W - pad * 2 - 28,
+            18,
+          ).line,
+        ),
+        "</g>",
+      );
+      return;
+    }
+    const t = row.task;
+    const reason = (reasons.get(t.id) || "").trim();
+    out.push(
+      `<g data-remaining-task="${t.number ?? ""}" data-reason="${reason ? "set" : "unset"}">`,
+      text(x.number + 14, base, 18, 700, boardPalette.ink, ref(t.number)),
+      text(
+        x.title + 14,
+        base,
+        18,
+        500,
+        boardPalette.ink,
+        fit(t.title, titleWidth - 28, 18).line,
+      ),
+      text(
+        x.meta + 14,
+        base,
+        17,
+        400,
+        boardPalette.muted,
+        fit(remainingMeta(t), metaWidth - 28, 17).line,
+      ),
+      text(
+        x.reason + 14,
+        base,
+        18,
+        400,
+        reason ? boardPalette.ink : boardPalette.muted,
+        fit(reason || UNSET_REASON, reasonWidth - 28, 18).line,
+        ' data-remaining-reason=""',
+      ),
+      "</g>",
+    );
+    for (const gx of [x.title, x.meta, x.reason])
+      grid.push(
+        `<line x1="${gx}" x2="${gx}" y1="${y}" y2="${y + rowHeight}"/>`,
+      );
+  });
+  for (let r = 0; r <= rows.length; r++) {
+    const y = top + headHeight + rowHeight * r;
+    grid.push(`<line x1="${pad}" x2="${W - pad}" y1="${y}" y2="${y}"/>`);
+  }
+  grid.push(
+    `<line x1="${pad}" x2="${W - pad}" y1="${top}" y2="${top}"/>`,
+    `<line x1="${pad}" x2="${pad}" y1="${top}" y2="${tableBottom}"/>`,
+    `<line x1="${W - pad}" x2="${W - pad}" y1="${top}" y2="${tableBottom}"/>`,
+  );
+  for (const gx of [x.title, x.meta, x.reason])
+    grid.push(
+      `<line x1="${gx}" x2="${gx}" y1="${top}" y2="${top + headHeight}"/>`,
+    );
+  out.push(
+    `<g stroke="${boardPalette.line}" stroke-width="1">${grid.join("")}</g>`,
+  );
+  if (hidden > 0)
+    out.push(
+      text(
+        pad,
+        tableBottom + 38,
+        20,
+        700,
+        boardPalette.ink,
+        `ほか ${hidden}件（まとめの Markdown に全件あります）`,
+        ' data-remaining-hidden=""',
+      ),
+    );
+  out.push("</svg>");
+  return { markup: out.join(""), width: W, height: H };
+}
+
+// 反省の画像（#160）。スライドの最後の 1 枚「反省」を打ち直さずに貼るため、まとめの反省と同じ内容を 16:9 の 1 枚に描く。
+// 主役は人が書いた「良かったこと」「次に変えること」で、左右 2 枚のカードにする（未記入は Markdown と同じ「（記入）」）。
+// 記録から並べた節（停滞 #151・デイリーの時間 #156・前回の「次に変えること」#115）は、あるものだけ下の帯に並べる。
+// 入りきらない本文は最後の行を「…」で切り、どの欄を切ったかを画像の下に書く（切ったのか原文なのかを画像だけで分かるようにする）。
+export const REFLECTION_IMAGE_WIDTH = 1600;
+export const REFLECTION_IMAGE_HEIGHT = 900;
+// 記録の節で入らなかった項目は、最後の行を「ほか N件」にする。
+function listLines(items, max) {
+  if (items.length <= max) return items;
+  return [...items.slice(0, max - 1), `ほか ${items.length - max + 1}件`];
+}
+
+/**
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {{reflection?: {good?: string, change?: string}, carried?: {sprint: string, text: string}|null}} [notes]
+ * @returns {{markup: string, width: number, height: number}}
+ */
+export function reflectionImageSvg(
+  m,
+  { reflection = {}, carried = null } = {},
+) {
+  const W = REFLECTION_IMAGE_WIDTH,
+    H = REFLECTION_IMAGE_HEIGHT,
+    pad = 32,
+    gap = 16,
+    top = 108,
+    footer = 40,
+    cardPad = 22,
+    headSize = 22,
+    bodySize = 20,
+    lineHeight = 30,
+    smallSize = 16,
+    smallLine = 24;
+  const sections = [];
+  if (m.stalls)
+    sections.push({
+      key: "stalls",
+      head: `${STALLS_LABEL}（${stallsCount(m.stalls)}）`,
+      items: m.stalls.items.map(
+        (i) => `${ref(i.number)} ${i.title} — ${stallWhen(i)}`,
+      ),
+    });
+  if (m.dailies)
+    sections.push({
+      key: "dailies",
+      head: `${DAILIES_LABEL}（${dailiesCount(m.dailies)}）`,
+      items: m.dailies.items.map((i) => dailyWhen(m.dailies, i)),
+    });
+  if (carried?.text?.trim())
+    sections.push({
+      key: "carried",
+      head: carriedLabel(carried),
+      text: carried.text,
+    });
+  const band = sections.length ? 270 : 0,
+    cardHeight = H - top - footer - (band ? band + gap : 0),
+    cardWidth = (W - pad * 2 - gap) / 2,
+    textWidth = cardWidth - cardPad * 2,
+    maxLines = Math.max(
+      1,
+      Math.floor((cardHeight - cardPad * 2 - headSize - 16) / lineHeight),
+    );
+  const text = (tx, ty, size, weight, fill, value, extra = "") =>
+    `<text x="${tx}" y="${ty}" font-size="${size}" font-weight="${weight}" fill="${fill}" font-family="sans-serif"${extra}>${xml(value)}</text>`;
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="${boardPalette.background}"/>`,
+    text(
+      pad,
+      54,
+      28,
+      700,
+      boardPalette.ink,
+      `${m.sprint || "スプリント"} 反省${m.period ? `（${m.period}）` : ""}`,
+    ),
+  ];
+  const cut = [];
+  REFLECTION.forEach(([key, label], i) => {
+    const value = String(reflection[key] ?? "").trim();
+    const body = value
+      ? goalLines(value, textWidth, bodySize, maxLines)
+      : { lines: ["（記入）"], cut: false };
+    if (body.cut) cut.push(label);
+    const cx = pad + i * (cardWidth + gap);
+    out.push(
+      `<g data-reflection-card="${key}" data-reflection="${value ? "set" : "unset"}" data-cut="${body.cut}">`,
+      `<rect x="${cx}" y="${top}" width="${cardWidth}" height="${cardHeight}" rx="8" fill="${boardPalette.lane}" stroke="${boardPalette.line}"/>`,
+      text(
+        cx + cardPad,
+        top + cardPad + headSize,
+        headSize,
+        700,
+        boardPalette.ink,
+        label,
+      ),
+      ...body.lines.map((l, k) =>
+        text(
+          cx + cardPad,
+          top + cardPad + headSize + 16 + lineHeight * (k + 1) - 8,
+          bodySize,
+          400,
+          value ? boardPalette.ink : boardPalette.muted,
+          l,
+          ' data-reflection-line=""',
+        ),
+      ),
+      "</g>",
+    );
+  });
+  if (sections.length) {
+    const by = top + cardHeight + gap,
+      colWidth = (W - pad * 2 - gap * (sections.length - 1)) / sections.length,
+      colText = colWidth - cardPad * 2,
+      maxItems = Math.max(
+        1,
+        Math.floor((band - cardPad * 2 - 18 - 12) / smallLine),
+      );
+    sections.forEach((s, i) => {
+      const cx = pad + i * (colWidth + gap);
+      let lines;
+      let muted = false;
+      if (s.text !== undefined) {
+        const body = goalLines(s.text, colText, smallSize, maxItems);
+        if (body.cut) cut.push("前回の「次に変えること」");
+        lines = body.lines;
+      } else if (!s.items.length) {
+        lines = ["なし"];
+        muted = true;
+      } else
+        lines = listLines(s.items, maxItems).map(
+          (l) => fit(l, colText, smallSize).line,
+        );
+      out.push(
+        `<g data-reflection-record="${s.key}">`,
+        `<rect x="${cx}" y="${by}" width="${colWidth}" height="${band}" rx="8" fill="${boardPalette.background}" stroke="${boardPalette.line}"/>`,
+        text(
+          cx + cardPad,
+          by + cardPad + 18,
+          18,
+          700,
+          boardPalette.ink,
+          fit(s.head, colText, 18).line,
+          ' data-reflection-record-head=""',
+        ),
+        ...lines.map((l, k) =>
+          text(
+            cx + cardPad,
+            by + cardPad + 18 + 12 + smallLine * (k + 1) - 6,
+            smallSize,
+            400,
+            muted ? boardPalette.muted : boardPalette.ink,
+            l,
+            ' data-reflection-record-line=""',
+          ),
+        ),
+        "</g>",
+      );
+    });
+  }
+  if (cut.length)
+    out.push(
+      text(
+        pad,
+        H - 14,
+        15,
+        400,
+        boardPalette.muted,
+        `「…」で切った欄（${cut.join("・")}）は、まとめに全文があります`,
+        ' data-reflection-cut=""',
+      ),
+    );
+  out.push("</svg>");
+  return { markup: out.join(""), width: W, height: H };
+}
