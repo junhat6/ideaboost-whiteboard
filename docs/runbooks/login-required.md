@@ -249,7 +249,7 @@ Worker が既に行っていること（設定は不要）:
 - `/mcp` も他の経路と同じく Access の JWT（`Cf-Access-Jwt-Assertion`）と許可一覧で認証する。public-temporary では 404
 - `/mcp` だけは POST の Origin 一致を求めない。代わりに `Content-Type: application/json` と MCP の `Accept`（`application/json` と `text/event-stream`）を必須にし、CORS を許可しない。他サイトの Origin が付いていれば 403
 - MCP 経由の書き込みは、利用者ごとに `MCP_LIMITER` を通す。binding が無ければ書き込みを閉じる
-- 道具は `notes_list`・`note_suggest`・`note_attach`・`note_propose`・`board_pbis`（読むだけ）の 5 つだけ。採否・削除の道具は無い
+- 道具は `notes_list`・`note_suggest`・`note_attach`・`note_propose`・`board_pbis`・`board_tasks`（この 2 つは読むだけ）の 6 つだけ。採否・削除の道具は無い
 
 ### 8.1 第一候補: Access の managed OAuth
 
@@ -412,14 +412,14 @@ cloudflared access curl "$D/api/issues/999999999/comments" -X POST \
 
 ### 9.4 managed OAuth と MCP の検証（D-A4）
 
-dev では `/mcp` が有効（`TEAM_NOTES_MCP_ENABLED: "true"`、`MCP_LIMITER` は 20 回 / 60 秒）。8.1 の手順を、本番ではなくこの dev の Access アプリで行う。8.3 の未確認事項は dev で確かめてから本番の判断に使う。MCP の道具は付箋（DO）にだけ書き、GitHub へは何も書かない。`board_pbis` だけは GitHub のボードを読む（読むだけ）。dev に GitHub App の鍵が無ければ、`board_pbis` は「読めませんでした」の error になる（空の一覧は返さない）のが正しい。
+dev では `/mcp` が有効（`TEAM_NOTES_MCP_ENABLED: "true"`、`MCP_LIMITER` は 20 回 / 60 秒）。8.1 の手順を、本番ではなくこの dev の Access アプリで行う。8.3 の未確認事項は dev で確かめてから本番の判断に使う。MCP の道具は付箋（DO）にだけ書き、GitHub へは何も書かない。`board_pbis`・`board_tasks` だけは GitHub のボードを読む（読むだけ）。dev に GitHub App の鍵が無ければ、この 2 つは「読めませんでした」の error になる（空の一覧は返さない）のが正しい。
 
 managed OAuth を有効にする前に、Access のトークンを付けた要求で `/mcp` を確かめる（9.3 のログインの後）。
 
 ```sh
 D=https://<dev host>
 
-# 1. 道具の一覧が 5 つ（notes_list・note_suggest・note_attach・note_propose・board_pbis）
+# 1. 道具の一覧が 6 つ（notes_list・note_suggest・note_attach・note_propose・board_pbis・board_tasks）
 cloudflared access curl "$D/mcp" -X POST \
   -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
