@@ -355,6 +355,31 @@
         <strong id="pbi-selection-count" aria-live="polite">0件</strong>
       </div>
       <p id="pbi-plan" class="picker-plan" aria-live="polite" hidden></p>
+      <section
+        id="pbi-load"
+        class="picker-load"
+        aria-labelledby="pbi-load-heading"
+        hidden
+      >
+        <div class="picker-load-head">
+          <h3 id="pbi-load-heading">担当者ごとの残り見積（選択中のPBI）</h3>
+          <label class="picker-capacity">
+            1日の稼働
+            <input
+              id="pbi-daily-hours"
+              type="number"
+              min="0"
+              max="24"
+              step="0.5"
+              inputmode="decimal"
+              aria-describedby="pbi-capacity"
+            />
+            h × 6日
+          </label>
+          <span id="pbi-capacity" class="picker-note"></span>
+        </div>
+        <ul id="pbi-load-list" aria-live="polite"></ul>
+      </section>
       <p class="picker-intro">
         選択はこのブラウザー内だけに保存します。Issue・GitHubの並び順は変更しません。
       </p>
@@ -1214,6 +1239,9 @@
         </button>
         <button id="sprint-review-copy-pbis" type="button">
           PBI 一覧を画像でコピー
+        </button>
+        <button id="sprint-review-copy-goals" type="button">
+          デモゴールを画像でコピー
         </button>
       </div>
       <p id="sprint-review-status" class="review-copy-status" role="status"></p>

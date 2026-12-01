@@ -5,6 +5,7 @@ import {
   SAVED_NOTES_LIMIT,
   boardImageSvg,
   pbiTableImageSvg,
+  goalImageSvg,
   carriedChange,
   restoreNotes,
   reviewHtml,
@@ -907,4 +908,98 @@ test("PBI table image lists the same PBIs and SP as the Markdown table and sums 
     /data-pbi-total="">完了した SP の合計: 確認できません</,
   );
   assert.match(unknown, />SP を確認できない PBI 4件は合計に数えない</);
+});
+
+// デモゴールの画像（#154）: Markdown の「デモゴールと受け入れ基準」と同じ PBI・同じ順・同じ体験を 16:9 の 1 枚に描く。
+// 6 件で 1600×900 に収まり、体験の無い PBI は Markdown と同じ文言、長い体験は「…」で切って切ったことを画像に書く。
+test("goal image fits six PBIs on one 16:9 slide, marks missing goals and cuts long ones visibly", () => {
+  const long = Array.from(
+    { length: 20 },
+    (_, i) => `- 受け入れ基準その${i + 1}をデモで見せられる`,
+  ).join("\n");
+  const lanes = [
+    lane("p1", 1),
+    lane("p2", 2, { body: "本文だけ" }),
+    lane("p3", 3, { body: `## ユーザーに提供する体験\n${long}` }),
+    lane("p4", 4, { title: "<A&B>" }),
+    lane("p5", 5),
+    lane("p6", 6),
+  ];
+  const full = (body: string) =>
+    body.split("## ユーザーに提供する体験\n")[1] ?? "";
+  const m = reviewModel({
+    lanes,
+    tasks: [],
+    points: () => 3,
+    goal: full,
+    sprint: "Sprint 10",
+  });
+  const { markup, width, height } = goalImageSvg(m);
+  assert.equal(width, 1600);
+  assert.equal(height, 900);
+  assert.match(markup, /viewBox="0 0 1600 900"/);
+  const cards = [
+    ...markup.matchAll(
+      /data-goal-card="\d+" data-number="(\d+)" data-goal="(\w+)" data-cut="(\w+)"/g,
+    ),
+  ].map(([, n, g, cut]) => `#${n} ${g} ${cut}`);
+  assert.deepEqual(cards, [
+    "#1 set false",
+    "#2 none false",
+    "#3 set true",
+    "#4 set false",
+    "#5 set false",
+    "#6 set false",
+  ]);
+  // Markdown と同じ順の見出し・同じ「体験がありません」の文言。
+  const md = reviewMarkdown(m);
+  assert.ok(
+    md.includes("（PBI 本文に「ユーザーに提供する体験」がありません）"),
+  );
+  assert.match(
+    markup,
+    />（PBI 本文に「ユーザーに提供する体験」がありません）</,
+  );
+  assert.match(markup, />#4 &lt;A&amp;B&gt;（3 SP）</);
+  assert.match(markup, />・一覧で見られる</);
+  // 長い体験は最後の行を「…」で切り、どの PBI を切ったかを画像の下に書く。
+  const card3 = markup.split('data-goal-card="2"')[1].split("</g>")[0];
+  const lines3 = [...card3.matchAll(/data-goal-line="">([^<]*)</g)].map(
+    (x) => x[1],
+  );
+  assert.ok(lines3.length < 20, String(lines3.length));
+  assert.ok(lines3.at(-1)!.endsWith("…"), lines3.at(-1));
+  assert.match(
+    markup,
+    /data-goal-cut="">「…」で切った PBI（#3）は、本文に続きがあります</,
+  );
+  // 文字はカードの幅（2 列）を超えない。
+  const textWidth = (1600 - 64 - 16) / 2 - 36;
+  for (const l of lines3)
+    assert.ok(
+      [...l].reduce(
+        (w, ch) => w + (ch.codePointAt(0)! <= 0xff ? 18 * 0.6 : 18),
+        0,
+      ) <= textWidth,
+      l,
+    );
+  // 行はカードの下端を超えない（6 件 = 3 段）。
+  const ys = [...card3.matchAll(/<text x="[\d.]+" y="([\d.]+)"/g)].map((x) =>
+    Number(x[1]),
+  );
+  const rect = card3.match(
+    /<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)"/,
+  )!;
+  assert.ok(Math.max(...ys) + 6 <= Number(rect[1]) + Number(rect[2]));
+
+  // 切らずに収まるときは注記を出さない。
+  const short = goalImageSvg(
+    reviewModel({
+      lanes: lanes.slice(0, 2),
+      tasks: [],
+      points: () => 3,
+      goal: full,
+    }),
+  ).markup;
+  assert.doesNotMatch(short, /data-goal-cut/);
 });

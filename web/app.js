@@ -379,6 +379,7 @@ function renderPicker() {
       .join("") || "<p>一致するPBIはありません。</p>";
   renderClosedToggle();
   renderPickerPlan(selected);
+  renderPickerLoad(selected);
   $("#pbi-missing").innerHTML = missing.length
     ? "<p>選択済みですが現在の範囲にないPBIです。自動で別のPBIには置き換えません。</p>" +
       missing
@@ -507,6 +508,100 @@ function renderPickerPlan(selected) {
   );
   box.replaceChildren(sumEl, prevEl);
 }
+// プランニングの負荷（#158）: 選んでいる PBI の作業を担当者ごとに足した残り見積時間と、
+// 6 登校日分の稼働の目安を並べる。載せすぎの人を Sprint を始める前に見つけるため。
+// 数え方はボードの担当者の候補（#52）と同じ assigneeHours を、選択中の PBI に向けて使う
+// （別の数え方を作ると、Sprint が始まってからボードの数字と食い違う）。
+// 1 日の稼働はチームで共有する正本が無いので、このブラウザーだけに置き GitHub へは書かない。
+const SPRINT_SCHOOL_DAYS = 6,
+  DAILY_HOURS_KEY = "ideaboost-planning-daily-hours";
+function validDailyHours(value) {
+  const n = Number(value);
+  return (
+    String(value ?? "").trim() !== "" &&
+    Number.isFinite(n) &&
+    n > 0 &&
+    n <= 24
+  );
+}
+function plannedDailyHours() {
+  const value = $("#pbi-daily-hours").value;
+  return validDailyHours(value) ? Number(value) : null;
+}
+function assigneeDisplayNames() {
+  const names = new Map();
+  for (const a of [
+    ...(state.assigneeOptions || []),
+    ...[...state.lanes, ...state.tasks].flatMap((i) => i.assignees || []),
+  ])
+    if (a?.login && !names.has(a.login)) names.set(a.login, a.name || a.login);
+  return names;
+}
+function renderPickerLoad(selected) {
+  const box = $("#pbi-load");
+  const hours =
+    pickerDraft && adapter && state.scope?.estimateHoursField === true
+      ? assigneeHours(new Set(selected))
+      : new Map();
+  box.hidden = !hours.size;
+  if (!hours.size) {
+    $("#pbi-load-list").replaceChildren();
+    $("#pbi-capacity").textContent = "";
+    return;
+  }
+  const daily = plannedDailyHours(),
+    capacity =
+      daily === null
+        ? null
+        : Math.round(daily * SPRINT_SCHOOL_DAYS * 1000) / 1000;
+  $("#pbi-capacity").textContent =
+    capacity === null
+      ? "入れると目安を超える人に印を付けます（このブラウザーだけに保存）"
+      : `目安 ${hoursText(capacity)}h / 人`;
+  const names = assigneeDisplayNames();
+  const rows = [...hours.entries()].sort(([a, x], [b, y]) => {
+    // 未割り当てと確かめられない人は後ろへ。残りの多い人から並べる。
+    const rank = (login, v) => (login === UNASSIGNED ? 2 : v === null ? 1 : 0);
+    return (
+      rank(a, x) - rank(b, y) ||
+      (y?.remaining ?? 0) - (x?.remaining ?? 0) ||
+      a.localeCompare(b)
+    );
+  });
+  const items = rows.map(([login, value]) => {
+    const li = document.createElement("li"),
+      who = document.createElement("span"),
+      amount = document.createElement("span");
+    li.dataset.planAssignee = login;
+    who.className = "load-who";
+    who.textContent =
+      login === UNASSIGNED ? "未割り当て" : names.get(login) || login;
+    amount.className = "load-hours";
+    let label;
+    if (!value) {
+      amount.textContent = "確認できない作業あり";
+      li.classList.add("plan-unset");
+      label = `${who.textContent}: 見積を確認できない作業があるため合計を出しません`;
+    } else {
+      const unestimated = value.unestimated
+        ? `（未見積 ${value.unestimated}件）`
+        : "";
+      // 未割り当ては誰の稼働にも載らないので、目安とは比べない。
+      const over =
+        capacity !== null && login !== UNASSIGNED && value.remaining > capacity
+          ? Math.round((value.remaining - capacity) * 1000) / 1000
+          : 0;
+      amount.textContent = `${hoursText(value.remaining)}h${unestimated}${over ? ` · 目安超え +${hoursText(over)}h` : ""}`;
+      li.classList.toggle("load-over", !!over);
+      label = `${who.textContent}: 残り見積 ${hoursText(value.remaining)}時間${value.unestimated ? `（未見積 ${value.unestimated}件を含まない）` : ""}${over ? `、目安 ${hoursText(capacity)}時間を ${hoursText(over)}時間超えています` : ""}`;
+    }
+    li.setAttribute("aria-label", label);
+    li.title = label;
+    li.append(who, amount);
+    return li;
+  });
+  $("#pbi-load-list").replaceChildren(...items);
+}
 function renderClosedToggle() {
   const box = $("#pbi-include-closed"),
     applied = state.scope?.recentClosed,
@@ -557,6 +652,8 @@ function openPicker() {
   pickerPoints = capturePickerPoints();
   $("#pbi-top-count").value = String(selection.topN);
   $("#pbi-search").value = "";
+  const daily = readDisplayPreference(DAILY_HOURS_KEY);
+  $("#pbi-daily-hours").value = validDailyHours(daily) ? String(daily) : "";
   renderPicker();
   // 前回のベロシティはレビュー用まとめと同じ読み取り（5 分は使い回す）。SP が出せない間は読まない。
   // 読み終えたら合計の行だけを描き直す（候補の一覧は描き直さず、フォーカスを奪わない）。
@@ -583,6 +680,8 @@ function clearPicker() {
   pickerSession++;
   $("#pbi-options").replaceChildren();
   $("#pbi-missing").replaceChildren();
+  $("#pbi-load-list").replaceChildren();
+  $("#pbi-load").hidden = true;
   $("#pbi-selection-error").textContent = "";
   $("#pbi-selection-error").hidden = true;
   $("#pbi-selection-count").textContent = "0 PBI";
@@ -878,11 +977,11 @@ function hoursOf(laneIds) {
 // （ページ外を含む。担当者の絞り込みと同じ範囲）の作業を数える。複数担当は各人に全量を数える。
 // done / tasks は同じ対象の完了件数 / 件数（候補の「完了 3/5件」#78 とレビュー用まとめ #76）。
 // 対象不明・値の未取得が 1 件でもある人は null（断定しない）。対象が無い人は入れない。
-function assigneeHours() {
+function assigneeHours(laneIds = null) {
   const result = new Map();
   if (!adapter || snapshotPending || state.scope?.estimateHoursField !== true)
     return result;
-  const lanes = new Set(selectedLanes().map((l) => l.id));
+  const lanes = laneIds || new Set(selectedLanes().map((l) => l.id));
   for (const t of state.tasks) {
     if (!lanes.has(t.lane) || !Array.isArray(t.assignees)) continue;
     const target = estimateTarget(t);
@@ -5886,6 +5985,18 @@ $("#milestone-filter").onchange = async () => {
 
 $("#choose-pbis").onclick = openPicker;
 $("#pbi-search").oninput = renderPicker;
+$("#pbi-daily-hours").oninput = () => {
+  const value = $("#pbi-daily-hours").value;
+  // 空欄は目安を消す。範囲外の値は保存せず、目安も出さない（前の値で比べ続けない）。
+  if (value.trim() === "") writeDisplayPreference(DAILY_HOURS_KEY, null);
+  else if (validDailyHours(value))
+    writeDisplayPreference(DAILY_HOURS_KEY, Number(value));
+  $("#pbi-daily-hours").setAttribute(
+    "aria-invalid",
+    String(value.trim() !== "" && !validDailyHours(value)),
+  );
+  if (pickerDraft) renderPickerLoad(pickerSelectedIds());
+};
 $("#pbi-include-closed").onchange = (e) =>
   void toggleIncludeClosed(e.target.checked);
 $("#pbi-options").addEventListener("change", (e) => {
@@ -6907,6 +7018,7 @@ async function openSprintReview() {
   $("#sprint-review-copy").disabled = !lanes;
   $("#sprint-review-copy-board").disabled = !lanes;
   $("#sprint-review-copy-pbis").disabled = !lanes;
+  $("#sprint-review-copy-goals").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
   const model = reviewModel;
@@ -7005,7 +7117,7 @@ $("#sprint-review-copy").onclick = async () => {
     delete status.dataset.state;
   }, 4000);
 };
-// ボード（#118）・ベロシティの推移（#125）・PBI 一覧（#137）を 1 枚の画像でコピーする。
+// ボード（#118）・ベロシティの推移（#125）・PBI 一覧（#137）・デモゴール（#154）を 1 枚の画像でコピーする。
 // ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。
 function copyReviewImage(model, image, done) {
   const status = $("#sprint-review-status");
@@ -7068,6 +7180,15 @@ $("#sprint-review-copy-pbis").onclick = () => {
     reviewModel,
     reviewModule.pbiTableImageSvg(reviewModel),
     "PBI 一覧を画像でコピーしました。スライドに貼り付けられます。",
+  );
+};
+// デモゴールと受け入れ基準（#154）も、まとめの Markdown と同じ model の体験から描く（通信しない）。
+$("#sprint-review-copy-goals").onclick = () => {
+  if (!reviewModule || !reviewModel) return;
+  copyReviewImage(
+    reviewModel,
+    reviewModule.goalImageSvg(reviewModel),
+    "デモゴールを画像でコピーしました。スライドに貼り付けられます。",
   );
 };
 $("#about").onclick = () => {
