@@ -2053,11 +2053,19 @@ function fitCardTitles() {
   for (const item of overflow)
     item.button.classList.toggle("title-overflow", item.overflow);
 }
+// 検索が「123」「#123」だけなら Issue 番号として読む（#178）。デイリーやリファインメントでは番号で
+// 話が出るため。その番号のタスクと、その番号の PBI の作業に絞る。番号に当たる作業が無ければ
+// 従来の文字一致へ戻す（「2026」のように題名の数字を探す使い方を壊さない）。
+function issueNumberQuery(q) {
+  const m = /^#?(\d{1,9})$/.exec(q);
+  return m ? Number(m[1]) : null;
+}
 function matching() {
   const q = $("#search").value.trim().toLocaleLowerCase(),
     a = $("#assignee-filter").value;
-  const ids = new Set(selectedLanes().map((l) => l.id));
-  return state.tasks.filter(
+  const lanes = selectedLanes(),
+    ids = new Set(lanes.map((l) => l.id));
+  const inView = state.tasks.filter(
     (t) =>
       ids.has(t.lane) &&
       (!a ||
@@ -2065,11 +2073,21 @@ function matching() {
           ? unassignedTask(t)
           : t.assignees
             ? t.assignees.some((p) => p.login === a)
-            : t.assignee === a)) &&
-      (!q ||
-        `${t.title} ${t.body} ${state.lanes.find((l) => l.id === t.lane)?.title}`
-          .toLocaleLowerCase()
-          .includes(q)),
+            : t.assignee === a)),
+  );
+  if (!q) return inView;
+  const number = issueNumberQuery(q);
+  if (number !== null) {
+    const lane = lanes.find((l) => l.number === number);
+    const byNumber = inView.filter(
+      (t) => t.number === number || (lane && t.lane === lane.id),
+    );
+    if (byNumber.length) return byNumber;
+  }
+  return inView.filter((t) =>
+    `${t.title} ${t.body} ${state.lanes.find((l) => l.id === t.lane)?.title}`
+      .toLocaleLowerCase()
+      .includes(q),
   );
 }
 function markFresh() {
@@ -5993,6 +6011,34 @@ $("#search").oninput = () => {
   resetBoardPage();
   render();
 };
+// / で検索欄へ移る（#178）。番号や語をすぐ打てるよう、入っている語は選択しておく。
+// ツールバーはキーボードフォーカスで出る既存の動きに任せる。入力中は / をそのまま入れる。
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key !== "/" ||
+    e.defaultPrevented ||
+    e.repeat ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.isComposing ||
+    composing ||
+    commentComposing ||
+    dragged ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  const writing = (node) =>
+    node?.closest?.(
+      "input,textarea,select,[role=combobox],[contenteditable],.cm-editor",
+    );
+  if (writing(e.target) || writing(document.activeElement)) return;
+  const search = $("#search");
+  if (search.disabled || !search.getClientRects().length) return;
+  e.preventDefault();
+  search.focus();
+  search.select();
+});
 $("#assignee-filter").onchange = render;
 $("#fit-mode").onchange = () => setBoardRows($("#fit-mode").value);
 function handleFitModeShortcut(event) {
