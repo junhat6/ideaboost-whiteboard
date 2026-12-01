@@ -16,6 +16,7 @@ test("help concentrates on non-obvious editing and status behavior", async ({
     "全画面で PBI を 1 つずつ発表する",
     "昨日からの変化と停滞を見る",
     "リファインメントで抜けを見つける",
+    "Issue を番号で探す",
     "PBI の優先順を並べ替える",
     "Demo goalを直したいとき",
   ]);
