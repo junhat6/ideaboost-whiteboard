@@ -4416,6 +4416,7 @@ function clearComments() {
   $("#comments-skeleton").hidden = true;
   $("#comment-body").value = "";
   $("#comment-body").disabled = false;
+  closeMention();
   $("#post-comment").disabled = true;
   $("#post-comment").textContent = "コメントを投稿";
   $("#comment-state").textContent = "";
@@ -4447,6 +4448,7 @@ function setupComments() {
   commentRefreshQueued = null;
   commentComposing = false;
   $("#comment-body").value = commentEntry().body;
+  closeMention();
   $("#comments-list")
     .querySelectorAll(".comment-content")
     .forEach((n) => composerModule?.clearPreview(n));
@@ -4754,20 +4756,134 @@ async function loadComments(more = false) {
     }
   }
 }
-$("#comment-body").addEventListener("input", () => {
+$("#comment-body").addEventListener("input", (e) => {
   const entry = commentEntry();
   if (!entry || entry.posting) return;
   entry.body = $("#comment-body").value;
   if (!entry.body.trim() && !entry.outcome) entry.error = "";
   syncCommentControls();
+  if (!e.isComposing && !commentComposing) updateMention();
 });
 $("#comment-body").addEventListener("compositionstart", () => {
   commentComposing = true;
+  closeMention();
   syncCommentControls();
 });
 $("#comment-body").addEventListener("compositionend", () => {
   commentComposing = false;
   syncCommentControls();
+  updateMention();
+});
+// コメントの @ 補完（#170）。候補はボードが既に持つ担当者候補（assigneeOptions と付箋の
+// 担当者）だけで、新しい読み取りはしない。挿入は入力欄の文字列を「@login 」へ置き換える
+// だけで、送信経路・下書きの扱いは通常の入力と同じ（input イベントを通す）。
+const MENTION_LIMIT = 6;
+let mention = null; // { start, end, items: [{login, name}], active }
+function mentionQuery() {
+  const box = $("#comment-body");
+  if (box.disabled || box.selectionStart !== box.selectionEnd) return null;
+  const before = box.value.slice(0, box.selectionStart);
+  // GitHub の login は英数字とハイフン。メールアドレス等の途中の @ では出さない。
+  const m = /(?:^|[^\w@`/.-])@([A-Za-z0-9-]{1,39})$/.exec(before);
+  if (!m) return null;
+  return { start: box.selectionStart - m[1].length - 1, query: m[1] };
+}
+function updateMention() {
+  const found = viewOnly() || !$("#details").open ? null : mentionQuery();
+  if (!found) return closeMention();
+  const q = found.query.toLowerCase();
+  const items = [...assigneeDisplayNames()]
+    .filter(([login]) => login.toLowerCase().startsWith(q))
+    .sort(([a], [b]) => a.localeCompare(b, "en", { sensitivity: "base" }))
+    .slice(0, MENTION_LIMIT)
+    .map(([login, name]) => ({ login, name }));
+  if (!items.length) return closeMention();
+  const previous = mention?.items[mention.active]?.login;
+  const kept = items.findIndex((i) => i.login === previous);
+  mention = {
+    start: found.start,
+    end: $("#comment-body").selectionStart,
+    items,
+    active: kept < 0 ? 0 : kept,
+  };
+  renderMention();
+}
+function renderMention() {
+  const list = $("#comment-mention");
+  list.replaceChildren(
+    ...mention.items.map((item, index) => {
+      const li = document.createElement("li");
+      li.id = `comment-mention-${index}`;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", String(index === mention.active));
+      li.dataset.index = String(index);
+      const login = document.createElement("span");
+      login.className = "mention-login";
+      login.textContent = `@${item.login}`;
+      li.append(login);
+      if (item.name && item.name !== item.login) {
+        const name = document.createElement("span");
+        name.className = "mention-name";
+        name.textContent = item.name;
+        li.append(name);
+      }
+      return li;
+    }),
+  );
+  const opening = list.hidden;
+  list.hidden = false;
+  $("#comment-body").setAttribute(
+    "aria-activedescendant",
+    `comment-mention-${mention.active}`,
+  );
+  // 入力欄が詳細の下端にあると候補が画面外へ出るので、開いたときだけ全体を見える位置へ送る。
+  if (opening) list.scrollIntoView({ block: "nearest" });
+}
+function closeMention() {
+  mention = null;
+  const list = $("#comment-mention");
+  list.hidden = true;
+  list.replaceChildren();
+  $("#comment-body").removeAttribute("aria-activedescendant");
+}
+function acceptMention(index = mention?.active) {
+  const item = mention?.items[index];
+  if (!item) return;
+  const box = $("#comment-body");
+  box.setRangeText(`@${item.login} `, mention.start, mention.end, "end");
+  closeMention();
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+$("#comment-mention").addEventListener("mousedown", (e) => {
+  // 入力欄のフォーカスと caret を保ったまま選ぶ。
+  e.preventDefault();
+  const option = e.target.closest("[role=option]");
+  if (option) acceptMention(Number(option.dataset.index));
+});
+$("#comment-body").addEventListener("blur", closeMention);
+$("#comment-body").addEventListener("click", updateMention);
+$("#comment-body").addEventListener("keyup", (e) => {
+  if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key))
+    updateMention();
+});
+$("#comment-body").addEventListener("keydown", (e) => {
+  if (!mention || e.isComposing || commentComposing) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const size = mention.items.length;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    mention.active =
+      (mention.active + (e.key === "ArrowDown" ? 1 : size - 1)) % size;
+    renderMention();
+  } else if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+    e.preventDefault();
+    acceptMention();
+  } else if (e.key === "Escape") {
+    // 詳細を閉じる Escape（dialog の cancel）より先に、候補だけを閉じる。
+    e.preventDefault();
+    e.stopPropagation();
+    closeMention();
+  }
 });
 $("#comment-body").addEventListener("keydown", (e) => {
   if (
@@ -7119,6 +7235,19 @@ async function loadReviewEntered(sprint) {
         ids: entered.ids,
         planDay: entered.planDay,
         baselineDay: entered.baselineDay,
+        // 途中で入れた PBI の候補（#176）。形が合わなければ null にし、PBI は起票日時だけで数える。
+        baselineAt:
+          typeof entered.baselineAt === "string" ? entered.baselineAt : null,
+        pbis:
+          Array.isArray(entered.pbis) &&
+          entered.pbis.every(
+            (p) =>
+              typeof p?.id === "string" &&
+              Array.isArray(p.tasks) &&
+              p.tasks.every((id) => typeof id === "string"),
+          )
+            ? entered.pbis
+            : null,
         left,
         stalls,
         dailies,

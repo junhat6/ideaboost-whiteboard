@@ -447,6 +447,36 @@ export function sprintEntries(current: BurnTask[], baseline: BurnTask[]) {
     .filter((task) => !cancelledBurnTask(task) && !before.has(task.id))
     .map((task) => task.id);
 }
+// スプリントレビュー用（#176）: 途中で Sprint へ入れたかもしれない PBI の候補。基準の記録（全 Sprint）で
+// その Sprint にその PBI の作業が 1 件も無く（見送り・取消も含めて。1 件でもあれば PBI は Sprint にあった）、
+// 今はその Sprint に見送り・取消でない作業があり、その作業がどれも基準で Sprint に無かった PBI と、その作業 ID。
+// 作業の無い PBI は記録に現れないので候補にならない。作業が基準より後に起票されたなら計画済みの PBI を
+// 後から分解しただけかもしれないため、起票日時との照合は呼び出し側（まとめ）で行う。
+// PBI の紐付け（pbi）が無い観測が混ざるときは null にし、推測しない。
+export function sprintEnteredPbis(
+  milestone: number,
+  current: BurnTask[],
+  baseline: BurnTask[],
+) {
+  const inSprint = (task: BurnTask) => task.milestone === milestone;
+  const now = current.filter(inSprint);
+  if ([...now, ...baseline].some((task) => typeof task.pbi !== "string"))
+    return null;
+  const planned = baseline.filter(inSprint);
+  const plannedIds = new Set(planned.map((task) => task.id));
+  const plannedPbis = new Set(planned.map((task) => task.pbi));
+  const groups = new Map<string, BurnTask[]>();
+  for (const task of now)
+    groups.set(task.pbi!, [...(groups.get(task.pbi!) ?? []), task]);
+  return [...groups].flatMap(([id, tasks]) => {
+    const open = tasks.filter((task) => !cancelledBurnTask(task));
+    return plannedPbis.has(id) ||
+      !open.length ||
+      tasks.some((task) => plannedIds.has(task.id))
+      ? []
+      : [{ id, tasks: open.map((task) => task.id) }];
+  });
+}
 // デイリースクラム用（#81）: 前の学校日が終わった後（JST）に最終コメントが付いた末端作業。
 // 最終コメントの作成時刻（GitHub の値）だけで判定し、本文は扱わない。観測が無い・
 // コメントを読めなかったときは null にし、「新しいコメント 0 件」と断定しない。
@@ -1369,6 +1399,10 @@ export class BurnHistory {
                 baselineDay: baselineRecord.day,
                 baselineAt: baselineRecord.observedAt,
                 ids: sprintEntries(filter(source.tasks), filter(baselineTasks)),
+                pbis:
+                  milestone === null
+                    ? null
+                    : sprintEnteredPbis(milestone, source.tasks, baselineTasks),
               }
             : null,
         left:

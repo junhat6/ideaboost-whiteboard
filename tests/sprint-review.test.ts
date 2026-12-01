@@ -497,6 +497,71 @@ test("scope added during the sprint counts tasks missing from the first-day reco
   assert.equal(fallback.added?.unknown, 1);
 });
 
+// 途中で入れた PBI（#176）: 初日の記録で Sprint に作業が無かった PBI の候補のうち、そのとき既にあった作業が
+// 今 Sprint にある PBI だけを数える。作業の無い PBI・作業をすべて後から起票した PBI は数えない。
+test("PBIs pulled into the sprint count only when a task existed at the first-day record", () => {
+  const since = "2026-10-27T15:00:00.000Z";
+  const base = {
+    lanes: [
+      lane("p1", 1, { createdAt: "2026-10-01T00:00:00Z" }), // 前からあり、途中で入れた
+      lane("p2", 2, { createdAt: "2026-10-01T00:00:00Z" }), // 計画済みで、作業を後から起票した
+      lane("p3", 3, { createdAt: "2026-10-01T00:00:00Z" }), // 作業が無い
+      lane("p4", 4), // 起票日時を読めないが、記録で途中で入れたと分かる
+      lane("p5", 5, { createdAt: "2026-10-01T00:00:00Z" }), // 作業の起票日時を読めない
+    ],
+    tasks: [
+      task("t11", "p1", { createdAt: "2026-10-02T00:00:00Z" }),
+      task("t21", "p2", { createdAt: "2026-10-29T00:00:00Z" }),
+      task("t41", "p4", { createdAt: "2026-10-03T00:00:00Z" }),
+      task("t51", "p5"),
+    ],
+    points: () => null,
+    goal,
+    since,
+  };
+  const entered = {
+    ids: ["t11", "t21", "t41", "t51"],
+    planDay: "2026-10-28",
+    baselineDay: "2026-10-28",
+    baselineAt: "2026-10-28T14:00:00.000Z",
+  };
+  const m = reviewModel({
+    ...base,
+    entered: {
+      ...entered,
+      pbis: [
+        { id: "p1", tasks: ["t11"] },
+        { id: "p2", tasks: ["t21"] },
+        { id: "p4", tasks: ["t41"] },
+        { id: "p5", tasks: ["t51"] },
+      ],
+    },
+  });
+  assert.deepEqual(
+    m.added?.items.filter((i) => i.kind === "PBI").map((i) => i.number),
+    [1, 4],
+  );
+  assert.equal(m.added?.carried, 2);
+  assert.equal(m.added?.unknown, 0);
+  const md = reviewMarkdown(m);
+  assert.match(
+    md,
+    /- 途中で増えた作業（PBI は Sprint 開始以降に起票か途中で入れたもの・タスクは初日 10\/28 の記録に無かったもの）: 6件（PBI 2件・タスク 4件・うち開始前に起票した PBI 2件）: #1 #4 #11 #21 #41 #51\n/,
+  );
+  assert.match(reviewHtml(m), /うち開始前に起票した PBI 2件/);
+  // 候補が無い（古い観測で紐付けが無い）ときは従来の文言で、PBI は起票日時だけで数える。
+  const old = reviewModel({ ...base, entered: { ...entered, pbis: null } });
+  assert.deepEqual(
+    old.added?.items.filter((i) => i.kind === "PBI").map((i) => i.number),
+    [],
+  );
+  assert.equal(old.added?.unknown, 1);
+  assert.match(
+    reviewMarkdown(old),
+    /- 途中で増えた作業（PBI は Sprint 開始以降に起票・タスクは初日 10\/28 の記録に無かったもの）: 4件以上（PBI 0件・タスク 4件・起票日時を確認できない 1件）/,
+  );
+});
+
 // 途中で抜けた作業（#91）: 記録があるときだけ、別の Sprint へ・見送り/取消・Sprint 外の順に件数と #番号を出す。
 test("scope removed during the sprint lists tasks that left after the first-day record", () => {
   const base = {

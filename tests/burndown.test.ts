@@ -15,6 +15,7 @@ import {
   dailyStale,
   sprintStalls,
   sprintLeaves,
+  sprintEnteredPbis,
 } from "../worker/burndown.ts";
 function fixture(sourceOverride?: () => Promise<Response>) {
   let now = Date.parse("2026-10-27T14:00:00Z"),
@@ -752,6 +753,8 @@ test("途中で Sprint に入った作業は初日の記録と比べ、記録が
     baselineDay: "2026-10-27",
     baselineAt: f.data.observedAt,
     ids: [],
+    // 観測に PBI の紐付けが無いので、途中で入れた PBI の候補は推測しない（#176）。
+    pbis: null,
   });
   const baselineAt = f.data.observedAt;
   // 翌日: 既存 Issue を Sprint に入れた e と、見送りの d。d は数えない。
@@ -1507,4 +1510,81 @@ test("デイリーの時間は観測と同じ 180 日で落とし、受信の控
       dailyRequest({ ...body, requestId: crypto.randomUUID() }),
     );
   assert.equal(f.map.get("daily-receipts").length, 32);
+});
+
+// #176: 初日の記録でその Sprint に作業が 1 件も無く、今は Sprint に作業がある PBI を候補に返す。
+test("途中で入れた PBI の候補は初日の記録に Sprint の作業が無い PBI だけで、紐付けが無ければ推測しない", () => {
+  const task = (
+    id: string,
+    pbi: string | undefined,
+    milestone = 9,
+    status = "未整理",
+  ): any => ({
+    id,
+    parent: pbi ?? "p",
+    ...(pbi === undefined ? {} : { pbi }),
+    estimate: 1,
+    status,
+    complete: false,
+    milestone,
+  });
+  const baseline = [
+    task("a1", "A"), // A は初日から Sprint 9
+    task("b1", "B", 10), // B は初日に Sprint 10
+    task("c1", "C", 9, "見送り"), // C は初日に見送りの作業だけ Sprint 9 にあった
+    task("d1", "D"), // D は作業の一部が初日から Sprint 9（別の PBI から付け替え）
+  ];
+  const current = [
+    task("a1", "A"),
+    task("a2", "A"), // 計画済みの A に後から足した作業は PBI の候補にしない
+    task("b1", "B"), // B を Sprint 9 へ
+    task("b2", "B", 9, "見送り"), // 見送りの作業は候補の作業に含めない
+    task("c2", "C"),
+    task("d1", "E"),
+    task("e2", "E"),
+    task("f1", "F"), // F は初日に記録が無い（Sprint 外か、後から起票）
+    task("g1", "G", 9, "見送り"), // 見送りの作業しかない G は候補にしない
+    task("h1", "H", 11), // 別の Sprint の PBI は対象外
+  ];
+  assert.deepEqual(sprintEnteredPbis(9, current, baseline), [
+    { id: "B", tasks: ["b1"] },
+    { id: "F", tasks: ["f1"] },
+  ]);
+  // 今の観測か基準の観測に紐付けの無い作業が混ざれば null。
+  assert.equal(
+    sprintEnteredPbis(9, [...current, task("x", undefined)], baseline),
+    null,
+  );
+  assert.equal(
+    sprintEnteredPbis(9, current, [...baseline, task("x", undefined, 10)]),
+    null,
+  );
+});
+
+test("応答の entered.pbis は初日の記録で別の Sprint にあった PBI を、今 Sprint にあれば返す", async () => {
+  const f = fixture();
+  f.data.milestones[0].assignmentWindow = {
+    policy: "sprint-v2-exclusive-jst",
+    startAt: "2026-10-26T15:00:00.000Z",
+    endAt: "2026-11-02T15:00:00.000Z",
+  };
+  f.data.milestones.push({ number: 10, title: "Sprint 10", dueOn: null });
+  for (const t of f.data.tasks) t.pbi = "P";
+  f.data.tasks.push({
+    id: "q1",
+    parent: "Q",
+    pbi: "Q",
+    estimate: 1,
+    status: "未整理",
+    complete: false,
+    milestone: 10,
+  });
+  let result: any = await (await f.read()).json();
+  assert.deepEqual(result.entered.pbis, []);
+  // 翌日: Q を Sprint 9 へ入れる。
+  f.advance(86400000);
+  f.data.tasks[2].milestone = 9;
+  result = await (await f.read()).json();
+  assert.deepEqual(result.entered.ids, ["q1"]);
+  assert.deepEqual(result.entered.pbis, [{ id: "Q", tasks: ["q1"] }]);
 });

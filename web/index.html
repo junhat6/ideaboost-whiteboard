@@ -692,7 +692,15 @@
             rows="4"
             maxlength="20000"
             placeholder="Markdownでコメントを書く"
+            aria-autocomplete="list"
+            aria-controls="comment-mention"
           ></textarea>
+          <ul
+            id="comment-mention"
+            role="listbox"
+            aria-label="メンションする担当者の候補"
+            hidden
+          ></ul>
           <p class="comment-identity">
             GitHub Appとして投稿されます。現在はURLを知る人が投稿できます。
           </p>
