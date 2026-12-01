@@ -4496,6 +4496,7 @@ function syncCommentControls() {
   $("#comments-refresh").setAttribute("aria-busy", String(commentsLoading));
   $("#comments-more").hidden = !commentNext;
   $("#comments-more").disabled = commentsLoading;
+  syncQuoteButtons();
 }
 const commentRenderKeys = new WeakMap();
 function renderComments() {
@@ -4583,6 +4584,15 @@ function renderComments() {
         bot.textContent = "GitHub App / Bot";
         header.append(bot);
       }
+      const quote = document.createElement("button");
+      quote.type = "button";
+      quote.className = "quiet-button comment-quote";
+      quote.textContent = "引用して返信";
+      quote.setAttribute(
+        "aria-label",
+        `${c.author?.login || "削除されたユーザー"}のコメントを引用して返信`,
+      );
+      header.append(quote);
       const oldHeader = article.querySelector("header");
       if (oldHeader) oldHeader.replaceWith(header);
       else article.append(header, body);
@@ -4601,7 +4611,87 @@ function renderComments() {
     }
   // 「さらに読み込む」で足したコメントにも同じ基準で付ける（#171）。
   paintNewComments();
+  syncQuoteButtons();
 }
+// 引用して返信（#181）: Issue コメントの議論で、どの発言に答えるかを手で写さずに示す。
+// 元の原文（選択があれば選んだ部分だけ）を各行 "> " で引用し、人の投稿者なら "@login " を続けて
+// 入力欄の末尾に足す。書きかけは消さない。送信は人が押すまで行わず、下書きの扱いは通常の入力と
+// 同じ（input イベントを通す）。投稿中・結果不明・閲覧モードでは入力欄と同じく押せない。
+function quoteBlocked() {
+  const entry = commentEntry();
+  return (
+    !entry ||
+    !!entry.posting ||
+    !!entry.outcome ||
+    detailUnavailable ||
+    viewOnly() ||
+    $("#details").classList.contains("closing")
+  );
+}
+function syncQuoteButtons() {
+  const blocked = quoteBlocked();
+  for (const b of $("#comments-list").querySelectorAll(".comment-quote"))
+    b.disabled = blocked;
+}
+function commentQuoteText(article, comment) {
+  const content = article.querySelector(".comment-content");
+  const sel = window.getSelection();
+  const picked =
+    sel &&
+    !sel.isCollapsed &&
+    content?.contains(sel.anchorNode) &&
+    content.contains(sel.focusNode)
+      ? sel.toString()
+      : "";
+  return (picked.trim() ? picked : comment.body || "").trim();
+}
+function quoteReply(article) {
+  if (quoteBlocked()) return;
+  const id = Number(article.dataset.commentId);
+  const comment =
+    commentItems.find((c) => c.id === id) || commentConfirmed.get(id);
+  if (!comment) return;
+  const text = commentQuoteText(article, comment);
+  const login = comment.author?.login;
+  const quoted = text
+    .split(/\r?\n/)
+    .map((line) => (line.trim() ? `> ${line}` : ">"))
+    .join("\n");
+  const insert =
+    (quoted ? `${quoted}\n\n` : "") +
+    (login && comment.author?.type !== "Bot" ? `@${login} ` : "");
+  if (!insert) return;
+  const box = $("#comment-body");
+  const before = box.value;
+  const gap = !before
+    ? ""
+    : before.endsWith("\n\n")
+      ? ""
+      : before.endsWith("\n")
+        ? "\n"
+        : "\n\n";
+  if (
+    before.length + gap.length + insert.length >
+    Number(box.maxLength || 20000)
+  ) {
+    $("#comment-state").textContent =
+      "引用が長すぎます。コメントの中の文字を選んでから押すと、その部分だけを引用します。";
+    return;
+  }
+  box.focus();
+  box.setRangeText(gap + insert, before.length, before.length, "end");
+  box.scrollTop = box.scrollHeight;
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+// 選択を保ったまま押せるよう、ボタンの mousedown で選択を崩さない。
+$("#comments-list").addEventListener("mousedown", (e) => {
+  if (e.target.closest(".comment-quote")) e.preventDefault();
+});
+$("#comments-list").addEventListener("click", (e) => {
+  const button = e.target.closest(".comment-quote");
+  const article = button?.closest(".issue-comment");
+  if (article && !button.disabled) quoteReply(article);
+});
 function stopPrivateScope(message) {
   clearPicker();
   clearTitleEdit();

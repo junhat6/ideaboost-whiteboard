@@ -1922,6 +1922,16 @@ dialog dt,
   font-weight: 600;
   line-height: 1.6;
 }
+/* 引用して返信（#181）。見出しの右端に置き、本文の読みを邪魔しない静かなボタン。 */
+.issue-comment header .comment-quote {
+  margin-left: auto;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.issue-comment header .comment-quote:hover:not(:disabled),
+.issue-comment header .comment-quote:focus-visible {
+  color: var(--accent);
+}
 .comment-content {
   width: 100%;
   max-width: 100ch;
@@ -5723,6 +5733,7 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .detail-dialog.view-only #parent-editor,
 .detail-dialog.view-only #story-point-editor,
 .detail-dialog.view-only #comment-form,
+.detail-dialog.view-only .comment-quote,
 .detail-dialog.view-only .detail-footer {
   display: none;
 }
