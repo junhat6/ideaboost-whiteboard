@@ -13,6 +13,7 @@ const allowed = new Map([
   ["/estimate-input.js", "estimate-input.js"],
   ["/assignee-cycle.js", "assignee-cycle.js"],
   ["/daily-timer.js", "daily-timer.js"],
+  ["/goal-checks.js", "goal-checks.js"],
   ["/icons.js", "icons.js"],
   ["/ui-tools.js", "ui-tools.js"],
   ["/editor-bundle.js", "editor-bundle.js"],
