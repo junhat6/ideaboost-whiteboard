@@ -96,6 +96,10 @@ test("コメントの中の文字を選んでから押すと、選んだ部分�
   page,
 }) => {
   await ready(page);
+  // Markdown の表示（遅延読み込み）が済んで段落になってから選ぶ。
+  await expect(
+    page.locator('#comments-list [data-comment-id="1"] .comment-content p'),
+  ).toHaveText("API の形はこれで良いですか？");
   await page.evaluate(() => {
     const p = document.querySelector(
       '#comments-list [data-comment-id="1"] .comment-content p',
