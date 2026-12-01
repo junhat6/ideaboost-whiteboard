@@ -515,27 +515,26 @@ export function sprintLeaves(
   return [
     ...baseline.filter((task) => !cancelledBurnTask(task)),
     ...later.values(),
-  ]
-    .flatMap((task) => {
-      const current = now.get(task.id);
-      const kind = !current
-        ? "out"
-        : current.milestone !== milestone
-          ? "moved"
-          : cancelledBurnTask(current)
-            ? "cancelled"
-            : null;
-      if (!kind) return [];
-      return [
-        {
-          id: task.id,
-          kind,
-          number: refs.get(task.id) ?? null,
-          ...(kind === "moved" ? { milestone: current!.milestone } : {}),
-          ...(planned.has(task.id) ? {} : { transient: true }),
-        },
-      ];
-    });
+  ].flatMap((task) => {
+    const current = now.get(task.id);
+    const kind = !current
+      ? "out"
+      : current.milestone !== milestone
+        ? "moved"
+        : cancelledBurnTask(current)
+          ? "cancelled"
+          : null;
+    if (!kind) return [];
+    return [
+      {
+        id: task.id,
+        kind,
+        number: refs.get(task.id) ?? null,
+        ...(kind === "moved" ? { milestone: current!.milestone } : {}),
+        ...(planned.has(task.id) ? {} : { transient: true }),
+      },
+    ];
+  });
 }
 // 壊れた refs は表示に使わないだけで、観測そのものは失敗にしない。
 function burnRefs(source: BurnSource) {
@@ -1387,7 +1386,8 @@ export class BurnHistory {
                   (stallDays ?? [])
                     .filter(
                       (d) =>
-                        d.day > baselineRecord.day && d.day < jstDay(this.now()),
+                        d.day > baselineRecord.day &&
+                        d.day < jstDay(this.now()),
                     )
                     .map((d) => d.tasks),
                 ),
