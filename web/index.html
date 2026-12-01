@@ -856,6 +856,19 @@
             </select>
           </label>
         </div>
+        <div class="note-issue-row task-plan" data-for="Task">
+          <label class="note-issue-field">
+            <span class="note-issue-label">担当者</span>
+            <select id="note-issue-assignee" name="assignee"></select>
+          </label>
+          <label
+            class="note-issue-field task-plan-hours"
+            id="note-issue-hours-field"
+          >
+            <span class="note-issue-label">見積 h</span>
+            <select id="note-issue-hours" name="estimateHours"></select>
+          </label>
+        </div>
         <label class="note-issue-field" data-for="PBI" hidden>
           <span class="note-issue-label"
             >ユーザーストーリー<em class="note-issue-required">必須</em></span
@@ -989,12 +1002,15 @@
             </select>
           </label>
         </div>
-        <div class="note-issue-row pbi-task-plan">
+        <div class="note-issue-row task-plan">
           <label class="note-issue-field">
             <span class="note-issue-label">担当者</span>
             <select id="pbi-task-assignee" name="assignee"></select>
           </label>
-          <label class="note-issue-field" id="pbi-task-hours-field">
+          <label
+            class="note-issue-field task-plan-hours"
+            id="pbi-task-hours-field"
+          >
             <span class="note-issue-label">見積 h</span>
             <select id="pbi-task-hours" name="estimateHours"></select>
           </label>
@@ -1401,6 +1417,7 @@
     <script src="app.js"></script>
     <script src="ui-tools.js"></script>
     <script src="api-adapter.js"></script>
+    <script src="task-plan.js"></script>
     <script src="team-notes.js"></script>
     <script src="pbi-task.js"></script>
     <script src="meeting.js"></script>

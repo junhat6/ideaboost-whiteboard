@@ -240,3 +240,94 @@ test("部分保存は Issue を付箋に結び付け、済んでいない段を�
   ).toHaveText("Issue #43");
   expect(posts).toHaveLength(1);
 });
+
+// #196: 付箋から Task を作るときも、「＋タスク」（#194）と同じ部品で担当者と見積 h を決める。
+test("Task なら担当者と見積 h を選んで送り、PBI では出さず送らない。見積の段の部分保存は文字で示す", async ({
+  page,
+}) => {
+  await fakeShelf(page, [NOTE, { ...NOTE, id: "n_fake000002", text: "案" }]);
+  const { board } = await setup(page);
+  (board.scope as any).estimateHoursField = true;
+  board.assigneeOptions.push({
+    login: "alice",
+    name: null,
+    avatarUrl: "https://avatars.githubusercontent.com/u/2?v=4",
+  } as any);
+  await page.evaluate(() => (window as any).Whiteboard.refreshAfterNoteIssue());
+  const posts = await fakeIssue(page, (route) =>
+    route.fulfill({
+      status: 502,
+      json: {
+        ok: false,
+        error: "partial_issue",
+        partial: true,
+        ambiguous: false,
+        issue: created(44),
+        failed: ["estimateHours"],
+      },
+    }),
+  );
+  const card = page.locator('#team-note-list [data-note-id="n_fake000001"]');
+  await card.focus();
+  await page.keyboard.press("i");
+  await expect(page.locator("#note-issue-assignee")).toHaveValue("");
+  await expect(page.locator("#note-issue-hours")).toHaveValue("");
+  // タイトル → 親 PBI → Status → 担当者 → 見積 h の順に Tab で移る（「＋タスク」と同じ並び）。
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  await expect(page.locator("#note-issue-assignee")).toBeFocused();
+  await page.keyboard.type("a");
+  await expect(page.locator("#note-issue-assignee")).toHaveValue("alice");
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#note-issue-hours")).toBeFocused();
+  await page.keyboard.type("3");
+  await expect(page.locator("#note-issue-hours")).toHaveValue("3");
+  await page.locator('#note-issue-form textarea[name="why"]').fill("理由");
+
+  // PBI に切り替えると担当者と見積 h は隠れ、選んだ値も送らない（PBI の見積は SP）。
+  await page.locator('input[name="type"][value="PBI"]').check();
+  await expect(page.locator("#note-issue-assignee")).toBeHidden();
+  await expect(page.locator("#note-issue-hours")).toBeHidden();
+  await page.locator('#note-issue-form textarea[name="story"]').fill("物語");
+  await page.locator("#note-issue-submit").click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0].body).not.toHaveProperty("assignees");
+  expect(posts[0].body).not.toHaveProperty("estimateHours");
+  // 結び付けが終わってから次の付箋へ移る（終わるときにフォーカスが戻るため）。
+  await expect(
+    page.locator("#team-note-done .team-note-issue-link"),
+  ).toHaveText("Issue #44");
+
+  // Task では選んだ値を送り、見積の段だけ失敗した部分保存を文字で示す。
+  const other = page.locator('#team-note-list [data-note-id="n_fake000002"]');
+  await other.focus();
+  await page.keyboard.press("i");
+  await page.locator("#note-issue-assignee").selectOption("alice");
+  await page.locator("#note-issue-hours").selectOption("0.5");
+  await page.locator('#note-issue-form textarea[name="why"]').fill("理由");
+  await page.locator("#note-issue-submit").click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1].body).toMatchObject({
+    type: "Task",
+    assignees: ["alice"],
+    estimateHours: 0.5,
+  });
+  await expect(page.locator("#team-note-status")).toContainText("見積 h");
+});
+
+test("見積 h を書けない接続では、付箋からの Task でも見積 h を出さず送らない", async ({
+  page,
+}) => {
+  await fakeShelf(page, [NOTE]);
+  await setup(page);
+  const posts = await fakeIssue(page, (route) =>
+    route.fulfill({ json: { ok: true, issue: created(45) } }),
+  );
+  await page.locator(".team-note-issue").first().click({ force: true });
+  await expect(page.locator("#note-issue-hours-field")).toBeHidden();
+  await expect(page.locator("#note-issue-assignee")).toBeVisible();
+  await page.locator('#note-issue-form textarea[name="why"]').fill("理由");
+  await page.locator("#note-issue-submit").click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0].body).not.toHaveProperty("assignees");
+  expect(posts[0].body).not.toHaveProperty("estimateHours");
+});

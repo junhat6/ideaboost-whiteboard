@@ -16,6 +16,9 @@ export const NOTE_ISSUE_STATUSES = [
 export const NOTE_ISSUE_TITLE_MAX = 256;
 export const NOTE_ISSUE_FIELD_MAX = 10000;
 const NOTE_ID = /^n_[a-z0-9]{8,32}$/;
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+/** Task を作るときに一緒に決める任意の欄（#194・#196）。PBI は見積を SP で持つので受けない。 */
+const PLAN_KEYS = ["estimateHours", "assignees"];
 const REQUEST_ID = /^[A-Za-z0-9_-]{16,100}$/;
 
 /** 種類ごとの欄。required は GitHub の Issue Forms の必須欄と同じ。 */
@@ -40,6 +43,7 @@ const ALL_KEYS = new Set([
   "title",
   "status",
   "parent",
+  ...PLAN_KEYS,
   ...Object.values(NOTE_ISSUE_FIELDS).flatMap((f) => f.map((x) => x.key)),
 ]);
 
@@ -81,9 +85,11 @@ export function validateNoteIssue(v) {
       !["requestId", "noteId", "type", "title", "status", "parent"].includes(
         k,
       ) &&
-      !allowed.has(k)
+      !allowed.has(k) &&
+      !(v.type === "Task" && PLAN_KEYS.includes(k))
     )
       fail("invalid_fields");
+  const plan = validatePlan(v);
   const title =
     typeof v.title === "string" ? v.title.replace(/\s+/g, " ").trim() : "";
   if (!title || title.length > NOTE_ISSUE_TITLE_MAX) fail("invalid_title");
@@ -109,7 +115,35 @@ export function validateNoteIssue(v) {
     status: v.status,
     parent,
     values,
+    ...plan,
   };
+}
+
+/**
+ * 見積 h と担当者（任意）。未指定は欄ごと返さない（null・空配列で「未設定」を言い直さない）。
+ * 付箋からの Task と PBI からの Task で同じ判定を使う。
+ */
+function validatePlan(v) {
+  const plan = {};
+  if (Object.hasOwn(v, "estimateHours")) {
+    const h = v.estimateHours;
+    if (!(typeof h === "number" && Number.isFinite(h) && h >= 0 && h <= 1000))
+      fail("invalid_estimate_hours");
+    plan.estimateHours = h;
+  }
+  if (Object.hasOwn(v, "assignees")) {
+    const a = v.assignees;
+    if (
+      !Array.isArray(a) ||
+      a.length < 1 ||
+      a.length > 10 ||
+      a.some((x) => typeof x !== "string" || !LOGIN.test(x)) ||
+      new Set(a.map((x) => x.toLowerCase())).size !== a.length
+    )
+      fail("invalid_assignees");
+    plan.assignees = [...a];
+  }
+  return plan;
 }
 
 /** 検証済みの値から Issue 本文（Markdown）を作る。空の任意欄は見出しごと出さない。 */
@@ -126,53 +160,25 @@ const PBI_TASK_KEYS = new Set([
   "requestId",
   "title",
   "status",
-  "estimateHours",
-  "assignees",
+  ...PLAN_KEYS,
   ...NOTE_ISSUE_FIELDS.Task.map((f) => f.key),
 ]);
-const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 /**
  * PBI からその場で子タスクを作る要求（ADR 025）。経路の PBI 番号が親になり、種類は Task に固定する。
- * 欄と本文の形は付箋からの Task と同じ（validateNoteIssue に任せる）。親・種類・付箋 ID は
+ * 欄・見積 h・担当者と本文の形は付箋からの Task と同じ（validateNoteIssue に任せる）。親・種類・付箋 ID は
  * 本文で受け付けない（経路と食い違う親を黙って選ばない）。
  */
 export function validatePbiTask(v, pbi) {
   if (!Number.isSafeInteger(pbi) || pbi < 1) fail("invalid_parent");
   if (!v || typeof v !== "object" || Array.isArray(v)) fail("invalid_fields");
   if (Object.keys(v).some((k) => !PBI_TASK_KEYS.has(k))) fail("invalid_fields");
-  // 見積 h と担当者は任意（#194）。未指定は欄ごと送らない（null・空配列で「未設定」を言い直さない）。
-  const { estimateHours, assignees, ...rest } = v;
-  if (
-    Object.hasOwn(v, "estimateHours") &&
-    !(
-      typeof estimateHours === "number" &&
-      Number.isFinite(estimateHours) &&
-      estimateHours >= 0 &&
-      estimateHours <= 1000
-    )
-  )
-    fail("invalid_estimate_hours");
-  if (
-    Object.hasOwn(v, "assignees") &&
-    (!Array.isArray(assignees) ||
-      assignees.length < 1 ||
-      assignees.length > 10 ||
-      assignees.some((a) => typeof a !== "string" || !LOGIN.test(a)) ||
-      new Set(assignees.map((a) => a.toLowerCase())).size !== assignees.length)
-  )
-    fail("invalid_assignees");
   // noteId は付箋の検証を通すための仮の値。受領や本文には使わない。
   const input = validateNoteIssue({
-    ...rest,
+    ...v,
     noteId: "n_pbitask0",
     type: "Task",
     parent: pbi,
   });
-  return {
-    ...input,
-    noteId: null,
-    ...(Object.hasOwn(v, "estimateHours") ? { estimateHours } : {}),
-    ...(Object.hasOwn(v, "assignees") ? { assignees: [...assignees] } : {}),
-  };
+  return { ...input, noteId: null };
 }
