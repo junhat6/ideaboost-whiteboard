@@ -21,3 +21,5 @@ CodeMirrorの構文木とStateField直接提供のDecorationを使用する。se
 Obsidian/Notionと同じ機能一式ではない。コードは安全な整形表示、task checkboxは編集時に原文を変更する。OSネイティブIMEの完全検証は未実施。
 
 参考: https://codemirror.net/examples/decoration/ / https://codemirror.net/docs/ref/ / https://docs.github.com/en/graphql/reference/issues / https://obsidian.md/help/edit-and-read
+
+追記（2026-12-02、#184）: 自分のコメントの編集を足した。GitHub 上の投稿者は GitHub App なので、本人の判定は投稿成功時に Issue ごとの DO が残すコメント id（利用者の digest ごと、最大 200 件、本文は残さない）だけで行い、匿名（public-temporary）は記録も編集もしない。編集は同じ DO の queue・永続 request 記録・結果不明の fence を通り、server は同じコメント専用 scope の後にコメントを読み直して対象 Issue の所属（`issue_url`）と開いたときの `updated_at` を照合し、違えば 400 / 409 で止める。GitHub のコメント PATCH には条件付き更新が無いため、読み直しから PATCH までの間に GitHub 上で直された分は検出できない（ボードからの編集は DO で直列化されるので重ならない）。この機能より前にボードから投稿したコメントは記録が無いので直せない。

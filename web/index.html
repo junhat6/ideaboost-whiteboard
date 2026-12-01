@@ -699,7 +699,9 @@
         <div id="comments-list"></div>
         <button type="button" id="comments-more" hidden>さらに読み込む</button>
         <form id="comment-form">
-          <label for="comment-body">コメントを追加</label>
+          <label id="comment-body-label" for="comment-body"
+            >コメントを追加</label
+          >
           <textarea
             id="comment-body"
             rows="4"
@@ -720,6 +722,13 @@
           <p id="comment-error" role="alert" hidden></p>
           <div class="comment-actions">
             <span id="comment-state" role="status"></span
+            ><button
+              id="cancel-comment-edit"
+              type="button"
+              class="quiet-button"
+              hidden
+            >
+              編集をやめる</button
             ><button id="post-comment" type="submit" class="primary" disabled>
               コメントを投稿
             </button>

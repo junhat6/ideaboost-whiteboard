@@ -49,6 +49,9 @@ export function fixture({
   milestones = null,
   commentTotals = null,
   createdAts = null,
+  // コメント単体の読み書き（#184）。id ごとの GitHub 上のコメント。
+  issueComments = {},
+  commentEditFailure = false,
 } = {}) {
   const parent = makeIssue(1, "PBI");
   const issue = makeIssue(2, "Task", parent);
@@ -179,6 +182,18 @@ export function fixture({
           avatar_url: "https://avatars.githubusercontent.com/a",
         },
       ]);
+    const single = url.match(/\/issues\/comments\/(\d+)$/);
+    if (single) {
+      const current = issueComments[single[1]];
+      if (!current)
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      if (opt.method === "PATCH") {
+        if (commentEditFailure) throw Error("uncertain network");
+        current.body = body.body;
+        current.updated_at = "2026-12-02T00:00:00Z";
+      }
+      return Response.json(current);
+    }
     if (url.includes("/comments")) {
       if (opt.method === "POST") {
         if (commentFailure) throw Error("uncertain network");

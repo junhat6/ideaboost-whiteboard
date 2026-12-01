@@ -1932,6 +1932,23 @@ dialog dt,
 .issue-comment header .comment-quote:focus-visible {
   color: var(--accent);
 }
+/* 自分のコメントの編集（#184）。引用して返信の隣に同じ静かなボタンで置く。
+   編集中のコメントは左に accent の線を引き、入力欄で直している対象を示す。 */
+.issue-comment header .comment-edit {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.issue-comment header .comment-edit:hover:not(:disabled),
+.issue-comment header .comment-edit:focus-visible {
+  color: var(--accent);
+}
+.issue-comment.comment-editing {
+  padding-left: 12px;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+#cancel-comment-edit {
+  margin-left: auto;
+}
 .comment-content {
   width: 100%;
   max-width: 100ch;
@@ -5749,6 +5766,7 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .detail-dialog.view-only #story-point-editor,
 .detail-dialog.view-only #comment-form,
 .detail-dialog.view-only .comment-quote,
+.detail-dialog.view-only .comment-edit,
 .detail-dialog.view-only .detail-footer {
   display: none;
 }

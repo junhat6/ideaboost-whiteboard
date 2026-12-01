@@ -4585,7 +4585,10 @@ function hasCommentWork() {
 }
 function discardUnsubmittedComment() {
   const entry = commentEntry();
-  if (entry && !protectedComment(entry)) entry.body = "";
+  if (entry && !protectedComment(entry)) {
+    entry.body = "";
+    entry.editing = null;
+  }
 }
 function currentCommentView(entry) {
   return (
@@ -4637,6 +4640,9 @@ function setupComments() {
       posting: false,
       confirmed: new Map(),
       confirmedEpoch: 0,
+      // 自分がボードから投稿したコメント id（サーバーの mine）と、編集中のコメント（#184）。
+      mine: new Set(),
+      editing: null,
     });
   commentItems = [];
   commentConfirmed = commentEntry().confirmed;
@@ -4669,7 +4675,24 @@ function syncCommentControls() {
     commentComposing ||
     detailUnavailable ||
     $("#details").classList.contains("closing");
-  $("#post-comment").textContent = entry.posting ? "投稿中…" : "コメントを投稿";
+  const editing = entry.editing;
+  $("#post-comment").textContent = editing
+    ? entry.posting
+      ? "保存中…"
+      : "コメントを保存"
+    : entry.posting
+      ? "投稿中…"
+      : "コメントを投稿";
+  $("#comment-body-label").textContent = editing
+    ? "コメントを編集"
+    : "コメントを追加";
+  $("#cancel-comment-edit").hidden = !editing;
+  $("#cancel-comment-edit").disabled = !!entry.posting || !!entry.outcome;
+  for (const article of $("#comments-list").children)
+    article.classList.toggle(
+      "comment-editing",
+      Number(article.dataset.commentId) === editing?.id,
+    );
   $("#comment-error").hidden = !entry.outcome;
   $("#comment-error").textContent = entry.outcome || "";
   $("#comment-state").textContent = entry.error || "";
@@ -4702,11 +4725,18 @@ function renderComments() {
   }
   for (const c of displayed) {
     const bodyKey = JSON.stringify([c.body, !!composerModule]);
+    // 編集は一覧（GET）で読んだ版だけ。開いたときの updated_at を前提に送るため（#184）。
+    const editable =
+      loadedIds.has(c.id) &&
+      !!commentEntry()?.mine.has(c.id) &&
+      typeof c.updatedAt === "string" &&
+      !!adapter?.editComment;
     const metaKey = JSON.stringify([
       c.author,
       c.url,
       c.createdAt,
       loadedIds.has(c.id),
+      editable,
     ]);
     const previous = existing.get(c.id);
     const oldKeys = previous && commentRenderKeys.get(previous);
@@ -4774,6 +4804,14 @@ function renderComments() {
         `${c.author?.login || "削除されたユーザー"}のコメントを引用して返信`,
       );
       header.append(quote);
+      if (editable) {
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "quiet-button comment-edit";
+        edit.textContent = "編集";
+        edit.setAttribute("aria-label", "自分のコメントを編集");
+        header.append(edit);
+      }
       const oldHeader = article.querySelector("header");
       if (oldHeader) oldHeader.replaceWith(header);
       else article.append(header, body);
@@ -4813,6 +4851,9 @@ function syncQuoteButtons() {
   const blocked = quoteBlocked();
   for (const b of $("#comments-list").querySelectorAll(".comment-quote"))
     b.disabled = blocked;
+  const editing = !!commentEntry()?.editing;
+  for (const b of $("#comments-list").querySelectorAll(".comment-edit"))
+    b.disabled = blocked || editing;
 }
 function commentQuoteText(article, comment) {
   const content = article.querySelector(".comment-content");
@@ -4872,7 +4913,141 @@ $("#comments-list").addEventListener("click", (e) => {
   const button = e.target.closest(".comment-quote");
   const article = button?.closest(".issue-comment");
   if (article && !button.disabled) quoteReply(article);
+  const edit = e.target.closest(".comment-edit");
+  if (edit && !edit.disabled)
+    startCommentEdit(Number(edit.closest(".issue-comment").dataset.commentId));
 });
+// 自分のコメントの編集（#184）。投稿と同じ入力欄（@ 補完・引用・⌘↵）で直す。書きかけの新しい
+// コメントは退避し、保存・やめるで戻す。開いたときの updated_at を前提に送り、GitHub 上で
+// 先に直されていれば 409 で止めて最新を一覧に出す。結果不明は投稿と同じく止めて自動再送しない。
+function startCommentEdit(id) {
+  const entry = commentEntry();
+  if (quoteBlocked() || !entry || entry.editing || !entry.mine.has(id)) return;
+  const comment = commentItems.find((c) => c.id === id);
+  if (!comment || typeof comment.updatedAt !== "string") return;
+  closeMention();
+  entry.editing = { id, updatedAt: comment.updatedAt, stash: entry.body };
+  entry.body = comment.body;
+  entry.error = "";
+  const box = $("#comment-body");
+  box.value = entry.body;
+  syncCommentControls();
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+  box.scrollIntoView({ block: "nearest" });
+}
+function cancelCommentEdit() {
+  const entry = commentEntry();
+  // 結果不明の間は、GitHub と見比べる手元の文を残すため、やめさせない。
+  if (!entry?.editing || entry.posting || entry.outcome) return;
+  const id = entry.editing.id;
+  entry.body = entry.editing.stash;
+  entry.editing = null;
+  if (!entry.outcome) entry.error = "";
+  closeMention();
+  $("#comment-body").value = entry.body;
+  syncCommentControls();
+  $(`#comments-list [data-comment-id="${id}"] .comment-edit`)?.focus();
+}
+$("#cancel-comment-edit").onclick = cancelCommentEdit;
+$("#comment-body").addEventListener("keydown", (e) => {
+  // 候補が開いていれば候補だけを閉じる（上の補完の処理が先に preventDefault する）。編集中の Escape は編集をやめる。
+  if (
+    e.key !== "Escape" ||
+    e.defaultPrevented ||
+    e.isComposing ||
+    commentComposing
+  )
+    return;
+  if (
+    !commentEntry()?.editing ||
+    commentEntry().posting ||
+    commentEntry().outcome
+  )
+    return;
+  e.preventDefault();
+  e.stopPropagation();
+  cancelCommentEdit();
+});
+async function saveCommentEdit(entry) {
+  const editing = entry.editing,
+    number = editorLatest.number,
+    source = adapter,
+    body = entry.body;
+  entry.posting = true;
+  entry.error = "";
+  entry.requestId ||= crypto.randomUUID();
+  const requestId = entry.requestId;
+  const owns = () =>
+    source === adapter &&
+    commentDrafts.get(number) === entry &&
+    entry.requestId === requestId;
+  syncCommentControls();
+  let refresh = false;
+  try {
+    const result = await source.editComment(
+      number,
+      editing.id,
+      body,
+      editing.updatedAt,
+      requestId,
+    );
+    if (!owns()) return;
+    if (!result.ok || result.comment?.id !== editing.id)
+      throw Error("保存結果を確認できません。");
+    entry.body = editing.stash;
+    entry.editing = null;
+    entry.outcome = null;
+    commentItems = commentItems.map((c) =>
+      c.id === editing.id ? result.comment : c,
+    );
+    if (currentCommentView(entry)) {
+      $("#comment-body").value = entry.body;
+      renderComments();
+      refresh = true;
+    }
+  } catch (error) {
+    if (!owns()) return;
+    if (error.code === "scope_not_public") {
+      stopPrivateScope(error.message);
+      return;
+    }
+    const uncertain =
+      error.ambiguous ||
+      !error.httpStatus ||
+      error.serverError === "mutation_outcome_unresolved" ||
+      error.serverError === "request_already_processed";
+    if (uncertain)
+      entry.outcome =
+        "保存結果を確定できません。編集中の文は保持し、保存を停止しました。「更新」でコメント一覧・GitHubを確認してください。自動再送はしません。";
+    else if (
+      error.serverError === "comment_conflict" &&
+      error.latestComment?.id === editing.id &&
+      typeof error.latestComment.updatedAt === "string"
+    ) {
+      // 最新を一覧に出し、編集中の文は残す。見比べたうえで押し直したときだけ上書きする。
+      commentItems = commentItems.map((c) =>
+        c.id === editing.id ? error.latestComment : c,
+      );
+      editing.updatedAt = error.latestComment.updatedAt;
+      entry.error =
+        "GitHub上でこのコメントが先に直されていました。一覧に最新の本文を出しました。見比べて、上書きするならもう一度「コメントを保存」を押してください。";
+      if (currentCommentView(entry)) renderComments();
+    } else {
+      if (error.serverError === "comment_not_owned")
+        entry.mine.delete(editing.id);
+      entry.error = `${error.message} 編集中の文は保持しています。`;
+    }
+  } finally {
+    if (owns()) {
+      entry.posting = false;
+      if (!entry.outcome) entry.requestId = null;
+      if (currentCommentView(entry)) syncCommentControls();
+    }
+  }
+  if (refresh && currentCommentView(entry))
+    refreshCommentsAfterPost(editorSession);
+}
 function stopPrivateScope(message) {
   clearPicker();
   clearTitleEdit();
@@ -5005,6 +5180,10 @@ async function loadComments(more = false) {
       result = pages.get(page);
       if (!result) throw Error("コメントを確認できません。");
       refreshed.push(...result.comments);
+      // 自分がボードから投稿したコメント（#184）。サーバーが返したものだけ編集を出す。
+      if (Array.isArray(result.mine))
+        for (const id of result.mine)
+          if (Number.isSafeInteger(id)) entry.mine.add(id);
       loadedThrough = page;
       if (result.nextPage == null) break;
     }
@@ -5202,6 +5381,7 @@ $("#comment-form").onsubmit = async (e) => {
     editorPosting
   )
     return;
+  if (entry.editing) return saveCommentEdit(entry);
   const number = editorLatest.number,
     source = adapter,
     body = entry.body;
@@ -5476,7 +5656,9 @@ $("#board").addEventListener("click", (e) => {
   }
 });
 // PBI の優先順（Project の共有手動順）の並べ替え（ADR 023）。見えている PBI 行の隣と 1 つずつ
-// 入れ替える。表示中の順を前提として送り、Project の順と違えば GitHub は動かさず競合を返す。
+// 入れ替える（▲▼）か、表示中の先頭の PBI の前へ一度に移す（⤒、#189。リファインメントで新しい
+// PBI を最優先にするとき、▲ を何度も押して GitHub の読み直しを待たないため）。
+// 表示中の順を前提として送り、Project の順と違えば GitHub は動かさず競合を返す。
 // 送信中は次の移動を受け付けず、失敗・結果不明でも自動で送り直さない。
 let laneMove = null;
 function laneMoveTarget(id, direction) {
@@ -5485,7 +5667,12 @@ function laneMoveTarget(id, direction) {
     (l) => l.projectItemId && Number.isSafeInteger(l.number) && l.number > 0,
   );
   const at = ordered.findIndex((l) => l.id === id);
-  const neighbor = ordered[direction === "up" ? at - 1 : at + 1];
+  const neighbor =
+    direction === "top"
+      ? at > 0
+        ? ordered[0]
+        : undefined
+      : ordered[direction === "up" ? at - 1 : at + 1];
   if (at < 0 || !neighbor || ordered.length > 200) return null;
   return {
     lane: ordered[at],
@@ -5508,6 +5695,7 @@ function laneMoveButtons(l) {
   if (typeof adapter?.moveLane !== "function" || !l.projectItemId) return "";
   const busy = laneMove?.id === l.id;
   return `<span class="pbi-move" role="group" aria-label="優先順（GitHub Project の共有手動順）"${busy ? ' aria-busy="true"' : ""}>${[
+    ["top", "⤒", "表示中の先頭へ（Alt+Shift+↑）"],
     ["up", "▲", "優先順を上げる（Alt+↑）"],
     ["down", "▼", "優先順を下げる（Alt+↓）"],
   ]
@@ -5534,7 +5722,12 @@ async function moveLane(id, direction) {
   if (!canMoveLane(id, direction)) return;
   const target = laneMoveTarget(id, direction),
     source = adapter,
-    word = direction === "up" ? "上げ" : "下げ";
+    // 成功文「…を先頭へ移しました」と失敗文「…を先頭へ移せませんでした」で活用が違う。
+    [done, failed] = {
+      top: ["先頭へ移しました", "先頭へ移せませんでした"],
+      up: ["上げました", "上げられませんでした"],
+      down: ["下げました", "下げられませんでした"],
+    }[direction];
   const focused =
     focusSelector(document.activeElement) ||
     `.pbi-title[data-pbi="${CSS.escape(id)}"]`;
@@ -5556,13 +5749,13 @@ async function moveLane(id, direction) {
     const moved = applyLaneOrder(result.lanes);
     announce(
       moved
-        ? `「${target.lane.title}」の優先順を${word}ました（GitHub Project に反映済み）`
+        ? `「${target.lane.title}」の優先順を${done}（GitHub Project に反映済み）`
         : "優先順は GitHub Project に反映しました。「最新を取得」で表示を確認してください。",
     );
   } catch (e) {
     if (source !== adapter) return;
     if (e.code === "scope_not_public") stopPrivateScope(e.message);
-    announce(`優先順を${word}られませんでした：${e.message}`);
+    announce(`優先順を${failed}：${e.message}`);
   } finally {
     // 接続し直した後も ▲▼ が押せないまま残らないよう、自分の移動の印は必ず外す。
     if (laneMove?.id === id) laneMove = null;
@@ -5586,27 +5779,27 @@ async function moveLane(id, direction) {
     }
   }
 }
-// PBI 行（題・▲▼）で Alt+↑/↓。付箋のセルや入力欄では何もしない。
+// PBI 行（題・⤒▲▼）で Alt+↑/↓、Alt+Shift+↑ で表示中の先頭へ。付箋のセルや入力欄では何もしない。
 $("#board").addEventListener("keydown", (e) => {
   if (
     !e.altKey ||
     e.ctrlKey ||
     e.metaKey ||
-    e.shiftKey ||
     e.isComposing ||
-    !["ArrowUp", "ArrowDown"].includes(e.key)
+    !["ArrowUp", "ArrowDown"].includes(e.key) ||
+    (e.shiftKey && e.key !== "ArrowUp")
   )
     return;
   const row = e.target.closest?.("[data-pbi-row]");
   if (!row) return;
   e.preventDefault();
-  const direction = e.key === "ArrowUp" ? "up" : "down";
+  const direction = e.shiftKey ? "top" : e.key === "ArrowUp" ? "up" : "down";
   if (!canMoveLane(row.dataset.pbiRow, direction)) {
     if (!laneMove && typeof adapter?.moveLane === "function")
       announce(
         laneMoveTarget(row.dataset.pbiRow, direction)
           ? "いまは並べ替えできません。読み込みや編集が終わってから操作してください。"
-          : `表示中の PBI で${direction === "up" ? "いちばん上" : "いちばん下"}です。`,
+          : `表示中の PBI で${direction === "down" ? "いちばん下" : "いちばん上"}です。`,
       );
     return;
   }

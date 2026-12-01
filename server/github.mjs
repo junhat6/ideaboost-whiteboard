@@ -18,7 +18,12 @@ import {
   storyPointsNextPage,
 } from "./story-points.mjs";
 import { normalizeLinkedPrs } from "./linked-prs.mjs";
-import { createComments, validateComment } from "./comments.mjs";
+import {
+  createCommentEdit,
+  createComments,
+  validateComment,
+  validateCommentEdit,
+} from "./comments.mjs";
 import {
   buildNoteIssueBody,
   validateNoteIssue,
@@ -2394,6 +2399,19 @@ export function createHandler({
         }),
     });
   }
+  function commentEditHandler(env) {
+    return createCommentEdit({
+      scope: (number) => commentScope(env, number),
+      visibility: () => assertPublic(env),
+      readOne: (id) =>
+        api(env, `/repos/${OWNER}/${REPO}/issues/comments/${id}`),
+      update: (id, body) =>
+        api(env, `/repos/${OWNER}/${REPO}/issues/comments/${id}`, {
+          method: "PATCH",
+          body: { body },
+        }),
+    });
+  }
   // GitHub への送り口。経路を通らずに save()・コメントの write を呼ぶ将来の呼び出しも、
   // この api()/gql() を通る。試験はここで送り先の書き込み停止を確かめる。
   const github = Object.freeze({ api, gql });
@@ -2951,11 +2969,17 @@ export function createHandler({
       );
       if (commentMatch && request.method === "GET")
         return await commentHandler(env)(request, Number(commentMatch[1]));
+      // 自分のコメントの編集（#184）。POST だけ。投稿者の照合は Issue の DO が先に行う。
+      const commentEdit = url.pathname.match(
+        /^\/api\/issues\/([1-9]\d{0,8})\/comments\/([1-9]\d{0,14})$/,
+      );
       const match =
-        commentMatch || url.pathname.match(/^\/api\/issues\/([1-9]\d{0,8})$/);
+        commentMatch ||
+        commentEdit ||
+        url.pathname.match(/^\/api\/issues\/([1-9]\d{0,8})$/);
       if (request.method !== "POST" || !match || url.search)
         throw new ApiError(404, "not_found");
-      // GitHub への書き込みは全てこの POST /api/issues/:n(/comments) から入る。停止中は GitHub を読む前に止める。
+      // GitHub への書き込みは全てこの POST /api/issues/:n(/comments(/:id)) から入る。停止中は GitHub を読む前に止める。
       assertGithubWritable(env);
       if (
         !/^application\/json(?:;|$)/i.test(
@@ -2990,6 +3014,17 @@ export function createHandler({
         v = JSON.parse(new TextDecoder().decode(buf));
       } catch {
         throw new ApiError(400, "invalid_json");
+      }
+      if (commentEdit) {
+        try {
+          validateCommentEdit(v);
+        } catch {
+          throw new ApiError(400, "invalid_comment");
+        }
+        const id = Number(commentEdit[2]);
+        if (!Number.isSafeInteger(id))
+          throw new ApiError(400, "invalid_comment");
+        return await commentEditHandler(env)(Number(commentEdit[1]), id, v);
       }
       if (commentMatch) {
         try {
