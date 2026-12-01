@@ -278,6 +278,16 @@ test("goal parser respects long fences, heading preference and unclosed comments
     ),
   );
   expect(result).toBe("original **markdown**");
+  // レビュー用まとめ（#185）は同じ読み方で全部の節を受け取る（ボードの欄は先頭の 1 つだけ）。
+  const sections = await page.evaluate(() =>
+    (window as any).Whiteboard.goalSections(
+      "## 受け入れ条件\n- [ ] a\n```\n## デモゴール\nfake\n```\n## ユーザーに提供する体験\nx\n## 受け入れ条件\n- [x] b",
+    ),
+  );
+  expect(sections).toEqual([
+    { name: "ユーザーに提供する体験", text: "x" },
+    { name: "受け入れ条件", text: "- [ ] a\n\n- [x] b" },
+  ]);
 });
 
 test("initial stationary top pointer does not open toolbar; deliberate edge motion does", async ({

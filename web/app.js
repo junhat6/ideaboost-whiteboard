@@ -729,8 +729,19 @@ function applyPicker() {
 function issue(kind, id) {
   return (kind === "PBI" ? state.lanes : state.tasks).find((t) => t.id === id);
 }
-function goal(body) {
-  const clean = body.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+// PBI 本文から Demo goal の見出しの節を取り出す（コードフェンスとコメントの中は見ない）。
+// 同じ見出しが複数あれば本文の順につなぐ。ボードの goal() とレビュー用まとめ（#185）が同じ読み方をするため。
+const GOAL_HEADINGS = [
+  "ユーザーに提供する体験",
+  "受け入れ条件・デモ確認内容",
+  "受け入れ条件",
+  "デモゴール",
+  "提供したい体験",
+  "Demo goal",
+  "デモのゴール",
+];
+function goalSections(body) {
+  const clean = String(body ?? "").replace(/<!--[\s\S]*?(?:-->|$)/g, "");
   let fence = null,
     sections = [],
     current = null;
@@ -751,17 +762,7 @@ function goal(body) {
     if (h) {
       if (current && h[1].length <= current.level) current = null;
       const name = h[2].trim();
-      if (
-        [
-          "ユーザーに提供する体験",
-          "受け入れ条件・デモ確認内容",
-          "受け入れ条件",
-          "デモゴール",
-          "提供したい体験",
-          "Demo goal",
-          "デモのゴール",
-        ].includes(name)
-      ) {
+      if (GOAL_HEADINGS.includes(name)) {
         current = { name, level: h[1].length, lines: [] };
         sections.push(current);
         continue;
@@ -769,23 +770,24 @@ function goal(body) {
     }
     if (current) current.lines.push(line);
   }
-  for (const name of [
-    "ユーザーに提供する体験",
-    "受け入れ条件・デモ確認内容",
-    "受け入れ条件",
-    "デモゴール",
-    "提供したい体験",
-    "Demo goal",
-    "デモのゴール",
-  ]) {
+  return GOAL_HEADINGS.flatMap((name) => {
     const matches = sections.filter((s) => s.name === name);
-    if (matches.length)
-      return matches
-        .map((s) => s.lines.join("\n").trim())
-        .filter(Boolean)
-        .join("\n\n");
-  }
-  return "";
+    return matches.length
+      ? [
+          {
+            name,
+            text: matches
+              .map((s) => s.lines.join("\n").trim())
+              .filter(Boolean)
+              .join("\n\n"),
+          },
+        ]
+      : [];
+  });
+}
+// ボードの Demo goal 欄: 見出しの優先順で最初に見つかった 1 節（空でも見出しがあればそれ）。
+function goal(body) {
+  return goalSections(body)[0]?.text ?? "";
 }
 // 受け入れ条件が未記入の PBI（#129）: リファインメントで「スプリントに入れられる状態か」を
 // 6 行から見分けるため、goal() が節を取り出せない PBI の Demo goal 欄に「未記入」と出す。
@@ -7427,6 +7429,7 @@ async function openSprintReview() {
     tasks: state.tasks,
     points: reviewStoryPoints,
     goal,
+    goalSections,
     ...sprint,
     at: fetched || "",
     hours: reviewHours(),
@@ -7824,6 +7827,7 @@ document
 window.Whiteboard = {
   statusColumn,
   goal,
+  goalSections,
   getSnapshot: () => clone(state),
   /** PBI の番号・題・状態だけ（付箋の棚が描くたびにボード全体を複製しないため）。 */
   pbiLanes: () =>

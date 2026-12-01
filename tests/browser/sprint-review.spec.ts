@@ -23,6 +23,9 @@ test("review summary reads displayed PBIs, writes nothing to GitHub and copies H
     values: { 1: 3, 2: 5, 3: 2, 4: 1, 5: 8, 6: null, 7: 13 },
   };
   f.board.lanes[0].status = "完了";
+  // 体験と受け入れ条件の両方がある PBI（#185）。架空の文面。
+  f.board.lanes[1].body =
+    "## ユーザーに提供する体験\n- 予定を見られる\n\n## 受け入れ条件\n- [x] 一覧に出る\n- [ ] 並べ替えられる";
   await page.reload();
   await expect(page.locator(".pbi-title")).toHaveCount(6);
   await expect(page.locator('#board [data-story-points="p0"]')).toHaveText("3");
@@ -39,6 +42,18 @@ test("review summary reads displayed PBIs, writes nothing to GitHub and copies H
   ).toContainText("3 SP");
   await expect(dialog.locator(".review-goal").first()).toContainText(
     "原文の **Markdown** を保持する",
+  );
+  // 片方だけの PBI は小見出しを足さず、両方ある PBI は小見出し付きで並べ、チェックを ✓ / □ で示す。
+  await expect(
+    dialog.locator(".review-goal").first().locator("h5"),
+  ).toHaveCount(0);
+  const both = dialog.locator(".review-goal").nth(1);
+  await expect(both.locator("h5")).toHaveText([
+    "ユーザーに提供する体験",
+    "受け入れ条件",
+  ]);
+  await expect(both.locator("p").nth(1)).toHaveText(
+    "✓ 一覧に出る\n□ 並べ替えられる",
   );
   // 各 PBI の完了以外の 13 件（ToDo 5・Doing 4・Wait 4）が残りに並ぶ。
   await expect(dialog.locator("[data-review-reason]")).toHaveCount(6 * 13);
@@ -68,6 +83,12 @@ test("review summary reads displayed PBIs, writes nothing to GitHub and copies H
   );
   expect(copied.html).toContain("<th>担当</th>");
   expect(copied.text).toContain("前回のベロシティ: 11 SP");
+  expect(copied.text).toContain(
+    "##### 受け入れ条件\n\n- ✓ 一覧に出る\n- □ 並べ替えられる",
+  );
+  expect(copied.html).toContain(
+    "<h5>受け入れ条件</h5><p>✓ 一覧に出る<br>□ 並べ替えられる</p>",
+  );
   expect(copied.text).toContain("— 理由: 仕様の確認待ち");
   expect(copied.html).toContain("<table");
   expect(copied.html).toContain("仕様の確認待ち");

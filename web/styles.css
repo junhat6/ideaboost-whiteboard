@@ -3352,6 +3352,15 @@ input[type="checkbox"] {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.sprint-review-dialog .review-goal h5 {
+  margin: 8px 0 2px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.sprint-review-dialog .review-goal h4 + h5 {
+  margin-top: 4px;
+}
 .sprint-review-dialog .review-goal p.review-unset {
   color: var(--muted);
 }
