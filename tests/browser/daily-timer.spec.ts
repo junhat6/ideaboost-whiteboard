@@ -5,7 +5,7 @@ import { setup } from "./fixtures";
 // 経過を出す。A で人を送ると話している人の時間を 0:00 から並べ、15 分を超えると「超過」の
 // 文言を出す。同じタブの再読み込み・再描画・全画面の出入りで消えず、入力中・修飾キー付き・ダイアログ
 // 表示中は反応しない。GitHub へは書かず読み取りも増やさない。10 秒以上話して送られた人を「話した」に
-// 数え、まだの人を 2 行目に並べる（#145）。文言・境界の細部は tests/daily-timer.test.ts。
+// 数え、まだの人を 2 行目に並べる（#145）。計っている間の再読み込みでは話している人の絞り込みを戻す（#148）。文言・境界の細部は tests/daily-timer.test.ts。
 const pill = (page: Page) => page.locator("#daily-timer-display");
 
 async function ready(page: Page) {
@@ -135,8 +135,8 @@ test("10 秒以上話して送られた人を「話した」に数え、まだ�
   await expect(page.locator("#assignee-filter")).toHaveValue("");
   await expect(round).toHaveText(/^話した 0\//);
 
-  // アリスが 30 秒話して送られた状態（10 秒を待たずに済むよう保存値から始める）。同じタブの
-  // 再読み込みでは絞り込みが「全員」に戻るので、アリスは送られたことになる。
+  // アリスが話している途中で同じタブを再読み込みした（10 秒を待たずに済むよう保存値から始める）。
+  // 絞り込みはアリスのまま戻り、時間は続きから進み、再読み込みだけでは「話した」に数えない（#148）。
   await page.evaluate(() =>
     sessionStorage.setItem(
       "ideaboost-daily-timer",
@@ -149,12 +149,33 @@ test("10 秒以上話して送られた人を「話した」に数え、まだ�
     ),
   );
   await page.reload();
+  await expect(page.locator("#assignee-filter")).toHaveValue("alice");
+  await expect(pill(page).locator(".daily-timer-speaker")).toHaveText("アリス");
+  await expect(pill(page).locator(".daily-timer-lap-time")).toHaveText(
+    /^0:3\d$/,
+  );
+  await expect(round).toHaveText(/^話した 0\//);
+  await expect(round).not.toContainText("アリス");
+  // もう一度再読み込みしても、アリスのまま続く。
+  await page.reload();
+  await expect(page.locator("#assignee-filter")).toHaveValue("alice");
+  await expect(round).toHaveText(/^話した 0\//);
+
+  // 「全員」へ戻すと、アリスを話したに数える。
+  await page
+    .locator("#assignee-filter")
+    .evaluate((select: HTMLSelectElement) => {
+      select.value = "";
+      select.dispatchEvent(new Event("change"));
+    });
+  await expect(page.locator("#assignee-filter")).toHaveValue("");
   await expect(round).toHaveText(/^(話した 1\/\d+|全員話しました 1\/1)/);
   await expect(round).not.toContainText("アリス");
   await expect(pill(page)).toHaveAttribute("aria-label", /。(話した|全員)/);
-  // もう一度再読み込みしても記録は続く。
+  // 再読み込みしても記録は続き、計っていても「全員」は「全員」のまま。
   await page.reload();
   await expect(round).toHaveText(/^(話した 1\/\d+|全員話しました 1\/1)/);
+  await expect(page.locator("#assignee-filter")).toHaveValue("");
 
   await page.locator("#board").focus();
   await page.keyboard.press("d");

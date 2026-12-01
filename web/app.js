@@ -85,6 +85,8 @@ let state = clone(initial),
   dailyTimerModule = null,
   dailyTimerTick = null,
   dailyTimerOverAnnounced = false,
+  // 再読み込みで戻した計測の「話している人」を、次の絞り込みの同期で選び直す（#148）。null は戻すものなし。
+  dailySpeakerToRestore = null,
   unestimatedObserver = null;
 function valid(s) {
   return (
@@ -2011,8 +2013,15 @@ function beginConnection() {
   render();
 }
 function syncAssigneeFilter() {
-  const select = $("#assignee-filter"),
-    chosen = select.value;
+  const select = $("#assignee-filter");
+  // D で計っている間は、再読み込み・接続し直しで絞り込みが「全員」に戻っても話している人を
+  // 選び直す（#148）。戻さないと、話している途中の人が送られた（話し終えた）扱いになる。
+  let chosen = select.value;
+  if (dailySpeakerToRestore !== null) {
+    chosen = dailySpeakerToRestore;
+    dailySpeakerToRestore = null;
+  } else if (select.disabled && dailyTimer?.speaker)
+    chosen = dailyTimer.speaker;
   select.disabled = false;
   const users = new Map(
     [
@@ -2038,10 +2047,8 @@ function syncAssigneeFilter() {
           return `<option value="${UNASSIGNED}" data-symbol="○"${h ? ` data-hours="${esc(h)}"` : ""}>未割り当て</option>`;
         })()
       : "");
-  if (select.innerHTML !== html) {
-    select.innerHTML = html;
-    select.value = chosen;
-  }
+  if (select.innerHTML !== html) select.innerHTML = html;
+  if (select.value !== chosen) select.value = chosen;
 }
 // Session-only viewport state. Keys are stamped on rendered DOM, so a scope
 // change cannot accidentally save the old cell position under the new scope.
@@ -6289,6 +6296,11 @@ void import("./daily-timer.js")
     }
     // 読み込んだ時点で枠を超えていれば、もう一度は知らせない。
     dailyTimerOverAnnounced = now - dailyTimer.start >= module.DAILY_LIMIT_MS;
+    // 話している人を絞り込みに戻す（#148）。ボードがまだなら最初の同期で、読めていれば今描き直す。
+    if (dailyTimer.speaker) {
+      dailySpeakerToRestore = dailyTimer.speaker;
+      if (adapter) render();
+    }
     startDailyTimerTick();
     paintDailyTimer();
   })
@@ -6326,11 +6338,12 @@ function paintDailyTimer() {
     return;
   }
   const now = Date.now();
-  const next = dailyTimerModule.withSpeaker(
-    dailyTimer,
-    $("#assignee-filter").value,
-    now,
-  );
+  // 絞り込みが使えない間（読み込み中・接続し直し中）と、戻す前の「全員」は話す人の交代に数えない（#148）。
+  const select = $("#assignee-filter"),
+    settled = !select.disabled && dailySpeakerToRestore === null;
+  const next = settled
+    ? dailyTimerModule.withSpeaker(dailyTimer, select.value, now)
+    : dailyTimer;
   if (next !== dailyTimer) {
     dailyTimer = next;
     saveDailyTimer();
@@ -6372,6 +6385,7 @@ function toggleDailyTimer() {
         dailyPeople(),
       );
     dailyTimer = null;
+    dailySpeakerToRestore = null;
     clearInterval(dailyTimerTick);
     dailyTimerTick = null;
     saveDailyTimer();
