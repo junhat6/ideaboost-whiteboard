@@ -518,10 +518,7 @@ const SPRINT_SCHOOL_DAYS = 6,
 function validDailyHours(value) {
   const n = Number(value);
   return (
-    String(value ?? "").trim() !== "" &&
-    Number.isFinite(n) &&
-    n > 0 &&
-    n <= 24
+    String(value ?? "").trim() !== "" && Number.isFinite(n) && n > 0 && n <= 24
   );
 }
 function plannedDailyHours() {
@@ -7019,6 +7016,7 @@ async function openSprintReview() {
   $("#sprint-review-copy-board").disabled = !lanes;
   $("#sprint-review-copy-pbis").disabled = !lanes;
   $("#sprint-review-copy-goals").disabled = !lanes;
+  $("#sprint-review-copy-remaining").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
   const model = reviewModel;
@@ -7117,7 +7115,7 @@ $("#sprint-review-copy").onclick = async () => {
     delete status.dataset.state;
   }, 4000);
 };
-// ボード（#118）・ベロシティの推移（#125）・PBI 一覧（#137）・デモゴール（#154）を 1 枚の画像でコピーする。
+// ボード（#118）・ベロシティの推移（#125）・PBI 一覧（#137）・デモゴール（#154）・残ったタスク（#155）を 1 枚の画像でコピーする。
 // ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。
 function copyReviewImage(model, image, done) {
   const status = $("#sprint-review-status");
@@ -7189,6 +7187,15 @@ $("#sprint-review-copy-goals").onclick = () => {
     reviewModel,
     reviewModule.goalImageSvg(reviewModel),
     "デモゴールを画像でコピーしました。スライドに貼り付けられます。",
+  );
+};
+// 残ったタスクと理由（#155）は、まとめの Markdown と同じ model と、画面で記入した理由から描く（通信しない）。
+$("#sprint-review-copy-remaining").onclick = () => {
+  if (!reviewModule || !reviewModel) return;
+  copyReviewImage(
+    reviewModel,
+    reviewModule.remainingImageSvg(reviewModel, reviewNotes.reasons),
+    "残ったタスクを画像でコピーしました。スライドに貼り付けられます。",
   );
 };
 $("#about").onclick = () => {

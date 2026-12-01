@@ -1110,3 +1110,74 @@ test("goal image is reachable by keyboard and copies every listed PBI's goal as 
   await expect(status).toHaveAttribute("data-state", "error");
   await expect(status).not.toContainText("コピーしました");
 });
+
+// 残ったタスクと理由を 1 枚の表画像でコピーする（#155）。キーボードで届き、画面で記入した理由を
+// そのまま、未記入は「（記入）」で 16:9 の PNG に描く。拒否されたら成功と出さない。
+test("remaining-task image is reachable by keyboard and carries the reasons written on screen", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob: Blob) => {
+      if (blob.type.startsWith("image/svg"))
+        (window as any).remainingSvg = blob.text();
+      return create(blob);
+    };
+  });
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  const reasons = dialog.locator("[data-review-reason]");
+  // 6 PBI × 13 件の残りは 1 枚に入らないので、切った件数も確かめる。
+  const count = 6 * 13;
+  await expect(reasons).toHaveCount(count);
+  await reasons.first().fill("レビュー待ちで止まった");
+  const copy = dialog.getByRole("button", {
+    name: "残ったタスクを画像でコピー",
+  });
+  await expect(copy).toBeEnabled();
+  // 画像コピーの並び（… → デモゴール → 残ったタスク）を Tab でたどって届く。
+  await dialog
+    .getByRole("button", { name: "デモゴールを画像でコピー" })
+    .focus();
+  await page.keyboard.press("Tab");
+  await expect(copy).toBeFocused();
+  await page.keyboard.press("Enter");
+  const status = dialog.locator("#sprint-review-status");
+  await expect(status).toContainText("残ったタスクを画像でコピーしました");
+  await expect(status).toHaveAttribute("data-state", "done");
+  const image = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await item.getType("image/png"));
+    return {
+      types: item.types,
+      width: bitmap.width,
+      height: bitmap.height,
+      svg: (await (window as any).remainingSvg) as string,
+    };
+  });
+  expect(image.types).toContain("image/png");
+  expect([image.width, image.height]).toEqual([3200, 1800]);
+  expect(image.svg).toContain(">レビュー待ちで止まった<");
+  expect(image.svg).toContain(">（記入）<");
+  const drawn = [...image.svg.matchAll(/data-remaining-task=/g)].length;
+  const hidden = Number(
+    image.svg.match(/data-remaining-hidden="">ほか (\d+)件/)?.[1],
+  );
+  expect(hidden).toBeGreaterThan(0);
+  expect(drawn + hidden).toBe(count);
+  expect(f.posts()).toBe(before);
+
+  await page.evaluate(() => {
+    navigator.clipboard.write = () =>
+      Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await page.keyboard.press("Enter");
+  await expect(status).toContainText("画像をコピーできませんでした");
+  await expect(status).toHaveAttribute("data-state", "error");
+  await expect(status).not.toContainText("コピーしました");
+});
