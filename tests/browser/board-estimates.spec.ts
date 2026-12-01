@@ -329,3 +329,66 @@ test("SP の入力欄に終わった Sprint の完了 PBI を SP ごとの見本
   await expect.poll(() => f.writes.length).toBe(1);
   expect(f.writes[0]).toMatchObject({ storyPoints: 2 });
 });
+
+// 詳細の SP 選択の見本（#172）。今後守る契約: ボードの入力欄と同じ見本を詳細の SP 選択の下に並べ、
+// 選んでいる値の行に印を付ける。開いている PBI 自身は出さない。読めなくても選択・保存はそのまま使える。
+test("詳細の SP 選択にも終わった Sprint の見本を並べ、選んだ値に印を付け、読めなくても保存できる", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  f.velocity.json = {
+    ok: true,
+    sprints: [
+      {
+        number: 9,
+        title: "Sprint 9",
+        velocity: 8,
+        pbis: 3,
+        unpointed: 0,
+        examples: [
+          { number: 2, title: "開いている PBI 自身", points: 3 },
+          { number: 41, title: "ログイン画面を作る", points: 3 },
+          { number: 42, title: "通知を送る", points: 5 },
+        ],
+      },
+    ],
+  };
+  const examples = page.locator("#detail-point-examples");
+  const choice = (name: string) =>
+    page
+      .locator("#story-point-choices")
+      .getByRole("button", { name, exact: true });
+  await page.locator('.pbi-title[data-pbi="p1"]').click();
+  await expect(page.locator("#story-point-editor")).toBeVisible();
+  await expect(examples.locator("li")).toHaveText([
+    "3#41 ログイン画面を作る（Sprint 9）",
+    "5#42 通知を送る（Sprint 9）",
+  ]);
+  await expect(examples).not.toContainText("開いている PBI 自身");
+  // いまの値（3）の行に印が付き、選び直すと印も移る。
+  await expect(examples.locator('li[aria-current="true"]')).toHaveAttribute(
+    "data-points",
+    "3",
+  );
+  await choice("5").click();
+  await expect(examples.locator('li[aria-current="true"]')).toHaveAttribute(
+    "data-points",
+    "5",
+  );
+  await expect.poll(() => f.writes.length).toBe(1);
+  expect(f.writes[0]).toMatchObject({ storyPoints: 5 });
+  await choice("8").click();
+  await expect(examples.locator('li[aria-current="true"]')).toHaveCount(0);
+  await expect.poll(() => f.writes.length).toBe(2);
+
+  // 読めない（503）ときは「読めません」とだけ出し、選択・保存はそのまま使える。
+  await page.reload();
+  f.velocity.status = 503;
+  f.velocity.json = { error: "story_points_unavailable" };
+  await page.locator('.pbi-title[data-pbi="p0"]').click();
+  await expect(examples).toContainText("見本を読めません");
+  await expect(examples.locator("li")).toHaveCount(0);
+  await choice("2").click();
+  await expect.poll(() => f.writes.length).toBe(3);
+  expect(f.writes[2]).toMatchObject({ storyPoints: 2 });
+});
