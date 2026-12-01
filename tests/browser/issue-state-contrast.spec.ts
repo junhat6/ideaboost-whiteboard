@@ -237,11 +237,11 @@ for (const theme of ["light", "dark"] as const)
       [],
     );
     expect(
-      requests
-        .slice(initialRequestCount)
-        .filter(
-          (request) =>
-            !/^GET \/api\/issues\/\d+\/(comments|pull-requests)$/.test(request),
-        ),
+      requests.slice(initialRequestCount).filter(
+        (request) =>
+          !/^GET \/api\/issues\/\d+\/(comments|pull-requests)$/.test(request) &&
+          // 詳細の Sprint 選択の候補（#186）。詳細を開いたときだけの後読み。
+          request !== "GET /api/milestones",
+      ),
     ).toEqual([]);
   });

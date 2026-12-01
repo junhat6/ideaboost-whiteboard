@@ -10,6 +10,7 @@ import {
   remainingImageSvg,
   reflectionImageSvg,
   carriedChange,
+  demoGoals,
   restoreNotes,
   reviewHtml,
   reviewMarkdown,
@@ -1096,6 +1097,122 @@ test("goal image fits six PBIs on one 16:9 slide, marks missing goals and cuts l
     }),
   ).markup;
   assert.doesNotMatch(short, /data-goal-cut/);
+});
+
+// デモゴールに受け入れ条件も並べる（#185）: 体験と受け入れ条件の両方があれば小見出し付きで両方、
+// 片方だけ（または片方が空）なら今までどおり 1 つだけ。チェックは ✓ / □ で Markdown・HTML・画像にそろえる。
+// goalSections の代わりに「## 見出し」で区切るだけの架空の読み手を渡す（本文の読み方は browser 試験で見る）。
+const sectionsOf = (body: string) =>
+  body
+    .split(/^## /m)
+    .slice(1)
+    .map((chunk) => {
+      const [name, ...rest] = chunk.split("\n");
+      return { name: name.trim(), text: rest.join("\n").trim() };
+    });
+const firstSection = (body: string) => sectionsOf(body)[0]?.text ?? "";
+
+test("demo goals list experience and acceptance criteria together with check marks in every copy", () => {
+  const lanes = [
+    lane("p1", 1, {
+      body: "## ユーザーに提供する体験\n- 一覧で見られる\n\n## 受け入れ条件\n- [x] 絞り込める\n- [ ] 並べ替えられる\n  - [X] 入れ子も読める",
+    }),
+    lane("p2", 2, { body: "## 受け入れ条件\n- [ ] 保存できる" }),
+    lane("p3", 3, { body: "## ユーザーに提供する体験\n- 体験だけ" }),
+    lane("p4", 4, { body: "## デモゴール\n見せる\n## 受け入れ条件\n" }),
+    lane("p5", 5, { body: "本文だけ" }),
+  ];
+  const m = reviewModel({
+    lanes,
+    tasks: [],
+    points: () => 3,
+    goal: firstSection,
+    goalSections: sectionsOf,
+  });
+  assert.deepEqual(
+    m.pbis.map((p) => p.goals.map((g) => g.heading)),
+    [["ユーザーに提供する体験", "受け入れ条件"], [""], [""], [""], []],
+  );
+  // 節を渡さない呼び出し（従来）は goal の 1 つだけ。
+  assert.deepEqual(demoGoals("体験", undefined), [
+    { heading: "", text: "体験" },
+  ]);
+  assert.deepEqual(demoGoals("", undefined), []);
+
+  const md = reviewMarkdown(m);
+  assert.ok(
+    md.includes(
+      "#### #1 PBI 1（3 SP）\n\n##### ユーザーに提供する体験\n\n- 一覧で見られる\n\n##### 受け入れ条件\n\n- ✓ 絞り込める\n- □ 並べ替えられる\n  - ✓ 入れ子も読める\n\n",
+    ),
+    md,
+  );
+  // 片方だけなら小見出しを足さない（チェックの記号だけそろえる）。
+  assert.ok(md.includes("#### #2 PBI 2（3 SP）\n\n- □ 保存できる\n\n"), md);
+  assert.ok(md.includes("#### #3 PBI 3（3 SP）\n\n- 体験だけ\n\n"), md);
+  assert.ok(md.includes("#### #4 PBI 4（3 SP）\n\n見せる\n\n"), md);
+  assert.equal(md.match(/^##### /gm)?.length, 2);
+
+  const html = reviewHtml(m);
+  assert.ok(
+    html.includes(
+      "<h5>ユーザーに提供する体験</h5><p>- 一覧で見られる</p><h5>受け入れ条件</h5><p>✓ 絞り込める<br>□ 並べ替えられる<br>  ✓ 入れ子も読める</p>",
+    ),
+    html,
+  );
+  assert.ok(html.includes("<p>□ 保存できる</p>"), html);
+
+  const { markup } = goalImageSvg(m);
+  const card = (i: number) =>
+    markup.split(`data-goal-card="${i}"`)[1].split("</g>")[0];
+  const read = (c: string) =>
+    [...c.matchAll(/data-goal-(subheading|line)="">([^<]*)</g)].map(
+      ([, kind, t]) => `${kind === "subheading" ? "H" : "-"} ${t}`,
+    );
+  assert.deepEqual(read(card(0)), [
+    "H 【ユーザーに提供する体験】",
+    "- ・一覧で見られる",
+    "H 【受け入れ条件】",
+    "- ✓ 絞り込める",
+    "- □ 並べ替えられる",
+    "- ✓ 入れ子も読める",
+  ]);
+  assert.match(card(0), /font-weight="700"[^>]*data-goal-subheading/);
+  assert.deepEqual(read(card(1)), ["- □ 保存できる"]);
+  assert.match(card(4), /data-goal="none"/);
+});
+
+test("goal image keeps six PBIs with both sections in 1600x900 and never ends a cut card on a subheading", () => {
+  // 6 PBI（3 段）のカードは 6 行。体験 4 行 + 見出し 2 行で、6 行目が受け入れ条件の見出しになる。
+  const experience = Array.from(
+    { length: 4 },
+    (_, i) => `- 体験その${i + 1}`,
+  ).join("\n");
+  const body = `## ユーザーに提供する体験\n${experience}\n## 受け入れ条件\n- [ ] 条件1\n- [x] 条件2`;
+  const lanes = Array.from({ length: 6 }, (_, i) =>
+    lane(`p${i + 1}`, i + 1, i === 2 ? { body } : {}),
+  );
+  const m = reviewModel({
+    lanes,
+    tasks: [],
+    points: () => 3,
+    goal: firstSection,
+    goalSections: sectionsOf,
+  });
+  const { markup, width, height } = goalImageSvg(m);
+  assert.equal(width, 1600);
+  assert.equal(height, 900);
+  const card3 = markup.split('data-goal-card="2"')[1].split("</g>")[0];
+  assert.match(card3, /data-cut="true"/);
+  const lines = [
+    ...card3.matchAll(/data-goal-(?:subheading|line)="">([^<]*)</g),
+  ].map((x) => x[1]);
+  assert.equal(lines.length, 6);
+  assert.equal(lines.at(-1), "…");
+  assert.doesNotMatch(card3, /【受け入れ条件】/);
+  assert.match(
+    markup,
+    /data-goal-cut="">「…」で切った PBI（#3）は、本文に続きがあります</,
+  );
 });
 
 test("remaining-task image uses the written reasons, reads （記入） when empty, says なし for zero and counts cut rows", () => {

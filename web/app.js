@@ -33,6 +33,11 @@ const initial = { lanes: [], tasks: [] };
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const $ = (s) => document.querySelector(s);
 let toolbarSelects = null;
+// 詳細の Sprint 選択（#186）の候補の使い回し。
+let milestoneOptions = null,
+  milestoneOptionsAt = 0,
+  milestoneOptionsError = "",
+  milestoneOptionsLoading = null;
 const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -729,8 +734,19 @@ function applyPicker() {
 function issue(kind, id) {
   return (kind === "PBI" ? state.lanes : state.tasks).find((t) => t.id === id);
 }
-function goal(body) {
-  const clean = body.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+// PBI 本文から Demo goal の見出しの節を取り出す（コードフェンスとコメントの中は見ない）。
+// 同じ見出しが複数あれば本文の順につなぐ。ボードの goal() とレビュー用まとめ（#185）が同じ読み方をするため。
+const GOAL_HEADINGS = [
+  "ユーザーに提供する体験",
+  "受け入れ条件・デモ確認内容",
+  "受け入れ条件",
+  "デモゴール",
+  "提供したい体験",
+  "Demo goal",
+  "デモのゴール",
+];
+function goalSections(body) {
+  const clean = String(body ?? "").replace(/<!--[\s\S]*?(?:-->|$)/g, "");
   let fence = null,
     sections = [],
     current = null;
@@ -751,17 +767,7 @@ function goal(body) {
     if (h) {
       if (current && h[1].length <= current.level) current = null;
       const name = h[2].trim();
-      if (
-        [
-          "ユーザーに提供する体験",
-          "受け入れ条件・デモ確認内容",
-          "受け入れ条件",
-          "デモゴール",
-          "提供したい体験",
-          "Demo goal",
-          "デモのゴール",
-        ].includes(name)
-      ) {
+      if (GOAL_HEADINGS.includes(name)) {
         current = { name, level: h[1].length, lines: [] };
         sections.push(current);
         continue;
@@ -769,23 +775,24 @@ function goal(body) {
     }
     if (current) current.lines.push(line);
   }
-  for (const name of [
-    "ユーザーに提供する体験",
-    "受け入れ条件・デモ確認内容",
-    "受け入れ条件",
-    "デモゴール",
-    "提供したい体験",
-    "Demo goal",
-    "デモのゴール",
-  ]) {
+  return GOAL_HEADINGS.flatMap((name) => {
     const matches = sections.filter((s) => s.name === name);
-    if (matches.length)
-      return matches
-        .map((s) => s.lines.join("\n").trim())
-        .filter(Boolean)
-        .join("\n\n");
-  }
-  return "";
+    return matches.length
+      ? [
+          {
+            name,
+            text: matches
+              .map((s) => s.lines.join("\n").trim())
+              .filter(Boolean)
+              .join("\n\n"),
+          },
+        ]
+      : [];
+  });
+}
+// ボードの Demo goal 欄: 見出しの優先順で最初に見つかった 1 節（空でも見出しがあればそれ）。
+function goal(body) {
+  return goalSections(body)[0]?.text ?? "";
 }
 // 受け入れ条件が未記入の PBI（#129）: リファインメントで「スプリントに入れられる状態か」を
 // 6 行から見分けるため、goal() が節を取り出せない PBI の Demo goal 欄に「未記入」と出す。
@@ -3125,6 +3132,7 @@ function syncEditorControls() {
   renderPointsChoices();
   renderHoursInput();
   renderParentEditor();
+  renderMilestoneEditor();
   renderIssueState();
 }
 // 親 PBI の付け替え（#65）。タスクの詳細で、表示中の Sprint の PBI から親を選び直す。
@@ -3277,6 +3285,179 @@ async function moveParent() {
 }
 $("#parent-select").addEventListener("change", renderParentEditor);
 $("#parent-move").addEventListener("click", () => void moveParent());
+// Sprint（milestone）の付け替え（#186）。PBI・タスクの詳細で、開いた milestone か「なし」を選ぶ。
+// 正本は GitHub の milestone。前提は開いたときの milestone 番号で、サーバーが送る直前にも照合する。
+// 保存は他の項目と同じ Issue 別の保存 job（DO 経由・自動再送なし）を通す。候補は詳細を開いたときに
+// 後読みし、5 分使い回す（ボードの読み取りに足さない）。表示範囲・バーンダウン・まとめは次の再取得で変わる。
+function loadMilestoneOptions(force = false) {
+  const source = adapter;
+  if (!source || typeof source.loadMilestones !== "function") return;
+  if (milestoneOptionsLoading) return;
+  const age = Date.now() - milestoneOptionsAt;
+  // 成功は 5 分、失敗は 1 分使い回す。失敗の直後に描き直しから読み直しを重ねない
+  // （公開モードでは共有の読み取り枠を使い切り、他の人のボードまで 429 にするため）。
+  if (!force && age < (milestoneOptions ? 300000 : 60000)) return;
+  const run = {};
+  milestoneOptionsLoading = run;
+  void (async () => {
+    try {
+      const list = await source.loadMilestones();
+      if (source !== adapter || milestoneOptionsLoading !== run) return;
+      milestoneOptions = list;
+      milestoneOptionsError = "";
+    } catch (error) {
+      if (source !== adapter || milestoneOptionsLoading !== run) return;
+      milestoneOptions = null;
+      milestoneOptionsError =
+        error?.message || "Sprint の一覧を読み込めません。";
+    } finally {
+      if (milestoneOptionsLoading === run) {
+        milestoneOptionsAt = Date.now();
+        milestoneOptionsLoading = null;
+        if (source === adapter) renderMilestoneEditor();
+      }
+    }
+  })();
+}
+function milestoneEditorState() {
+  if (
+    !editing ||
+    !adapter ||
+    typeof adapter.saveIssue !== "function" ||
+    typeof adapter.loadMilestones !== "function"
+  )
+    return null;
+  const t = issue(editing.kind, editing.id);
+  if (!t || !Number.isSafeInteger(t.number)) return null;
+  const m = t.milestone;
+  return {
+    item: t,
+    current: m && Number.isSafeInteger(m.number) && m.number > 0 ? m : null,
+    // 読めた形でなければ、なしと決めつけない（送らない）。
+    unknown: m !== null && !(m && Number.isSafeInteger(m.number)),
+  };
+}
+function milestoneMoveBlocked(view) {
+  return (
+    !view ||
+    view.unknown ||
+    viewOnly() ||
+    pending ||
+    scopeSwitchPending ||
+    snapshotPending ||
+    saveBlocked ||
+    issueSaves.has(view.item.id) ||
+    editMode ||
+    composing ||
+    editorBusy ||
+    !!editorOutcome ||
+    detailUnavailable ||
+    !milestoneOptions
+  );
+}
+function renderMilestoneEditor() {
+  const view = milestoneEditorState();
+  const root = $("#milestone-editor");
+  root.hidden = !view || viewOnly();
+  if (root.hidden) return;
+  loadMilestoneOptions();
+  const select = $("#milestone-select"),
+    note = $("#milestone-note");
+  const choices = milestoneOptions || [];
+  const currentValue = view.current ? String(view.current.number) : "";
+  const key = JSON.stringify([
+    view.item.id,
+    currentValue,
+    view.current?.title ?? null,
+    !!milestoneOptions,
+    choices.map((m) => [m.number, m.title]),
+  ]);
+  if (select.dataset.key !== key) {
+    // 候補か今の Sprint が変わったときだけ作り直す（選びかけの値を描き直しで消さない）。
+    const chosen = select.dataset.key ? select.value : currentValue;
+    select.dataset.key = key;
+    const here = (n) => (n === view.current?.number ? "（いま）" : "");
+    const options = [
+      new Option(`Sprint なし${view.current ? "" : "（いま）"}`, ""),
+      ...choices.map(
+        (m) => new Option(`${m.title}${here(m.number)}`, String(m.number)),
+      ),
+    ];
+    // いまの milestone が閉じている（候補に無い）ときは、見えるように出すが選べない。
+    if (
+      view.current &&
+      !choices.some((m) => m.number === view.current.number)
+    ) {
+      const closed = new Option(
+        `${view.current.title || "#" + view.current.number}（いま・閉じた Sprint）`,
+        currentValue,
+      );
+      closed.disabled = true;
+      options.splice(1, 0, closed);
+    }
+    select.replaceChildren(...options);
+    select.value = [...select.options].some(
+      (o) => o.value === chosen && !o.disabled,
+    )
+      ? chosen
+      : currentValue;
+  }
+  select.title = select.selectedOptions[0]?.textContent || "";
+  select.disabled = view.unknown || !milestoneOptions;
+  $("#milestone-move").disabled =
+    milestoneMoveBlocked(view) || select.value === currentValue;
+  note.textContent = view.unknown
+    ? "Sprint を確認できません。「最新を取得」で読み直してください。"
+    : !milestoneOptions
+      ? milestoneOptionsError ||
+        (milestoneOptionsLoading ? "Sprint の一覧を読み込み中です。" : "")
+      : editMode || composing
+        ? "本文・タイトルなどの変更を保存または取消してから変更してください。"
+        : issueSaves.has(view.item.id)
+          ? activeSave()?.phase === "posting"
+            ? "保存中です。"
+            : "前の保存の結果を確認してから変更してください。"
+          : "開いている Sprint から選びます。GitHub の milestone を書き換えます。";
+}
+async function moveMilestone() {
+  const view = milestoneEditorState();
+  if (milestoneMoveBlocked(view)) return;
+  const raw = $("#milestone-select").value;
+  const target = raw === "" ? null : Number(raw);
+  const chosen =
+    target === null
+      ? null
+      : (milestoneOptions || []).find((m) => m.number === target);
+  if (target !== null && !chosen) return;
+  if (target === (view.current?.number ?? null)) return;
+  const source = adapter,
+    item = { kind: editing.kind, id: editing.id };
+  const baseline = clone(view.item);
+  baseline.milestone = view.current ? clone(view.current) : null;
+  const draft = Object.fromEntries(
+    editorFields.map((key) => [key, fieldValue(baseline, key)]),
+  );
+  const label = `${issueLabel(view.item)} の Sprint`;
+  const name = chosen ? chosen.title : "Sprint なし";
+  announce(`${label}を ${name} へ変えています`);
+  const confirmed = await startIssueSave(
+    item,
+    baseline,
+    draft,
+    { milestone: target },
+    source,
+  );
+  if (source !== adapter) return;
+  // 失敗したら候補を読み直す（閉じた・消えた milestone を候補に残さない。自動再送ではない）。
+  if (!confirmed) loadMilestoneOptions(true);
+  announce(
+    confirmed
+      ? `${label}を ${name} にしました。ボードの表示範囲は次の再取得で変わります`
+      : `${label}の変更結果を確認してください。自動再送はしません。`,
+  );
+}
+$("#milestone-select").addEventListener("change", renderMilestoneEditor);
+$("#milestone-move").addEventListener("click", () => void moveMilestone());
 function canCloseIssue() {
   const job = activeSave();
   return !!(
@@ -7427,6 +7608,7 @@ async function openSprintReview() {
     tasks: state.tasks,
     points: reviewStoryPoints,
     goal,
+    goalSections,
     ...sprint,
     at: fetched || "",
     hours: reviewHours(),
@@ -7824,6 +8006,7 @@ document
 window.Whiteboard = {
   statusColumn,
   goal,
+  goalSections,
   getSnapshot: () => clone(state),
   /** PBI の番号・題・状態だけ（付箋の棚が描くたびにボード全体を複製しないため）。 */
   pbiLanes: () =>
@@ -7879,6 +8062,11 @@ window.Whiteboard = {
       typeof next.saveIssue !== "function"
     )
       throw new Error("load/saveIssueが必要です");
+    // 前の接続先の Sprint 候補を使い回さない（#186）。
+    milestoneOptions = null;
+    milestoneOptionsAt = 0;
+    milestoneOptionsError = "";
+    milestoneOptionsLoading = null;
     pending = true;
     loading = true;
     let snapshot;

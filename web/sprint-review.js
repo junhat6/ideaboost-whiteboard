@@ -11,6 +11,58 @@
 // Sprint 中の停滞（#151）はバーンダウンの記録でだけ数え、反省の先頭に並べる（表示中の PBI の下のタスクだけ）。
 // デイリーの時間（#156）は D で止めたときに残した記録を、日ごとの長さと 15 分超過の回数で反省に並べる（名前は無い）。
 // Sprint の目標（#122）は現在 Sprint の milestone の説明（#119 と同じ原文）を写すだけで、要約・推測はしない。
+// デモゴール（#185）は PBI 本文に体験と受け入れ条件の両方の見出しがあれば両方を小見出し付きで並べ、
+// 受け入れ条件のチェック（- [x] / - [ ]）は ✓ / □ で Markdown・画面・画像にそろえる。
+
+// 体験に当たる見出しと受け入れ条件に当たる見出し（ボードの goal() と同じ名前。優先順もそろえる）。
+const EXPERIENCE_HEADINGS = [
+  "ユーザーに提供する体験",
+  "デモゴール",
+  "提供したい体験",
+  "Demo goal",
+  "デモのゴール",
+];
+const CRITERIA_HEADINGS = ["受け入れ条件・デモ確認内容", "受け入れ条件"];
+/**
+ * まとめに出すデモゴールの節。両方あれば [体験, 受け入れ条件]（heading は本文の見出しの原文）。
+ * 片方だけ・節を読めないときは今までどおり goal の 1 つだけ（heading は空）で、小見出しを足さない。
+ * @param {string} single goal(body) の結果
+ * @param {{name: string, text: string}[]|undefined} sections goalSections(body) の結果
+ * @returns {{heading: string, text: string}[]}
+ */
+export function demoGoals(single, sections) {
+  const first = (names) =>
+    names
+      .map((name) => (sections || []).find((s) => s.name === name))
+      .find((s) => s && s.text);
+  const experience = first(EXPERIENCE_HEADINGS),
+    criteria = first(CRITERIA_HEADINGS);
+  if (experience && criteria)
+    return [
+      { heading: experience.name, text: experience.text },
+      { heading: criteria.name, text: criteria.text },
+    ];
+  return single ? [{ heading: "", text: single }] : [];
+}
+// チェックリストの行（- [x] / - [ ]）。記号の前の字下げと箇条の記号は保つ。
+const CHECK_LINE = /^(\s*)([-*+])\s+\[([ xX])\](?=\s)\s*/;
+const CHECK_DONE = "✓",
+  CHECK_OPEN = "□";
+const checkMark = (x) => (x.trim() ? CHECK_DONE : CHECK_OPEN);
+// Markdown 用: 「- [x] 文」を「- ✓ 文」に（リストのまま貼れるように箇条の記号は残す）。
+const markdownChecks = (text) =>
+  String(text ?? "")
+    .split("\n")
+    .map((l) =>
+      l.replace(CHECK_LINE, (_, sp, b, x) => `${sp}${b} ${checkMark(x)} `),
+    )
+    .join("\n");
+// 画面・スライド用 HTML: 「- [x] 文」を「✓ 文」に（箇条の記号は ✓ / □ が代わりになる）。
+const plainChecks = (text) =>
+  String(text ?? "")
+    .split("\n")
+    .map((l) => l.replace(CHECK_LINE, (_, sp, b, x) => `${sp}${checkMark(x)} `))
+    .join("\n");
 
 const canceled = (t) =>
   t.status === "見送り" ||
@@ -45,7 +97,8 @@ const people = (t) =>
  * sprintGoal は現在 Sprint の目標（milestone の説明の原文）。null は「現在 Sprint だが説明が空」、
  * 渡さない（過去の Sprint・現在 Sprint なし・サンプル表示）ときは節ごと出さない（未記入と断定しない）。
  * @param {{lanes: any[], tasks: any[], points: (lane: any) => number|null|undefined,
- *   goal: (body: string) => string, sprint?: string, period?: string, at?: string, since?: string,
+ *   goal: (body: string) => string, goalSections?: (body: string) => {name: string, text: string}[],
+ *   sprint?: string, period?: string, at?: string, since?: string,
  *   entered?: {ids: string[], planDay: string, baselineDay: string, baselineAt?: string, pbis?: {id: string, tasks: string[]}[]|null},
  *   sprintGoal?: string|null,
  *   left?: {items: {kind: "moved"|"cancelled"|"out", number: number|null, to?: string, transient?: boolean}[], planDay: string, baselineDay: string},
@@ -59,6 +112,7 @@ export function reviewModel({
   tasks,
   points,
   goal,
+  goalSections,
   sprint,
   period,
   at,
@@ -87,6 +141,10 @@ export function reviewModel({
       sp: finite(sp) ? sp : null,
       spUnknown: !finite(sp) && sp !== null,
       goal: goal(lane.body || ""),
+      goals: demoGoals(
+        goal(lane.body || ""),
+        goalSections ? goalSections(lane.body || "") : undefined,
+      ),
       hours: hours ? hours.lane(lane) || null : null,
       taskTotal: children.length,
       taskDone: children.filter(complete).length,
@@ -537,10 +595,12 @@ export function reviewMarkdown(
   out.push("", "### デモゴールと受け入れ基準", "");
   for (const p of m.pbis) {
     out.push(`#### ${ref(p.number)} ${p.title}（${spHeading(p)}）`, "");
-    out.push(
-      p.goal || "（PBI 本文に「ユーザーに提供する体験」がありません）",
-      "",
-    );
+    if (!p.goals.length)
+      out.push("（PBI 本文に「ユーザーに提供する体験」がありません）", "");
+    for (const g of p.goals) {
+      if (g.heading) out.push(`##### ${g.heading}`, "");
+      out.push(markdownChecks(g.text), "");
+    }
   }
   out.push("### 残ったタスク", "");
   if (!m.remainingTasks) out.push("なし", "");
@@ -639,7 +699,7 @@ export function reviewHtml(
   const goals = m.pbis
     .map(
       (p) =>
-        `<h4>${escHtml(`${ref(p.number)} ${p.title}（${spHeading(p)}）`)}</h4><p>${p.goal ? lines(p.goal) : "（PBI 本文に「ユーザーに提供する体験」がありません）"}</p>`,
+        `<h4>${escHtml(`${ref(p.number)} ${p.title}（${spHeading(p)}）`)}</h4>${p.goals.length ? p.goals.map((g) => `${g.heading ? `<h5>${escHtml(g.heading)}</h5>` : ""}<p>${lines(plainChecks(g.text))}</p>`).join("") : "<p>（PBI 本文に「ユーザーに提供する体験」がありません）</p>"}`,
     )
     .join("");
   const left = m.remainingTasks
@@ -936,11 +996,20 @@ export function renderReview(root, m, notes) {
         "section",
         { class: "review-goal" },
         el("h4", {}, `${ref(p.number)} ${p.title}`),
-        el(
-          "p",
-          { class: p.goal ? "" : "review-unset" },
-          p.goal || "PBI 本文に「ユーザーに提供する体験」がありません",
-        ),
+        ...(p.goals.length
+          ? p.goals.flatMap((g) => [
+              g.heading
+                ? el("h5", { class: "review-goal-heading" }, g.heading)
+                : null,
+              el("p", {}, plainChecks(g.text)),
+            ])
+          : [
+              el(
+                "p",
+                { class: "review-unset" },
+                "PBI 本文に「ユーザーに提供する体験」がありません",
+              ),
+            ]),
       ),
     ),
   );
@@ -1784,21 +1853,44 @@ export function pbiTableImageSvg(m) {
 export const GOAL_IMAGE_WIDTH = 1600;
 export const GOAL_IMAGE_HEIGHT = 900;
 const NO_GOAL = "（PBI 本文に「ユーザーに提供する体験」がありません）";
-// 箇条書きの記号（- * + と未完/完了のチェック）はスライドで読む「・」にそろえる。中身は変えない。
+// 箇条書きの記号（- * +）はスライドで読む「・」に、チェック（#185）は完了 ✓ / 未完 □ にそろえる。中身は変えない。
 const goalText = (s) =>
-  String(s ?? "")
+  plainChecks(s)
     .split("\n")
-    .map((l) => l.trim().replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "・"))
+    .map((l) => l.trim().replace(/^[-*+]\s+/, "・"))
     .filter(Boolean);
+// 行の末尾を「…」で終え、幅に収める。
+function ellipsis(line, width, size) {
+  const last = [...line];
+  let used = glyph("…", size) + last.reduce((w, ch) => w + glyph(ch, size), 0);
+  while (last.length && used > width) used -= glyph(last.pop(), size);
+  return last.join("") + "…";
+}
 // 段落ごとに折り返し、max 行を超えたら最後の行を「…」で終える。cut は切ったかどうか。
 function goalLines(text, width, size, max) {
   const all = goalText(text).flatMap((l) => wrap(l, width, size, Infinity));
   if (all.length <= max) return { lines: all, cut: false };
   const lines = all.slice(0, max);
-  const last = [...lines[max - 1]];
-  let used = glyph("…", size) + last.reduce((w, ch) => w + glyph(ch, size), 0);
-  while (last.length && used > width) used -= glyph(last.pop(), size);
-  lines[max - 1] = last.join("") + "…";
+  lines[max - 1] = ellipsis(lines[max - 1], width, size);
+  return { lines, cut: true };
+}
+// デモゴールのカードの行（#185）。小見出しのある節は「【見出し】」の行（太字）を前に置く。
+// 切るときに最後の行が小見出しだけになるなら、その行を「…」にして見出しだけを残さない。
+function goalCardLines(goals, width, size, max) {
+  const all = goals.flatMap((g) => [
+    ...(g.heading
+      ? [{ text: fit(`【${g.heading}】`, width, size).line, head: true }]
+      : []),
+    ...goalText(g.text)
+      .flatMap((l) => wrap(l, width, size, Infinity))
+      .map((text) => ({ text, head: false })),
+  ]);
+  if (all.length <= max) return { lines: all, cut: false };
+  const lines = all.slice(0, max),
+    last = lines[max - 1];
+  lines[max - 1] = last.head
+    ? { text: "…", head: false }
+    : { text: ellipsis(last.text, width, size), head: false };
   return { lines, cut: true };
 }
 
@@ -1851,12 +1943,12 @@ export function goalImageSvg(m) {
   m.pbis.forEach((p, i) => {
     const cx = pad + (i % cols) * (cardWidth + gap),
       cy = top + Math.floor(i / cols) * (cardHeight + gap);
-    const body = p.goal
-      ? goalLines(p.goal, textWidth, bodySize, maxLines)
-      : { lines: [NO_GOAL], cut: false };
+    const body = p.goals.length
+      ? goalCardLines(p.goals, textWidth, bodySize, maxLines)
+      : { lines: [{ text: NO_GOAL, head: false }], cut: false };
     if (body.cut) cut.push(ref(p.number));
     out.push(
-      `<g data-goal-card="${i}" data-number="${p.number ?? ""}" data-goal="${p.goal ? "set" : "none"}" data-cut="${body.cut}">`,
+      `<g data-goal-card="${i}" data-number="${p.number ?? ""}" data-goal="${p.goals.length ? "set" : "none"}" data-cut="${body.cut}">`,
       `<rect x="${cx}" y="${cy}" width="${cardWidth}" height="${cardHeight}" rx="8" fill="${boardPalette.lane}" stroke="${boardPalette.line}"/>`,
       text(
         cx + cardPad,
@@ -1876,10 +1968,10 @@ export function goalImageSvg(m) {
           cx + cardPad,
           cy + cardPad + headSize + 14 + lineHeight * (k + 1) - 8,
           bodySize,
-          400,
-          p.goal ? boardPalette.ink : boardPalette.muted,
-          l,
-          ' data-goal-line=""',
+          l.head ? 700 : 400,
+          p.goals.length ? boardPalette.ink : boardPalette.muted,
+          l.text,
+          l.head ? ' data-goal-subheading=""' : ' data-goal-line=""',
         ),
       ),
       "</g>",
