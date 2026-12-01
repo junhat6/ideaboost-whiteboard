@@ -4,7 +4,8 @@ import { setup } from "./fixtures";
 // デイリーの経過時間（D、#142）。今後守る契約: D（と時計ボタン）で計り始め・止め、画面の右下に
 // 経過を出す。A で人を送ると話している人の時間を 0:00 から並べ、15 分を超えると「超過」の
 // 文言を出す。同じタブの再読み込み・再描画・全画面の出入りで消えず、入力中・修飾キー付き・ダイアログ
-// 表示中は反応しない。GitHub へは書かず読み取りも増やさない。文言・境界の細部は tests/daily-timer.test.ts。
+// 表示中は反応しない。GitHub へは書かず読み取りも増やさない。10 秒以上話して送られた人を「話した」に
+// 数え、まだの人を 2 行目に並べる（#145）。文言・境界の細部は tests/daily-timer.test.ts。
 const pill = (page: Page) => page.locator("#daily-timer-display");
 
 async function ready(page: Page) {
@@ -46,7 +47,7 @@ test("D で計り始め、A で話す人の時間を並べ、再読み込みし�
     /^0:0\d$/,
   );
   await expect(pill(page).locator(".daily-timer-speaker")).not.toBeEmpty();
-  await expect(pill(page)).toHaveAttribute("aria-label", /、.+ 0:0\d$/);
+  await expect(pill(page)).toHaveAttribute("aria-label", /、.+ 0:0\d(。|$)/);
 
   // 同じタブの再読み込みでは続きから（0:00 に戻らない）。
   await page.waitForTimeout(1100);
@@ -57,7 +58,7 @@ test("D で計り始め、A で話す人の時間を並べ、再読み込みし�
   await page.locator("#board").focus();
   await page.keyboard.press("d");
   await expect(page.locator("#announcement")).toHaveText(
-    /^デイリー: \d+:\d\d で終了$/,
+    /^デイリー: \d+:\d\d で終了（話した \d+\/\d+ 人）$/,
   );
   await expect(pill(page)).toBeHidden();
   await expect(page.locator("#daily-timer")).toHaveAttribute(
@@ -114,5 +115,54 @@ test("15 分を超えたら「超過」を出し、全画面でも見え、入�
   // 時計ボタンでも止められる。
   await page.locator("#daily-timer").click();
   await expect(pill(page)).toBeHidden();
+  expect(f.posts()).toBe(0);
+});
+
+test("10 秒以上話して送られた人を「話した」に数え、まだの人を並べ、止めた通知に人数を添える（#145）", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  // 計り始める前は「話した」行を出さない。
+  await expect(pill(page)).toBeHidden();
+  await page.locator("#board").focus();
+  await page.keyboard.press("d");
+  const round = pill(page).locator(".daily-timer-round");
+  await expect(round).toHaveText(/^話した 0\/\d+ · まだ .*アリス/);
+  // 10 秒未満で通り過ぎた人は数えない。
+  await page.keyboard.press("a");
+  await expect(page.locator("#assignee-filter")).not.toHaveValue("");
+  await page.keyboard.press("Shift+A");
+  await expect(page.locator("#assignee-filter")).toHaveValue("");
+  await expect(round).toHaveText(/^話した 0\//);
+
+  // アリスが 30 秒話して送られた状態（10 秒を待たずに済むよう保存値から始める）。同じタブの
+  // 再読み込みでは絞り込みが「全員」に戻るので、アリスは送られたことになる。
+  await page.evaluate(() =>
+    sessionStorage.setItem(
+      "ideaboost-daily-timer",
+      JSON.stringify({
+        start: Date.now() - 60 * 1000,
+        speaker: "alice",
+        speakerStart: Date.now() - 30 * 1000,
+        spoken: {},
+      }),
+    ),
+  );
+  await page.reload();
+  await expect(round).toHaveText(/^(話した 1\/\d+|全員話しました 1\/1)/);
+  await expect(round).not.toContainText("アリス");
+  await expect(pill(page)).toHaveAttribute("aria-label", /。(話した|全員)/);
+  // もう一度再読み込みしても記録は続く。
+  await page.reload();
+  await expect(round).toHaveText(/^(話した 1\/\d+|全員話しました 1\/1)/);
+
+  await page.locator("#board").focus();
+  await page.keyboard.press("d");
+  await expect(page.locator("#announcement")).toHaveText(
+    /^デイリー: \d+:\d\d で終了（話した 1\/\d+ 人）$/,
+  );
+  // 止めると記録は消え、次に計り始めたら 0 から。
+  await page.keyboard.press("d");
+  await expect(round).toHaveText(/^話した 0\//);
   expect(f.posts()).toBe(0);
 });
