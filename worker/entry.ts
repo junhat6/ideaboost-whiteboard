@@ -71,6 +71,13 @@ export class IssueCoordinator extends DurableObject<Env> {
     // 付箋への Issue の結び付けの照合（ADR 019）。Worker の内部からだけ届く（外の経路は転送しない）。
     if (path === "/internal/note-issued" && request.method === "GET")
       return Response.json({ issued: await this.coordinator.issued() });
+    // 自分が投稿したコメント id（#184）。Worker の内部からだけ届く（外の経路は転送しない）。
+    if (path === "/internal/comments-owned" && request.method === "GET")
+      return Response.json({
+        ids: await this.coordinator.ownedComments(
+          request.headers.get("x-verified-user-id") ?? "",
+        ),
+      });
     const reader = this.env.MUTATIONS!.getByName(
       "engineer-first/idea-boost:board-reader",
     );

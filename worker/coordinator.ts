@@ -1,4 +1,4 @@
-import { validateComment } from "../server/comments.mjs";
+import { validateComment, validateCommentEdit } from "../server/comments.mjs";
 import { validateMutation } from "../server/github.mjs";
 import { validateNoteIssue, validatePbiTask } from "../server/note-issue.mjs";
 import { validateLaneMove } from "../server/lane-order.mjs";
@@ -6,6 +6,14 @@ import { validateLaneMove } from "../server/lane-order.mjs";
 const NOTE_ISSUE_PATH = /^\/api\/team-notes\/(n_[a-z0-9]{8,32})\/issue$/;
 /** PBI からの子タスク作成（ADR 025）。この DO は PBI ごとに 1 つ。1 つの PBI から何件でも作れる。 */
 const PBI_TASK_PATH = /^\/api\/issues\/([1-9]\d{0,8})\/tasks$/;
+/** 自分のコメントの編集（#184）。この DO は Issue ごとに 1 つ。 */
+const COMMENT_EDIT_PATH =
+  /^\/api\/issues\/[1-9]\d{0,8}\/comments\/([1-9]\d{0,14})$/;
+/** この Issue でボードから投稿したコメント id を、投稿者ごとに覚える上限（古いものから外す）。 */
+const OWNED_COMMENTS_MAX = 200;
+/** 匿名（public-temporary）は全員が同じ主体なので、投稿者として扱わない。 */
+const ANONYMOUS = "public-anonymous";
+const ownedKey = async (user: string) => "comments-by:" + (await digest(user));
 interface IssueReceipt {
   number: number;
   url: string;
@@ -74,6 +82,14 @@ export class MutationCoordinator {
   async issued(): Promise<IssueReceipt | null> {
     return (await this.storage.get<IssueReceipt>("issued")) ?? null;
   }
+  /**
+   * この利用者がボードからこの Issue へ投稿したコメント id（#184）。GitHub 上の投稿者は GitHub App なので、
+   * 「自分のコメント」は投稿時に DO が残した記録だけで決める。匿名には返さない。
+   */
+  async ownedComments(user: string): Promise<number[]> {
+    if (!user || user === ANONYMOUS) return [];
+    return (await this.storage.get<number[]>(await ownedKey(user))) ?? [];
+  }
   fetch(request: Request): Promise<Response> {
     if (this.waiting >= 32)
       return Promise.resolve(json("mutation_queue_full", 429));
@@ -96,12 +112,14 @@ export class MutationCoordinator {
     const path = new URL(request.url).pathname;
     const noteIssue = NOTE_ISSUE_PATH.exec(path);
     const pbiTask = PBI_TASK_PATH.exec(path);
+    const commentEdit = COMMENT_EDIT_PATH.exec(path);
     // 作成の受領（番号・URL）を requestId ごとに残す経路。
     const creates = !!(noteIssue || pbiTask);
     if (
       new URL(request.url).search ||
       request.method !== "POST" ||
       (!creates &&
+        !commentEdit &&
         !/^\/api\/issues\/[1-9]\d{0,8}(?:\/comments|\/position)?$/.test(path))
     )
       return json("not_found", 404);
@@ -128,6 +146,7 @@ export class MutationCoordinator {
         if (validateNoteIssue(data).noteId !== noteIssue[1])
           throw new Error("invalid_note");
       } else if (pbiTask) validatePbiTask(data, Number(pbiTask[1]));
+      else if (commentEdit) validateCommentEdit(data);
       else if (path.endsWith("/comments")) validateComment(data);
       else if (path.endsWith("/position")) validateLaneMove(data);
       else validateMutation(data);
@@ -136,6 +155,12 @@ export class MutationCoordinator {
         error instanceof Error ? error.message : "invalid_fields",
         400,
       );
+    }
+    // 自分がボードから投稿したコメントだけ直せる。記録が無ければ GitHub を呼ばずに止める。
+    if (commentEdit) {
+      if (user === ANONYMOUS) return json("sign_in_required", 401);
+      if (!(await this.ownedComments(user)).includes(Number(commentEdit[1])))
+        return json("comment_not_owned", 403);
     }
     const key = "request:" + (await digest(user + ":" + data.requestId));
     const hash = await digest(new URL(request.url).pathname + ":" + body);
@@ -230,7 +255,8 @@ export class MutationCoordinator {
         ...record,
         phase: "completed",
         status: response.status,
-        ...(response.ok && outcome.comment
+        // 編集の受領は残さない（受領の再確認は一覧の GET で行うため、投稿だけに限る）。
+        ...(response.ok && outcome.comment && !commentEdit
           ? {
               commentReceipt: {
                 id: outcome.comment.id,
@@ -255,6 +281,23 @@ export class MutationCoordinator {
       // 部分保存（Project への追加の失敗など）でも Issue はできているので、受領を残す。
       // 「この付箋の Issue」は付箋だけ。PBI からは何件でも作るので requestId ごとの受領だけ残す。
       if (noteIssue && issued) await tx.put("issued", issued);
+      // 投稿したコメントを投稿者の記録に足す（編集の可否はこの記録だけで決める、#184）。
+      if (
+        response.ok &&
+        !commentEdit &&
+        path.endsWith("/comments") &&
+        user !== ANONYMOUS &&
+        Number.isSafeInteger(outcome.comment?.id)
+      ) {
+        const owned = await tx.get<number[]>(await ownedKey(user));
+        await tx.put(
+          await ownedKey(user),
+          [
+            ...(owned ?? []).filter((id) => id !== outcome.comment!.id),
+            outcome.comment!.id,
+          ].slice(-OWNED_COMMENTS_MAX),
+        );
+      }
       await tx.delete("active");
     });
     return response;

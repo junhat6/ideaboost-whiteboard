@@ -23,6 +23,12 @@
     conflict: "他の更新と競合しました。最新を取得してから編集してください。",
     lane_order_changed:
       "同じ間に別の並べ替えがあり、優先順が想定と違います。「最新を取得」で確認してください。",
+    comment_not_owned:
+      "このコメントはあなたがボードから投稿したものではないため、ここでは直せません。",
+    comment_out_of_scope:
+      "このIssueのコメントとして見つかりません（削除された可能性があります）。最新を取得してください。",
+    comment_conflict:
+      "GitHub上でこのコメントが先に直されていました。一覧に最新の本文を出しました。",
     lane_at_edge: "表示中の PBI の端です。これ以上は動かせません。",
     lane_move_pbi_only: "優先順を動かせるのは PBI だけです。",
     lane_archived:
@@ -117,6 +123,8 @@
       e.ambiguous = !!data.ambiguous;
       e.latestBoard = data.board || null;
       e.latestIssue = data.issue || null;
+      // コメント編集の競合（#184）で GitHub 上の最新のコメント。
+      e.latestComment = data.comment || null;
       // 部分保存で済んでいない段の名前（PBI からのタスク作成、ADR 025）。
       e.failed = Array.isArray(data.failed) ? data.failed : [];
       throw e;
@@ -224,6 +232,18 @@
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ body, requestId }),
+          });
+        },
+        // 自分がボードから投稿したコメントを直す（#184）。Issue ごとの DO を通る。updatedAt は開いたときの値。
+        async editComment(number, id, body, updatedAt, requestId) {
+          if (!Number.isSafeInteger(id) || id < 1)
+            throw new Error(
+              "コメントを確認できません。最新を取得してください。",
+            );
+          return request(`/api/issues/${number}/comments/${id}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ body, requestId, updatedAt }),
           });
         },
         // PBI を親にした Task を作る（ADR 025）。PBI ごとの DO を通る。サーバーは GitHub を数回
