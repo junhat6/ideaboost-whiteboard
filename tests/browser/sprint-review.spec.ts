@@ -314,6 +314,12 @@ test("review summary adds tasks missing from the first-day record and ignores an
           baselineDay: "2026-10-28",
           baselineAt: "2026-10-28T01:00:00.000Z",
           ids: ["t0-0-1"],
+          // #176: 初日の記録で Sprint に作業が無かった PBI の候補。p0 の作業 #101 は 10/20 起票なので
+          // 途中で入れた PBI に数える。p1 の候補は作業がボードに無く起票日時を確かめられないので数えない。
+          pbis: [
+            { id: "p0", tasks: ["t0-0-1"] },
+            { id: "p1", tasks: ["missing"] },
+          ],
         },
         left: {
           planDay: "2026-10-28",
@@ -385,9 +391,15 @@ test("review summary adds tasks missing from the first-day record and ignores an
   const added = dialog.locator("#review-added");
   // 開始前（10/20）に起票した #101 も、初日の記録に無ければ途中で増えた作業。
   await expect(added).toContainText(
-    "途中で増えた作業 1件（PBI 0件・タスク 1件）",
+    "途中で増えた作業 2件（PBI 1件・タスク 1件・うち開始前に起票した PBI 1件）",
   );
   await expect(added).toContainText("開始前に起票して途中で入れた作業も含む");
+  await expect(added).toContainText(
+    "作業の無い PBI と、作業をすべて後から起票した PBI は含まない",
+  );
+  await expect(
+    added.getByRole("link", { name: "#1", exact: true }),
+  ).toHaveAttribute("href", f.board.lanes[0].url);
   await expect(
     added.getByRole("link", { name: "#101", exact: true }),
   ).toHaveAttribute("href", f.board.tasks[1].url);
@@ -447,7 +459,7 @@ test("review summary adds tasks missing from the first-day record and ignores an
     /### 反省\n\n#### Sprint 中の停滞（1件）\n\n- #101 .+ — 作業中 のまま 3 学校日（10\/28〜10\/31・今も）\n/,
   );
   expect(text).toContain(
-    "- 途中で増えた作業（PBI は Sprint 開始以降に起票・タスクは初日 10/28 の記録に無かったもの）: 1件（PBI 0件・タスク 1件）: #101",
+    "- 途中で増えた作業（PBI は Sprint 開始以降に起票か途中で入れたもの・タスクは初日 10/28 の記録に無かったもの）: 2件（PBI 1件・タスク 1件・うち開始前に起票した PBI 1件）: #1 #101",
   );
   expect(text).toContain(
     "- 途中で抜けた作業（初日 10/28 の記録で Sprint にあったか、その後に入れたタスク）: 3件（別の Sprint へ 1件・見送り・取消 1件・Sprint 外 1件・うち初日より後に入れた 1件）: #301→Sprint 11 #302（後）",

@@ -7235,6 +7235,19 @@ async function loadReviewEntered(sprint) {
         ids: entered.ids,
         planDay: entered.planDay,
         baselineDay: entered.baselineDay,
+        // 途中で入れた PBI の候補（#176）。形が合わなければ null にし、PBI は起票日時だけで数える。
+        baselineAt:
+          typeof entered.baselineAt === "string" ? entered.baselineAt : null,
+        pbis:
+          Array.isArray(entered.pbis) &&
+          entered.pbis.every(
+            (p) =>
+              typeof p?.id === "string" &&
+              Array.isArray(p.tasks) &&
+              p.tasks.every((id) => typeof id === "string"),
+          )
+            ? entered.pbis
+            : null,
         left,
         stalls,
         dailies,

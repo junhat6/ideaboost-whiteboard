@@ -35,6 +35,10 @@ const people = (t) =>
  * since は現在 Sprint の開始（ISO）。分からない（過去の Sprint・現在 Sprint なし）ときは渡さず、途中で増えた作業を出さない。
  * entered はバーンダウンの記録で初日（planDay）の終わり（baselineDay の記録）に無く、今は Sprint にある末端作業の ID。
  * 渡すとタスクはこれで数える（起票日時は使わない）。渡さなければ従来どおり起票日時だけで数える。
+ * entered.pbis（#176）は初日の記録でその Sprint に作業が 1 件も無く、今は作業がある PBI の候補とその作業 ID。
+ * 作業のどれかが基準の記録の時刻（baselineAt）より前に起票されていた PBI だけを、開始前に起票して途中で入れた
+ * PBI として数える。作業の無い PBI・作業がすべて後から起票された PBI（計画済みの PBI を後で分解しただけかも
+ * しれない）・起票日時を読めない作業だけの PBI は記録では数えない。
  * left は同じ記録の基準で Sprint にあり、今は抜けたタスク（kind: moved/cancelled/out、to は移った先の Sprint 名）。
  * transient: true は基準に無く、初日より後の日別の記録で Sprint に入り、今は抜けたタスク（#174）。
  * 渡さなければ途中で抜けた作業は出さない（記録が無いときに 0件と断定しない）。
@@ -42,7 +46,7 @@ const people = (t) =>
  * 渡さない（過去の Sprint・現在 Sprint なし・サンプル表示）ときは節ごと出さない（未記入と断定しない）。
  * @param {{lanes: any[], tasks: any[], points: (lane: any) => number|null|undefined,
  *   goal: (body: string) => string, sprint?: string, period?: string, at?: string, since?: string,
- *   entered?: {ids: string[], planDay: string, baselineDay: string},
+ *   entered?: {ids: string[], planDay: string, baselineDay: string, baselineAt?: string, pbis?: {id: string, tasks: string[]}[]|null},
  *   sprintGoal?: string|null,
  *   left?: {items: {kind: "moved"|"cancelled"|"out", number: number|null, to?: string, transient?: boolean}[], planDay: string, baselineDay: string},
  *   stalls?: {planDay: string, items: {id: string, status: string, days: number, since: string, until: string, ongoing: boolean}[]},
@@ -270,9 +274,12 @@ function addedDuring(since, lanes, tasks, entered) {
   const at = (i) =>
     typeof i.createdAt === "string" ? Date.parse(i.createdAt) : NaN;
   const byRecord = (kind) => record !== null && kind === "タスク";
+  const late = lateLanes(record, entered, tasks);
   const added = items
     .filter(({ kind, i }) =>
-      byRecord(kind) ? record.has(i.id) : at(i) >= start,
+      byRecord(kind)
+        ? record.has(i.id)
+        : at(i) >= start || (kind === "PBI" && late.has(i.id)),
     )
     .map(({ kind, i }) => ({
       id: i.id,
@@ -280,19 +287,51 @@ function addedDuring(since, lanes, tasks, entered) {
       number: i.number ?? null,
       title: i.title,
       url: i.url || "",
+      ...(kind === "PBI" && !(at(i) >= start) ? { carried: true } : {}),
     }));
   return {
     items: added,
     pbis: added.filter((a) => a.kind === "PBI").length,
     tasks: added.filter((a) => a.kind === "タスク").length,
+    carried: added.filter((a) => a.carried).length,
     unknown: items.filter(
-      ({ kind, i }) => !byRecord(kind) && !Number.isFinite(at(i)),
+      ({ kind, i }) =>
+        !byRecord(kind) && !Number.isFinite(at(i)) && !late.has(i.id),
     ).length,
     total: items.length,
     basis: record
-      ? { planDay: entered.planDay, baselineDay: entered.baselineDay }
+      ? {
+          planDay: entered.planDay,
+          baselineDay: entered.baselineDay,
+          pbis: Array.isArray(entered.pbis),
+        }
       : null,
   };
+}
+// 開始前に起票して途中で Sprint へ入れた PBI（#176）。候補の作業のうち、起票日時が基準の記録の時刻より前の
+// ものが 1 件でもある PBI だけ。そのとき既にあった作業が基準で Sprint に無かったので、PBI も Sprint に無かった。
+function lateLanes(record, entered, tasks) {
+  const base =
+    record && typeof entered.baselineAt === "string"
+      ? Date.parse(entered.baselineAt)
+      : NaN;
+  if (!Number.isFinite(base) || !Array.isArray(entered.pbis)) return new Set();
+  const created = new Map(
+    tasks.map((t) => [
+      t.id,
+      typeof t.createdAt === "string" ? Date.parse(t.createdAt) : NaN,
+    ]),
+  );
+  return new Set(
+    entered.pbis
+      .filter(
+        (p) =>
+          typeof p?.id === "string" &&
+          Array.isArray(p.tasks) &&
+          p.tasks.some((id) => created.get(id) < base),
+      )
+      .map((p) => p.id),
+  );
 }
 
 const ref = (n) => (n === null ? "" : `#${n}`);
@@ -349,11 +388,11 @@ const shortDay = (day) =>
 // まとめの見出しに添える数え方。画面・Markdown・HTML で同じ文言にする。
 const addedHow = (a) =>
   a.basis
-    ? `PBI は Sprint 開始以降に起票・タスクは${a.basis.baselineDay === a.basis.planDay ? `初日 ${shortDay(a.basis.planDay)}` : ` ${shortDay(a.basis.baselineDay)}`} の記録に無かったもの`
+    ? `PBI は Sprint 開始以降に起票${a.basis.pbis ? "か途中で入れたもの" : ""}・タスクは${a.basis.baselineDay === a.basis.planDay ? `初日 ${shortDay(a.basis.planDay)}` : ` ${shortDay(a.basis.baselineDay)}`} の記録に無かったもの`
     : "Sprint 開始以降に起票";
 const addedNote = (a) =>
   a.basis
-    ? `PBI は Sprint 開始以降に起票したもの。タスクはバーンダウンの記録で Sprint 初日（${shortDay(a.basis.planDay)}）の終わりに無く、今は Sprint にあるもので、開始前に起票して途中で入れた作業も含む${a.basis.baselineDay === a.basis.planDay ? "" : `。初日の記録が無いため ${shortDay(a.basis.baselineDay)} の記録と比べた`}`
+    ? `PBI は Sprint 開始以降に起票したもの${a.basis.pbis ? `と、初日の記録で Sprint に作業が無く、そのとき既にあった作業が今は Sprint にあるもの（開始前に起票して途中で入れた PBI。作業の無い PBI と、作業をすべて後から起票した PBI は含まない）` : ""}。タスクはバーンダウンの記録で Sprint 初日（${shortDay(a.basis.planDay)}）の終わりに無く、今は Sprint にあるもので、開始前に起票して途中で入れた作業も含む${a.basis.baselineDay === a.basis.planDay ? "" : `。初日の記録が無いため ${shortDay(a.basis.baselineDay)} の記録と比べた`}`
     : "Sprint 開始以降に起票した PBI・タスク。開始前に起票して途中で入れた作業は含まない";
 // 「3件（PBI 1件・タスク 2件）」。起票日時を読めない作業が 1 件でもあれば「以上」を付けて断定しない。
 // 1 件も読めなければ件数を出さない（「0件以上」と貼らせない）。
@@ -364,6 +403,7 @@ const addedCount = (a) =>
 const addedBreakdown = (a) =>
   [
     a.items.length ? `PBI ${a.pbis}件・タスク ${a.tasks}件` : "",
+    a.carried ? `うち開始前に起票した PBI ${a.carried}件` : "",
     a.unknown ? `起票日時を確認できない ${a.unknown}件` : "",
   ]
     .filter(Boolean)
