@@ -1207,6 +1207,15 @@ test("reflection image is reachable by keyboard and carries what was written on 
     .fill("毎日デモできた\n早めに共有した");
   const copy = dialog.getByRole("button", { name: "反省を画像でコピー" });
   await expect(copy).toBeEnabled();
+  // 6 つの画像コピーは「画像でコピー」の group に 1 行で並ぶ（#162）。2 行目は見落とされ、本文も押し下げる。
+  const imageGroup = dialog.getByRole("group", { name: "画像でコピー" });
+  const tops = await imageGroup
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((b) => Math.round(b.getBoundingClientRect().top)),
+    );
+  expect(tops).toHaveLength(6);
+  expect(new Set(tops).size).toBe(1);
   // 画像コピーの並び（… → 残ったタスク → 反省）を Tab でたどって届く。
   await dialog
     .getByRole("button", { name: "残ったタスクを画像でコピー" })

@@ -3137,12 +3137,23 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
 }
-/* 画像コピー（ボード・ベロシティ・PBI 一覧）は見出しの下に 1 行で並べ、見出しと「×」を押し出さない。 */
+/* 画像コピーの 6 ボタンは見出しの下に 1 行で並べ、見出しと「×」を押し出さない。
+   行頭の「画像でコピー」が動詞を受け持ち、各ボタンは対象だけの短いラベルにする（#162）。
+   狭い画面では折り返してよい（はみ出して押せなくなるより良い）。 */
 .review-image-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-top: 12px;
+}
+.review-image-label {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.review-image-actions button {
+  white-space: nowrap;
 }
 .review-actions .primary {
   padding: 6px 16px;
