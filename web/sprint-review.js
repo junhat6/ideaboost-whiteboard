@@ -1729,3 +1729,127 @@ export function pbiTableImageSvg(m) {
   out.push("</svg>");
   return { markup: out.join(""), width: W, height: H };
 }
+
+// デモゴールと受け入れ基準の画像（#154）。スライドの「デモゴールと受け入れ基準」を毎回手で打ち直さずに貼るため、
+// まとめの Markdown と同じ PBI・同じ順に「#番号 題（SP）」と「ユーザーに提供する体験」を 16:9 の 1 枚に描く。
+// 2 列のカードに並べ、6 PBI（3 段）で 1600×900 に収める。長い体験は折り返し、入りきらない分は最後の行を「…」で
+// 切って、画像の下に「本文に続きがある PBI」を番号で添える（切ったことを画像だけで分かるようにする）。
+export const GOAL_IMAGE_WIDTH = 1600;
+export const GOAL_IMAGE_HEIGHT = 900;
+const NO_GOAL = "（PBI 本文に「ユーザーに提供する体験」がありません）";
+// 箇条書きの記号（- * + と未完/完了のチェック）はスライドで読む「・」にそろえる。中身は変えない。
+const goalText = (s) =>
+  String(s ?? "")
+    .split("\n")
+    .map((l) => l.trim().replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "・"))
+    .filter(Boolean);
+// 段落ごとに折り返し、max 行を超えたら最後の行を「…」で終える。cut は切ったかどうか。
+function goalLines(text, width, size, max) {
+  const all = goalText(text).flatMap((l) => wrap(l, width, size, Infinity));
+  if (all.length <= max) return { lines: all, cut: false };
+  const lines = all.slice(0, max);
+  const last = [...lines[max - 1]];
+  let used = glyph("…", size) + last.reduce((w, ch) => w + glyph(ch, size), 0);
+  while (last.length && used > width) used -= glyph(last.pop(), size);
+  lines[max - 1] = last.join("") + "…";
+  return { lines, cut: true };
+}
+
+/**
+ * @param {ReturnType<typeof reviewModel>} m
+ * @returns {{markup: string, width: number, height: number}}
+ */
+export function goalImageSvg(m) {
+  const W = GOAL_IMAGE_WIDTH,
+    pad = 32,
+    gap = 16,
+    top = 108,
+    footer = 40,
+    cardPad = 18,
+    headSize = 20,
+    bodySize = 18,
+    lineHeight = 28,
+    minCard = 132;
+  const n = m.pbis.length,
+    cols = n > 1 ? 2 : 1,
+    rows = Math.max(1, Math.ceil(n / cols)),
+    cardWidth = (W - pad * 2 - gap * (cols - 1)) / cols,
+    fitted = (GOAL_IMAGE_HEIGHT - top - footer - gap * (rows - 1)) / rows,
+    cardHeight = Math.max(minCard, fitted),
+    H = Math.max(
+      GOAL_IMAGE_HEIGHT,
+      top + rows * cardHeight + gap * (rows - 1) + footer,
+    ),
+    textWidth = cardWidth - cardPad * 2,
+    maxLines = Math.max(
+      1,
+      Math.floor((cardHeight - cardPad * 2 - headSize - 14) / lineHeight),
+    );
+  const text = (tx, ty, size, weight, fill, value, extra = "") =>
+    `<text x="${tx}" y="${ty}" font-size="${size}" font-weight="${weight}" fill="${fill}" font-family="sans-serif"${extra}>${xml(value)}</text>`;
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="${boardPalette.background}"/>`,
+    text(
+      pad,
+      54,
+      28,
+      700,
+      boardPalette.ink,
+      `${m.sprint || "スプリント"} デモゴールと受け入れ基準${m.period ? `（${m.period}）` : ""}`,
+    ),
+    text(pad, 86, 16, 400, boardPalette.muted, `PBI ${n}件`),
+  ];
+  const cut = [];
+  m.pbis.forEach((p, i) => {
+    const cx = pad + (i % cols) * (cardWidth + gap),
+      cy = top + Math.floor(i / cols) * (cardHeight + gap);
+    const body = p.goal
+      ? goalLines(p.goal, textWidth, bodySize, maxLines)
+      : { lines: [NO_GOAL], cut: false };
+    if (body.cut) cut.push(ref(p.number));
+    out.push(
+      `<g data-goal-card="${i}" data-number="${p.number ?? ""}" data-goal="${p.goal ? "set" : "none"}" data-cut="${body.cut}">`,
+      `<rect x="${cx}" y="${cy}" width="${cardWidth}" height="${cardHeight}" rx="8" fill="${boardPalette.lane}" stroke="${boardPalette.line}"/>`,
+      text(
+        cx + cardPad,
+        cy + cardPad + headSize,
+        headSize,
+        700,
+        boardPalette.ink,
+        fit(
+          `${ref(p.number)} ${p.title}（${spHeading(p)}）`,
+          textWidth,
+          headSize,
+        ).line,
+        ' data-goal-heading=""',
+      ),
+      ...body.lines.map((l, k) =>
+        text(
+          cx + cardPad,
+          cy + cardPad + headSize + 14 + lineHeight * (k + 1) - 8,
+          bodySize,
+          400,
+          p.goal ? boardPalette.ink : boardPalette.muted,
+          l,
+          ' data-goal-line=""',
+        ),
+      ),
+      "</g>",
+    );
+  });
+  if (cut.length)
+    out.push(
+      text(
+        pad,
+        H - 14,
+        15,
+        400,
+        boardPalette.muted,
+        `「…」で切った PBI（${cut.join("・")}）は、本文に続きがあります`,
+        ' data-goal-cut=""',
+      ),
+    );
+  out.push("</svg>");
+  return { markup: out.join(""), width: W, height: H };
+}

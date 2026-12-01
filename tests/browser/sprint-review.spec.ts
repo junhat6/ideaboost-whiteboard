@@ -1049,3 +1049,64 @@ test("PBI table image is reachable by keyboard and copies the same PBIs and SP a
   await expect(status).toHaveAttribute("data-state", "error");
   await expect(status).not.toContainText("コピーしました");
 });
+
+// デモゴールと受け入れ基準を 1 枚の画像でコピーする（#154）。キーボードで届き、まとめと同じ PBI の
+// 体験を 16:9 の PNG でクリップボードへ入れる。拒否されたら成功と出さない。
+test("goal image is reachable by keyboard and copies every listed PBI's goal as one 16:9 image", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob: Blob) => {
+      if (blob.type.startsWith("image/svg"))
+        (window as any).goalSvg = blob.text();
+      return create(blob);
+    };
+  });
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  const copy = dialog.getByRole("button", { name: "デモゴールを画像でコピー" });
+  await expect(copy).toBeEnabled();
+  // 画像コピーの並び（… → PBI 一覧 → デモゴール）を Tab でたどって届く。
+  await dialog.getByRole("button", { name: "PBI 一覧を画像でコピー" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(copy).toBeFocused();
+  await page.keyboard.press("Enter");
+  const status = dialog.locator("#sprint-review-status");
+  await expect(status).toContainText("デモゴールを画像でコピーしました");
+  await expect(status).toHaveAttribute("data-state", "done");
+  const image = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await item.getType("image/png"));
+    return {
+      types: item.types,
+      width: bitmap.width,
+      height: bitmap.height,
+      svg: (await (window as any).goalSvg) as string,
+    };
+  });
+  expect(image.types).toContain("image/png");
+  expect([image.width, image.height]).toEqual([3200, 1800]);
+  const cards = [
+    ...image.svg.matchAll(/data-goal-card="\d+" data-number="(\d+)"/g),
+  ].map(([, n]) => `#${n}`);
+  const shown = await page
+    .locator(".pbi-title")
+    .evaluateAll((els) => els.length);
+  expect(cards).toHaveLength(shown);
+  expect(f.posts()).toBe(before);
+
+  await page.evaluate(() => {
+    navigator.clipboard.write = () =>
+      Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await page.keyboard.press("Enter");
+  await expect(status).toContainText("画像をコピーできませんでした");
+  await expect(status).toHaveAttribute("data-state", "error");
+  await expect(status).not.toContainText("コピーしました");
+});
