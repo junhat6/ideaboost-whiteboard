@@ -5542,7 +5542,12 @@ async function moveLane(id, direction) {
   if (!canMoveLane(id, direction)) return;
   const target = laneMoveTarget(id, direction),
     source = adapter,
-    word = { top: "先頭へ移し", up: "上げ", down: "下げ" }[direction];
+    // 成功文「…を先頭へ移しました」と失敗文「…を先頭へ移せませんでした」で活用が違う。
+    [done, failed] = {
+      top: ["先頭へ移しました", "先頭へ移せませんでした"],
+      up: ["上げました", "上げられませんでした"],
+      down: ["下げました", "下げられませんでした"],
+    }[direction];
   const focused =
     focusSelector(document.activeElement) ||
     `.pbi-title[data-pbi="${CSS.escape(id)}"]`;
@@ -5564,13 +5569,13 @@ async function moveLane(id, direction) {
     const moved = applyLaneOrder(result.lanes);
     announce(
       moved
-        ? `「${target.lane.title}」の優先順を${word}ました（GitHub Project に反映済み）`
+        ? `「${target.lane.title}」の優先順を${done}（GitHub Project に反映済み）`
         : "優先順は GitHub Project に反映しました。「最新を取得」で表示を確認してください。",
     );
   } catch (e) {
     if (source !== adapter) return;
     if (e.code === "scope_not_public") stopPrivateScope(e.message);
-    announce(`優先順を${word}られませんでした：${e.message}`);
+    announce(`優先順を${failed}：${e.message}`);
   } finally {
     // 接続し直した後も ▲▼ が押せないまま残らないよう、自分の移動の印は必ず外す。
     if (laneMove?.id === id) laneMove = null;

@@ -98,7 +98,7 @@ const same = (a, b) =>
   !!a && a.length === b.length && a.every((v, i) => v === b[i]);
 /**
  * 送る移動を決める。前提（表示中の順）が Project と違えば 409 conflict。
- * 上へ: 隣の PBI の直前の（アーカイブされていない）項目の後ろへ。無ければ afterId なし＝先頭へ。
+ * 上へ: 隣の PBI の直前の（アーカイブされていない）項目の後ろへ。無ければ afterId なし＝Project の先頭へ。
  * 先頭へ（top）: 上へと同じ置き方を、隣ではなく表示中の先頭の PBI に向けて使う。表示していない
  *   PBI やタスクを Project の先頭まで追い越さない（フィルター外の順を変えないため）。
  * 下へ: 隣の PBI の後ろへ。
@@ -127,16 +127,24 @@ export function planLaneMove(items, expectedOrder, movingId, direction) {
     .find((i) => !i.archived);
   return { itemId: moving.itemId, afterId: before ? before.itemId : null };
 }
-/** 読み直した順で、表示中の PBI が入れ替え後の順になっているか。 */
+/**
+ * 読み直した順で、表示中の PBI が動かした後の順（入れ替え後・先頭へ移した後）になっているか。
+ * 送った後に基準の PBI がアーカイブされるなどで判定できなければ false（例外は外へ出さない。
+ * 書き込み済みかもしれない応答を、送っていない失敗として返さないため）。
+ */
 export function laneMoveApplied(items, expectedOrder, movingId, direction) {
-  let expected;
   try {
-    expected = activeExpectedOrder(items, expectedOrder, movingId, direction);
+    const expected = activeExpectedOrder(
+      items,
+      expectedOrder,
+      movingId,
+      direction,
+    );
+    return same(
+      relativeOrder(items, expected),
+      movedOrder(expected, movingId, direction),
+    );
   } catch {
     return false;
   }
-  return same(
-    relativeOrder(items, expected),
-    movedOrder(expected, movingId, direction),
-  );
 }

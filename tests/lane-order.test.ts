@@ -422,6 +422,14 @@ test("アーカイブ済みの PBI が表示に混ざっても比較から外し
     /lane_archived/,
   );
   assert.equal(laneMoveApplied(items, ["I2", "I1", "I3"], "I3", "top"), false);
+  // 画面の先頭がアーカイブ済みなら、2 行目はサーバーでは先頭なので送らずに断る（書き込みなし）。
+  assert.throws(
+    () => planLaneMove(items, ["I2", "I3", "I4"], "I3", "top"),
+    /lane_at_edge/,
+  );
+  // 送った後の読み直しまでに、上の表示中 PBI がすべてアーカイブされたら判定できない。
+  // 例外を外へ出さず未反映として扱い、確定した失敗（400）に見せない。
+  assert.equal(laneMoveApplied(items, ["I2", "I4"], "I4", "top"), false);
   // 読み直しで動かした PBI が先頭に来ていれば反映済み。
   assert.equal(laneMoveApplied(items, ["I3", "I1"], "I1", "top"), true);
   // 上へ動かす隣の直前がアーカイブ済みなら、さらに前の項目の後ろへ。無ければ先頭へ。

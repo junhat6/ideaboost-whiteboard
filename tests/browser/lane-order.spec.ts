@@ -167,4 +167,11 @@ test("競合なら順を変えず、再送せずに最新の取得を案内す�
   expect(await titles(page)).toEqual(before);
   expect(moves.bodies).toHaveLength(1);
   await expect(page.locator('.pbi-title[data-pbi="p1"]')).toBeFocused();
+  // 先頭へも同じく断られ、案内文が日本語として崩れない。
+  await page.keyboard.press("Alt+Shift+ArrowUp");
+  await expect(page.locator("#announcement")).toContainText(
+    "優先順を先頭へ移せませんでした",
+  );
+  expect(await titles(page)).toEqual(before);
+  expect(moves.bodies.map((b) => b.body.direction)).toEqual(["up", "top"]);
 });
