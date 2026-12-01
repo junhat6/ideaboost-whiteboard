@@ -38,6 +38,12 @@
       "付け替え先が GitHub Project にある PBI ではありません。「最新を取得」で確認してください。",
     parent_closed: "閉じた PBI の下へは付け替えられません。",
     parent_work_only: "親 PBI を付け替えられるのはタスクだけです。",
+    milestone_closed:
+      "閉じた Sprint（milestone）には入れられません。「最新を取得」で確認してください。",
+    milestone_not_found:
+      "選んだ Sprint（milestone）が GitHub にありません。「最新を取得」で確認してください。",
+    invalid_milestone:
+      "Sprint（milestone）を確認できません。「最新を取得」で確認してください。",
     parent_detached:
       "前の PBI から外れましたが、新しい PBI に付いていません（いまは親なし）。再送せず「最新を取得」で確かめ、GitHub で親を付けてください。",
   };
@@ -46,6 +52,13 @@
     const n = baseline?.parentNumber;
     if (n === null || (Number.isSafeInteger(n) && n > 0)) return n;
     throw new Error("親 PBI を確認できません。最新を取得してください。");
+  }
+  // Sprint の付け替え（#186）も、開いたときの milestone が分からないまま「なし」として送らない。
+  function expectedMilestone(baseline) {
+    const m = baseline?.milestone;
+    if (m === null) return null;
+    if (Number.isSafeInteger(m?.number) && m.number > 0) return m.number;
+    throw new Error("Sprint を確認できません。最新を取得してください。");
   }
   let connecting = null,
     connected = false;
@@ -164,6 +177,21 @@
           latest = loaded;
           return latest;
         },
+        // 詳細の Sprint 選択（#186）の候補。開いた milestone だけ。
+        async loadMilestones() {
+          const data = await request("/api/milestones");
+          if (
+            !Array.isArray(data.milestones) ||
+            data.milestones.some(
+              (m) =>
+                !Number.isSafeInteger(m?.number) ||
+                m.number < 1 ||
+                typeof m.title !== "string",
+            )
+          )
+            throw new Error("Sprint の一覧を確認できません。");
+          return data.milestones;
+        },
         async loadCurrentSprint() {
           return request("/api/current-sprint");
         },
@@ -277,6 +305,10 @@
               // 親の付け替え（#65）は、画面で見ていた直接の親（番号・親なしは null）を前提に送る。
               ...(Object.hasOwn(patch, "parent")
                 ? { expectedParent: expectedParent(baseline) }
+                : {}),
+              // Sprint（milestone）の付け替え（#186）は、開いたときの milestone 番号（なしは null）を前提に送る。
+              ...(Object.hasOwn(patch, "milestone")
+                ? { expectedMilestone: expectedMilestone(baseline) }
                 : {}),
               ...(Object.hasOwn(patch, "storyPoints")
                 ? { expectedStoryPoints: baseline?.storyPoints }

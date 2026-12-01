@@ -78,6 +78,10 @@ export async function setup(
     bodies: [],
   };
   let sprintReads = 0;
+  const milestones = [
+    { number: 1, title: "Sprint 1", dueOn: null },
+    { number: 2, title: "Sprint 2", dueOn: null },
+  ];
   // 前回のベロシティ（/api/velocity）。既定は終わった Sprint なし。試験ごとに差し替える。
   const velocity: { status: number; json: unknown } = {
     status: 200,
@@ -129,6 +133,9 @@ export async function setup(
             json: { error: "observation_unavailable" },
           });
     }
+    // 詳細の Sprint 選択（#186）の候補。開いた milestone だけ。試験ごとに差し替える。
+    if (p === "/api/milestones" && route.request().method() === "GET")
+      return route.fulfill({ json: { milestones } });
     if (p.endsWith("/comments") && route.request().method() === "GET")
       return route.fulfill({ json: { comments: [], nextPage: null } });
     if (p.endsWith("/pull-requests") && route.request().method() === "GET")
@@ -176,6 +183,7 @@ export async function setup(
     sprintReads: () => sprintReads,
     velocity,
     dailyRecords,
+    milestones,
   };
 }
 

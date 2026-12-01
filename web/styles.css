@@ -3039,9 +3039,14 @@ input[type="checkbox"] {
 
 #story-point-editor h3,
 #estimate-hours-editor h3,
-#parent-editor h3 {
+#parent-editor h3,
+#milestone-editor h3 {
   font-size: 13px;
   margin: 0 0 8px;
+}
+/* 親 PBI の説明行の直後に Sprint の見出しが詰まらないよう、他の欄の間と同じだけ空ける（#186）。 */
+#parent-editor:not([hidden]) + #milestone-editor {
+  margin-top: 16px;
 }
 .number-choices {
   display: flex;
@@ -5740,6 +5745,7 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .detail-dialog.view-only .form-row > label,
 .detail-dialog.view-only #estimate-hours-editor,
 .detail-dialog.view-only #parent-editor,
+.detail-dialog.view-only #milestone-editor,
 .detail-dialog.view-only #story-point-editor,
 .detail-dialog.view-only #comment-form,
 .detail-dialog.view-only .comment-quote,

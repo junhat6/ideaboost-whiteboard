@@ -263,6 +263,8 @@ export function validateMutation(v) {
           "expectedFingerprint",
           "parent",
           "expectedParent",
+          "milestone",
+          "expectedMilestone",
           "requestId",
         ].includes(k),
     )
@@ -360,6 +362,17 @@ export function validateMutation(v) {
     throw new ApiError(400, "invalid_parent");
   if ("expectedParent" in v && !("parent" in v))
     throw new ApiError(400, "invalid_parent");
+  // Sprint（milestone）の付け替え（#186）。「なし」は null。開いたときの milestone を前提として送る。
+  if (
+    "milestone" in v &&
+    ((v.milestone !== null && !issueNumber(v.milestone)) ||
+      !Object.hasOwn(v, "expectedMilestone") ||
+      (v.expectedMilestone !== null && !issueNumber(v.expectedMilestone)) ||
+      v.milestone === v.expectedMilestone)
+  )
+    throw new ApiError(400, "invalid_milestone");
+  if ("expectedMilestone" in v && !("milestone" in v))
+    throw new ApiError(400, "invalid_milestone");
   if (
     ![
       "title",
@@ -370,6 +383,7 @@ export function validateMutation(v) {
       "storyPoints",
       "estimateHours",
       "parent",
+      "milestone",
     ].some((k) => k in v)
   )
     throw new ApiError(400, "no_changes");
@@ -1725,7 +1739,18 @@ export function createHandler({
         throw new ApiError(502, "parent_unavailable");
       subIssueId = rest.id;
     }
+    // Sprint（milestone）の付け替え（#186）。前提は開いたときの milestone 番号（なしは null）。
+    const changeMilestone = Object.hasOwn(v, "milestone");
+    const milestoneNumber = (issue) => issue?.milestone?.number ?? null;
+    if (changeMilestone) {
+      // Project 外の作業は、PBI の子孫であるときだけ書ける（他の書き込みと同じ範囲）。
+      if (!current.projectItemId && current.type !== "PBI")
+        await assertWorkScope(env, number, current.id);
+      if (milestoneNumber(current) !== v.expectedMilestone)
+        throw new ApiError(409, "conflict", { issue: current });
+    }
     const patch = {};
+    if (changeMilestone) patch.milestone = v.milestone;
     for (const k of ["title", "body"])
       if (k in v && v[k] !== current[k]) patch[k] = v[k];
     if ("assignees" in v && !equalUsers(v.assignees, current.assignees)) {
@@ -1761,8 +1786,21 @@ export function createHandler({
       (await directParent(env, number, current.id)).number !== v.expectedParent
     )
       throw new ApiError(409, "conflict", { issue: current });
+    // 付け替え先は、このリポジトリの開いた milestone だけ（closed・存在しない番号は選べない）。
+    if (changeMilestone && v.milestone !== null) {
+      const target = (
+        await gql(
+          env,
+          `query MilestoneTarget($number:Int!) { repository(owner:"${OWNER}",name:"${REPO}") { milestone(number:$number) { number state } } }`,
+          { number: v.milestone },
+        )
+      )?.repository?.milestone;
+      if (target?.number !== v.milestone)
+        throw new ApiError(400, "milestone_not_found");
+      if (target.state !== "OPEN") throw new ApiError(400, "milestone_closed");
+    }
     // Narrow final preflight after all potentially slow reads. Still not atomic CAS.
-    const freshQuery = `query SavePreflight($number:Int!,$item:ID!) { repository(owner:"${OWNER}",name:"${REPO}") { issue(number:$number) { id updatedAt state stateReason title body assignees(first:10) { nodes { login } pageInfo { hasNextPage } } } } node(id:$item) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`;
+    const freshQuery = `query SavePreflight($number:Int!,$item:ID!) { repository(owner:"${OWNER}",name:"${REPO}") { issue(number:$number) { id updatedAt state stateReason milestone { number } title body assignees(first:10) { nodes { login } pageInfo { hasNextPage } } } } node(id:$item) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`;
     const fresh = await gql(env, freshQuery, {
       number,
       item: current.projectItemId ?? current.id,
@@ -1774,6 +1812,8 @@ export function createHandler({
       (fresh.repository.issue.stateReason ?? null) !== current.stateReason ||
       fresh.repository.issue.assignees?.pageInfo?.hasNextPage ||
       (await fingerprint(fresh.repository.issue)) !== v.expectedFingerprint ||
+      (changeMilestone &&
+        milestoneNumber(fresh.repository.issue) !== v.expectedMilestone) ||
       (current.projectItemId &&
         (!fresh.node?.id ||
           (fresh.node.fieldValueByName?.name ?? null) !== v.expectedStatus))
@@ -1894,7 +1934,9 @@ export function createHandler({
       Object.entries(patch).every(([k, val]) =>
         k === "assignees"
           ? equalUsers(val, actual.assignees)
-          : val === actual[k],
+          : k === "milestone"
+            ? milestoneNumber(actual) === val
+            : val === actual[k],
       ) &&
       (!changeStatus || actual.status === v.status) &&
       (!closeRequested || actual.state === "CLOSED") &&
@@ -2772,6 +2814,24 @@ export function createHandler({
         const options = await assignees(env);
         await assertPublic(env);
         return reply({ assigneeOptions: options });
+      }
+      // 詳細の Sprint 選択（#186）の候補。このリポジトリの開いた milestone だけ（読み取りだけ）。
+      if (url.pathname === "/api/milestones") {
+        if (request.method !== "GET")
+          throw new ApiError(405, "method_not_allowed");
+        if (url.search) throw new ApiError(400, "invalid_query");
+        await assertPublic(env);
+        const all = await observationMilestones(env, { assignmentState: true });
+        await assertPublic(env);
+        return reply({
+          milestones: all
+            .filter((m) => m.state === "OPEN")
+            .map((m) => ({
+              number: m.number,
+              title: m.title,
+              dueOn: m.dueOn ?? null,
+            })),
+        });
       }
       const linkedMatch = url.pathname.match(
         /^\/api\/issues\/([1-9]\d{0,8})\/pull-requests$/,
