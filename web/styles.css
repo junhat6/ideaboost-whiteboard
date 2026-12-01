@@ -3281,6 +3281,34 @@ input[type="checkbox"] {
   border-left-color: var(--line);
 }
 
+/* Sprint 中の停滞（#151）。反省の見出しの下に記録から読み取り専用で並べる。 */
+.review-stalls {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 12px;
+}
+.review-stalls-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.review-stalls-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.review-stalls p,
+.review-stalls .review-added-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 /* 前回決めた「次に変えること」（#115）。反省の 2 欄の上に読み取り専用で置き、入力欄と見分ける。 */
 .review-carried {
   display: grid;

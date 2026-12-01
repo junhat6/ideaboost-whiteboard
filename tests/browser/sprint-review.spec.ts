@@ -322,6 +322,30 @@ test("review summary adds tasks missing from the first-day record and ignores an
             { id: "moved", kind: "moved", number: 301, milestone: 11 },
           ],
         },
+        // Sprint 中の停滞（#151）。ボードに無いタスク（gone）は出さない。
+        stalls: {
+          planDay: "2026-10-28",
+          items: [
+            {
+              id: "t0-0-1",
+              status: "作業中",
+              days: 3,
+              since: "2026-10-28",
+              until: "2026-10-31",
+              ongoing: true,
+              number: 101,
+            },
+            {
+              id: "gone",
+              status: "レビュー中",
+              days: 2,
+              since: "2026-10-28",
+              until: "2026-10-30",
+              ongoing: false,
+              number: null,
+            },
+          ],
+        },
       },
     }),
   );
@@ -356,11 +380,27 @@ test("review summary adds tasks missing from the first-day record and ignores an
     "href",
     "https://github.com/engineer-first/idea-boost/issues/301",
   );
+  // 反省の先頭に、記録から Sprint 中の停滞を並べる。
+  const stalls = dialog.locator("#review-stalls");
+  await expect(stalls).toContainText("Sprint 中の停滞（1件）");
+  await expect(stalls.locator("[data-review-stall]")).toHaveCount(1);
+  // 記録が届く前の描画で、節の場所に余計な文字を残さない。
+  await expect(dialog.locator("#sprint-review-body")).not.toContainText("null");
+  await expect(stalls.locator('[data-review-stall="t0-0-1"]')).toContainText(
+    "作業中 のまま 3 学校日（10/28〜10/31・今も）",
+  );
+  await expect(stalls.getByRole("link", { name: /^#101 / })).toHaveAttribute(
+    "href",
+    f.board.tasks[1].url,
+  );
   await dialog.locator("#sprint-review-copy").click();
   await expect(dialog.locator("#sprint-review-status")).toContainText(
     "コピーしました",
   );
   const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text).toMatch(
+    /### 反省\n\n#### Sprint 中の停滞（1件）\n\n- #101 .+ — 作業中 のまま 3 学校日（10\/28〜10\/31・今も）\n/,
+  );
   expect(text).toContain(
     "- 途中で増えた作業（PBI は Sprint 開始以降に起票・タスクは初日 10/28 の記録に無かったもの）: 1件（PBI 0件・タスク 1件）: #101",
   );
@@ -382,8 +422,9 @@ test("review summary adds tasks missing from the first-day record and ignores an
   await expect(added).toContainText(
     "開始前に起票して途中で入れた作業は含まない",
   );
-  // 別の Sprint の記録なら、抜けた作業も 0件と断定せず出さない。
+  // 別の Sprint の記録なら、抜けた作業も停滞も 0件と断定せず出さない。
   await expect(dialog.locator("#review-left")).toHaveCount(0);
+  await expect(dialog.locator("#review-stalls")).toHaveCount(0);
   expect(f.posts()).toBe(before);
 });
 

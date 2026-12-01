@@ -380,6 +380,64 @@ export function dailyStale(
   }
   return stale;
 }
+// スプリントレビュー用（#151）: Sprint 中に Doing・Wait の同じ Status のまま STALE_DAYS 学校日以上
+// 変わらなかった末端作業を、いちばん長かった区間で返す。days は古い順の日別の観測（最後は今の観測）で、
+// 観測が無い・照合できない日（tasks: null）はそこで数えるのをやめ、前後をつなげて推測しない。
+// 日数はデイリーの停滞（dailyStale）と同じく「最初の日の観測から変化しなかった学校日の数」。
+export const STALL_STATUSES = ["壁打ち中", "着手可能", "作業中", "レビュー中"];
+export type SprintStall = {
+  id: string;
+  status: string;
+  days: number;
+  since: string;
+  until: string;
+  ongoing: boolean;
+};
+export function sprintStalls(
+  days: { day: string; tasks: BurnTask[] | null }[],
+): SprintStall[] {
+  const best = new Map<string, SprintStall>();
+  const runs = new Map<
+    string,
+    { status: string; since: string; count: number }
+  >();
+  const last = days.length - 1;
+  days.forEach(({ day, tasks }, index) => {
+    const seen = new Set<string>();
+    for (const task of tasks ?? []) {
+      if (
+        task.complete ||
+        task.status === null ||
+        cancelledBurnTask(task) ||
+        !STALL_STATUSES.includes(task.status)
+      )
+        continue;
+      seen.add(task.id);
+      const run = runs.get(task.id);
+      const next =
+        run && run.status === task.status
+          ? { ...run, count: run.count + 1 }
+          : { status: task.status, since: day, count: 1 };
+      runs.set(task.id, next);
+      const stalled = next.count - 1;
+      const previous = best.get(task.id);
+      // 同じ長さなら新しい区間を残す（今も続いているものを優先して見せる）。
+      if (stalled >= STALE_DAYS && (!previous || stalled >= previous.days))
+        best.set(task.id, {
+          id: task.id,
+          status: next.status,
+          days: stalled,
+          since: next.since,
+          until: day,
+          ongoing: index === last,
+        });
+    }
+    for (const id of [...runs.keys()]) if (!seen.has(id)) runs.delete(id);
+  });
+  return [...best.values()].sort(
+    (a, b) => b.days - a.days || a.since.localeCompare(b.since),
+  );
+}
 // スプリントレビュー用: Sprint 開始以降の最初の記録（基準）に無く、今はその Sprint にある
 // 末端作業。開始前に起票して途中で Sprint へ入れた作業も拾う。見送り・取消は数えない。
 // 基準の記録が無い・照合できないときは呼び出し側で null にし、推測しない。
@@ -763,7 +821,9 @@ export class BurnHistory {
       .reverse()
       .slice(0, STALE_LOOKBACK - 1);
     const found = days.map((day) => records.find((r) => r.day === day));
-    const keys = found.flatMap((record) => (record ? [record.snapshotKey] : []));
+    const keys = found.flatMap((record) =>
+      record ? [record.snapshotKey] : [],
+    );
     const snapshots = keys.length
       ? await this.storage.get<unknown>(keys)
       : new Map<string, unknown>();
@@ -1020,6 +1080,46 @@ export class BurnHistory {
               baselineRecord,
             )
           : null;
+      // Sprint 中の停滞（#151）: 初日から昨日までの日別の記録と今の観測。学校日程があればその日を並べ、
+      // 記録の無い学校日は null（そこで数えるのをやめる）。日程が無ければ記録のある日だけを並べる。
+      const refs = burnRefs(source);
+      let stallDays: { day: string; tasks: BurnTask[] | null }[] | null = null;
+      if (planDay && baselineRecord && baselineTasks && milestone !== null) {
+        const today = jstDay(this.now());
+        const pool = schedule.schoolDays.length
+          ? schedule.schoolDays
+          : visibleRecords.map((record) => record.day);
+        const days = [...new Set(pool)]
+          .filter((day) => day >= planDay && day < today)
+          .sort();
+        const found = days.map((day) =>
+          visibleRecords.find((record) => record.day === day),
+        );
+        const keys = found.flatMap((record) =>
+          record ? [record.snapshotKey] : [],
+        );
+        const snapshots = new Map<string, unknown>();
+        for (let offset = 0; offset < keys.length; offset += 32)
+          for (const [key, value] of await this.storage.get<unknown>(
+            keys.slice(offset, offset + 32),
+          ))
+            snapshots.set(key, value);
+        stallDays = [
+          ...days.map((day, i) => {
+            const tasks = found[i]
+              ? observationTasks(
+                  snapshots.get(found[i]!.snapshotKey),
+                  found[i]!,
+                )
+              : null;
+            return { day, tasks: tasks === null ? null : filter(tasks) };
+          }),
+          // 今日が学校日でない（日程が決まっていて休みの日）ときは、最後の学校日の記録までで数える。
+          ...(schedule.schoolDays.length && !schedule.schoolDays.includes(today)
+            ? []
+            : [{ day: today, tasks: filter(source.tasks) }]),
+        ];
+      }
       const rebasedObservations = visibleRecords.map((record) => ({
         at: record.observedAt,
         day: record.day,
@@ -1114,10 +1214,19 @@ export class BurnHistory {
                   milestone,
                   source.tasks,
                   filter(baselineTasks),
-                  burnRefs(source),
+                  refs,
                 ),
               }
             : null,
+        stalls: stallDays
+          ? {
+              planDay,
+              items: sprintStalls(stallDays).map((stall) => ({
+                ...stall,
+                number: refs.get(stall.id) ?? null,
+              })),
+            }
+          : null,
         timezone: "Asia/Tokyo",
         retentionDays: 180,
         recordingLimited,

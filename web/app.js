@@ -6784,6 +6784,13 @@ async function loadReviewEntered(sprint) {
             })),
           }
         : null;
+    // Sprint 中の停滞（#151）。形が合わなければ出さないだけ。
+    const stalls =
+      data?.stalls &&
+      Array.isArray(data.stalls.items) &&
+      typeof data.stalls.planDay === "string"
+        ? { planDay: data.stalls.planDay, items: data.stalls.items }
+        : null;
     if (
       response.ok &&
       data?.ok === true &&
@@ -6799,6 +6806,7 @@ async function loadReviewEntered(sprint) {
         planDay: entered.planDay,
         baselineDay: entered.baselineDay,
         left,
+        stalls,
       };
   } catch {
     value = null;
@@ -6875,9 +6883,11 @@ async function openSprintReview() {
       ...reviewInput,
       entered: recorded,
       left: recorded.left ?? undefined,
+      stalls: recorded.stalls ?? undefined,
     });
     model.added = next.added;
     model.left = next.left;
+    model.stalls = next.stalls;
     reviewModule.renderAdded($("#sprint-review-body"), model);
   }
 }
