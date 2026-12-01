@@ -322,6 +322,13 @@ test("review summary adds tasks missing from the first-day record and ignores an
           items: [
             { id: "gone", kind: "out", number: null },
             { id: "moved", kind: "moved", number: 301, milestone: 11 },
+            // #174: 初日より後に入れて抜いた作業。
+            {
+              id: "later",
+              kind: "cancelled",
+              number: 302,
+              transient: true,
+            },
           ],
         },
         // デイリーの時間（#156）。日付の古い順に並べ、15 分以上は「超過」と文言で出す。
@@ -387,7 +394,7 @@ test("review summary adds tasks missing from the first-day record and ignores an
   // 途中で抜けた作業（#91）: 記録が届いたら、増えた作業の下に件数と移った先を出す。
   const left = dialog.locator("#review-left");
   await expect(left).toContainText(
-    "途中で抜けた作業 2件（別の Sprint へ 1件・Sprint 外 1件） #301→Sprint 11",
+    "途中で抜けた作業 3件（別の Sprint へ 1件・見送り・取消 1件・Sprint 外 1件・うち初日より後に入れた 1件） #301→Sprint 11 #302（後）",
   );
   await expect(
     left.getByRole("link", { name: "#301", exact: true }),
@@ -443,7 +450,7 @@ test("review summary adds tasks missing from the first-day record and ignores an
     "- 途中で増えた作業（PBI は Sprint 開始以降に起票・タスクは初日 10/28 の記録に無かったもの）: 1件（PBI 0件・タスク 1件）: #101",
   );
   expect(text).toContain(
-    "- 途中で抜けた作業（初日 10/28 の記録で Sprint にあったタスク）: 2件（別の Sprint へ 1件・Sprint 外 1件）: #301→Sprint 11",
+    "- 途中で抜けた作業（初日 10/28 の記録で Sprint にあったか、その後に入れたタスク）: 3件（別の Sprint へ 1件・見送り・取消 1件・Sprint 外 1件・うち初日より後に入れた 1件）: #301→Sprint 11 #302（後）",
   );
   await page.keyboard.press("Escape");
 

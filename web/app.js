@@ -7080,6 +7080,7 @@ async function loadReviewEntered(sprint) {
             items: data.left.items.map((i) => ({
               kind: i?.kind,
               number: i?.number ?? null,
+              transient: i?.transient === true,
               to:
                 i?.kind === "moved" &&
                 typeof titles.get(i.milestone) === "string"

@@ -36,6 +36,7 @@ const people = (t) =>
  * entered はバーンダウンの記録で初日（planDay）の終わり（baselineDay の記録）に無く、今は Sprint にある末端作業の ID。
  * 渡すとタスクはこれで数える（起票日時は使わない）。渡さなければ従来どおり起票日時だけで数える。
  * left は同じ記録の基準で Sprint にあり、今は抜けたタスク（kind: moved/cancelled/out、to は移った先の Sprint 名）。
+ * transient: true は基準に無く、初日より後の日別の記録で Sprint に入り、今は抜けたタスク（#174）。
  * 渡さなければ途中で抜けた作業は出さない（記録が無いときに 0件と断定しない）。
  * sprintGoal は現在 Sprint の目標（milestone の説明の原文）。null は「現在 Sprint だが説明が空」、
  * 渡さない（過去の Sprint・現在 Sprint なし・サンプル表示）ときは節ごと出さない（未記入と断定しない）。
@@ -43,7 +44,7 @@ const people = (t) =>
  *   goal: (body: string) => string, sprint?: string, period?: string, at?: string, since?: string,
  *   entered?: {ids: string[], planDay: string, baselineDay: string},
  *   sprintGoal?: string|null,
- *   left?: {items: {kind: "moved"|"cancelled"|"out", number: number|null, to?: string}[], planDay: string, baselineDay: string},
+ *   left?: {items: {kind: "moved"|"cancelled"|"out", number: number|null, to?: string, transient?: boolean}[], planDay: string, baselineDay: string},
  *   stalls?: {planDay: string, items: {id: string, status: string, days: number, since: string, until: string, ongoing: boolean}[]},
  *   dailies?: {limitMs: number, items: {day: string, durationMs: number, done: number, total: number}[]},
  *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
@@ -160,6 +161,7 @@ function leftDuring(since, left) {
         number,
         url: number ? `${ISSUE_URL}${number}` : "",
         to: i.kind === "moved" && typeof i.to === "string" ? i.to : "",
+        transient: i.transient === true,
       };
     })
     .sort((a, b) => LEFT_KINDS.indexOf(a.kind) - LEFT_KINDS.indexOf(b.kind));
@@ -169,6 +171,7 @@ function leftDuring(since, left) {
     moved: count("moved"),
     cancelled: count("cancelled"),
     out: count("out"),
+    transient: items.filter((i) => i.transient).length,
     basis: { planDay: left.planDay, baselineDay: left.baselineDay },
   };
 }
@@ -370,14 +373,16 @@ const leftDay = (l) =>
   l.basis.baselineDay === l.basis.planDay
     ? `初日 ${shortDay(l.basis.planDay)}`
     : shortDay(l.basis.baselineDay);
-const leftHow = (l) => `${leftDay(l)} の記録で Sprint にあったタスク`;
+const leftHow = (l) =>
+  `${leftDay(l)} の記録で Sprint にあった${l.transient ? "か、その後に入れた" : ""}タスク`;
 const leftNote = (l) =>
-  `タスクだけ。バーンダウンの記録で Sprint 初日（${shortDay(l.basis.planDay)}）の終わりに Sprint にあり、今は別の Sprint・見送り/取消・Sprint 外（Milestone や Project から外したなど）のもの。初日より後に入れて抜いた作業と PBI は含まない${l.basis.baselineDay === l.basis.planDay ? "" : `。初日の記録が無いため ${shortDay(l.basis.baselineDay)} の記録と比べた`}`;
+  `タスクだけ。バーンダウンの記録で Sprint 初日（${shortDay(l.basis.planDay)}）の終わりに Sprint にあり、今は別の Sprint・見送り/取消・Sprint 外（Milestone や Project から外したなど）のもの。初日より後に入れて抜いた作業（印「後」）は、その後の日ごとの記録で Sprint にあったものを含む（同じ日のうちに入れて抜いたものと PBI は含まない）${l.basis.baselineDay === l.basis.planDay ? "" : `。初日の記録が無いため ${shortDay(l.basis.baselineDay)} の記録と比べた`}`;
 const leftBreakdown = (l) =>
   [
     l.moved ? `別の Sprint へ ${l.moved}件` : "",
     l.cancelled ? `見送り・取消 ${l.cancelled}件` : "",
     l.out ? `Sprint 外 ${l.out}件` : "",
+    l.transient ? `うち初日より後に入れた ${l.transient}件` : "",
   ]
     .filter(Boolean)
     .join("・");
@@ -403,7 +408,8 @@ const dailyWhen = (d, i) =>
     ? `（${limitText(d)}を ${minutesText(i.durationMs - d.limitMs)} 超過）`
     : "") +
   (i.total ? `・話した ${i.done}/${i.total}人` : "");
-const leftRef = (i) => `${ref(i.number)}${i.to ? `→${i.to}` : ""}`;
+const leftRef = (i) =>
+  `${ref(i.number)}${i.transient ? "（後）" : ""}${i.to ? `→${i.to}` : ""}`;
 const leftText = (l) =>
   `${l.items.length}件${leftBreakdown(l) ? `（${leftBreakdown(l)}）` : ""}${
     l.items.some((i) => i.number)
@@ -707,6 +713,7 @@ function leftElement(m) {
           .flatMap((i) => [
             " ",
             link(i.url, ref(i.number)),
+            ...(i.transient ? ["（後）"] : []),
             ...(i.to ? [`→${i.to}`] : []),
           ]),
         el("span", { class: "review-added-note" }, `${leftNote(m.left)}。`),

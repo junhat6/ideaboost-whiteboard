@@ -14,6 +14,7 @@ import {
   dailyCommentSince,
   dailyStale,
   sprintStalls,
+  sprintLeaves,
 } from "../worker/burndown.ts";
 function fixture(sourceOverride?: () => Promise<Response>) {
   let now = Date.parse("2026-10-27T14:00:00Z"),
@@ -993,6 +994,78 @@ test("途中で Sprint から抜けた作業は基準の記録と今の観測の
   delete f.data.milestones[0].assignmentWindow;
   result = await (await f.read()).json();
   assert.equal(result.left, null);
+});
+
+// #174: 初日の記録に無く、その後の日別の記録で Sprint に入り、今は抜けた作業を transient で返す。
+test("初日より後に入れて抜いた作業は日別の記録から transient で返し、今も Sprint にある作業や見送りは数えない", () => {
+  const task = (id: string, milestone = 9, status = "未整理"): any => ({
+    id,
+    parent: "p",
+    estimate: 1,
+    status,
+    complete: false,
+    milestone,
+  });
+  const refs = new Map([
+    ["d", 41],
+    ["e", 42],
+  ]);
+  const items = sprintLeaves(
+    9,
+    // 今: d は Sprint 10 へ、e は見送り、f は観測に無い、g は今も Sprint 9、a は基準からある。
+    [task("a"), task("d", 10), task("e", 9, "見送り"), task("g")],
+    [task("a")],
+    refs,
+    [
+      [task("a"), task("d"), task("g"), task("h", 9, "見送り")],
+      null, // 記録の無い日は読まない
+      [task("a"), task("e"), task("f"), task("k", 10)],
+    ],
+  );
+  assert.deepEqual(items, [
+    { id: "d", kind: "moved", number: 41, milestone: 10, transient: true },
+    { id: "e", kind: "cancelled", number: 42, transient: true },
+    { id: "f", kind: "out", number: null, transient: true },
+  ]);
+  // 日別の記録を渡さなければ従来どおり（基準からの差だけ）。
+  assert.deepEqual(sprintLeaves(9, [task("a", 10)], [task("a")], refs), [
+    { id: "a", kind: "moved", number: null, milestone: 10 },
+  ]);
+});
+
+test("応答の left は基準より後の日別の記録で入って抜けた作業も返す", async () => {
+  const f = fixture();
+  f.data.milestones[0].dueOn = "2026-11-03T00:00:00Z";
+  f.data.milestones[0].assignmentWindow = {
+    policy: "sprint-v2-exclusive-jst",
+    startAt: "2026-10-26T15:00:00.000Z",
+    endAt: "2026-11-02T15:00:00.000Z",
+  };
+  f.data.milestones.push({ number: 10, title: "Sprint 10", dueOn: null });
+  let result: any = await (await f.read()).json();
+  assert.deepEqual(result.left.items, []);
+  // 10/28: d を Sprint 9 へ入れる（初日の記録には無い）。
+  f.advance(86400000);
+  f.data.tasks.push({
+    id: "d",
+    parent: "p",
+    estimate: 1,
+    status: "未整理",
+    complete: false,
+    milestone: 9,
+  });
+  f.data.refs = { d: 21 };
+  result = await (await f.read()).json();
+  assert.deepEqual(result.left.items, []);
+  assert.deepEqual(result.entered.ids, ["d"]);
+  // 10/29: d を Sprint 10 へ移した。今の観測とだけ比べると見えないが、10/28 の記録から拾う。
+  f.advance(86400000);
+  f.data.tasks[2] = { ...f.data.tasks[2], milestone: 10 };
+  result = await (await f.read()).json();
+  assert.deepEqual(result.left.items, [
+    { id: "d", kind: "moved", number: 21, milestone: 10, transient: true },
+  ]);
+  assert.deepEqual(result.entered.ids, []);
 });
 
 test("Sprint 中の停滞は Doing・Wait の同じ Status が続いた最長の区間を返し、観測の欠けた日をまたがない", () => {
