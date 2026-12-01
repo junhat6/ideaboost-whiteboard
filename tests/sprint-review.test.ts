@@ -553,6 +553,32 @@ test("scope removed during the sprint lists tasks that left after the first-day 
   assert.doesNotMatch(reviewMarkdown(reviewModel(base)), /途中で抜けた作業/);
 });
 
+// #174: 初日より後に入れて抜いた作業は内訳と「（後）」で分かるようにし、両方のコピーに出す。
+test("tasks added after the first day and then removed are marked in the left summary", () => {
+  const m = reviewModel({
+    lanes: [lane("p1", 1)],
+    tasks: [task("t11", "p1")],
+    points: () => null,
+    goal,
+    since: "2026-10-27T15:00:00.000Z",
+    left: {
+      planDay: "2026-10-28",
+      baselineDay: "2026-10-28",
+      items: [
+        { kind: "moved", number: 13, to: "Sprint 11" },
+        { kind: "cancelled", number: 15, transient: true },
+        { kind: "out", number: null, transient: "yes" as any },
+      ],
+    },
+  });
+  assert.equal(m.left?.transient, 1);
+  assert.match(
+    reviewMarkdown(m),
+    /- 途中で抜けた作業（初日 10\/28 の記録で Sprint にあったか、その後に入れたタスク）: 3件（別の Sprint へ 1件・見送り・取消 1件・Sprint 外 1件・うち初日より後に入れた 1件）: #13→Sprint 11 #15（後）\n/,
+  );
+  assert.match(reviewHtml(m), /#15（後）/);
+});
+
 // Sprint 中の停滞（#151）: 記録から反省の先頭に並べる。表示中の PBI の下のタスクだけで、
 // 記録が無い・過去の Sprint では節を出さない（0件と断定しない）。
 test("sprint stalls lead the reflection in both copies for listed tasks only", () => {

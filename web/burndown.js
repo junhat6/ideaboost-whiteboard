@@ -123,6 +123,37 @@ export async function svgToPng(markup, scale = 2, width = 720, height = 490) {
     URL.revokeObjectURL(url);
   }
 }
+// バーンダウンの図を 1 枚の画像（SVG 文字列）にする。図の「画像をコピー」と、スプリントレビュー用
+// まとめの「画像をまとめて保存」（#169）が同じ描画を使い、見た目を二重に持たない。図が無ければ null。
+export function burndownImageSvg(raw, pbis = null) {
+  const data = focusOnPbis(raw, pbis);
+  const drawn = chart(data),
+    svg = drawn.querySelector("svg");
+  if (!svg) return null;
+  const shown = displayFor(data).summary;
+  const title =
+    raw.milestones.find((m) => m.number === raw.milestone)?.title ||
+    "バーンダウン";
+  const legend = [...drawn.querySelectorAll(".burn-legend span")].map(
+    (span) => ({
+      label: span.textContent,
+      color: span.classList.contains("burn-ideal-label")
+        ? imagePalette.ideal
+        : imagePalette.actual,
+    }),
+  );
+  return {
+    markup: chartImageSvg(svg, {
+      title: `${title} バーンダウン`,
+      remaining: shown?.estimated
+        ? `残り：${hours(shown.remainingHours)}h`
+        : "残り：—",
+      legend,
+    }),
+    width: 720,
+    height: 490,
+  };
+}
 const summaryFields = [
   "remainingHours",
   "estimatedHours",
@@ -689,28 +720,11 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
     }
   }
   copyImage.onclick = () => {
-    const svg = content.querySelector(".burn-chart svg");
-    if (!svg) return;
+    if (!content.querySelector(".burn-chart svg") || !currentData) return;
     const data = currentData,
-      shown = displayFor(focusOnPbis(data, pbis)).summary;
-    const title =
-      data.milestones.find((m) => m.number === data.milestone)?.title ||
-      "バーンダウン";
-    const legend = [...content.querySelectorAll(".burn-legend span")].map(
-      (span) => ({
-        label: span.textContent,
-        color: span.classList.contains("burn-ideal-label")
-          ? imagePalette.ideal
-          : imagePalette.actual,
-      }),
-    );
-    const markup = chartImageSvg(svg, {
-      title: `${title} バーンダウン`,
-      remaining: shown?.estimated
-        ? `残り：${hours(shown.remainingHours)}h`
-        : "残り：—",
-      legend,
-    });
+      image = burndownImageSvg(data, pbis);
+    if (!image) return;
+    const markup = image.markup;
     // 同じ Sprint の再読み込み（ボードの同期など）では結果を出す。別の Sprint に切り替えた後だけ黙る。
     const viewed = data.milestone;
     // ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。

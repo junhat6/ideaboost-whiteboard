@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { chooseToolbarOption, setup } from "./fixtures";
+import { withRebase } from "./burndown-fixture";
+import { readFileSync } from "node:fs";
 
 async function openReview(page: Page) {
   if (
@@ -320,6 +322,13 @@ test("review summary adds tasks missing from the first-day record and ignores an
           items: [
             { id: "gone", kind: "out", number: null },
             { id: "moved", kind: "moved", number: 301, milestone: 11 },
+            // #174: 初日より後に入れて抜いた作業。
+            {
+              id: "later",
+              kind: "cancelled",
+              number: 302,
+              transient: true,
+            },
           ],
         },
         // デイリーの時間（#156）。日付の古い順に並べ、15 分以上は「超過」と文言で出す。
@@ -385,7 +394,7 @@ test("review summary adds tasks missing from the first-day record and ignores an
   // 途中で抜けた作業（#91）: 記録が届いたら、増えた作業の下に件数と移った先を出す。
   const left = dialog.locator("#review-left");
   await expect(left).toContainText(
-    "途中で抜けた作業 2件（別の Sprint へ 1件・Sprint 外 1件） #301→Sprint 11",
+    "途中で抜けた作業 3件（別の Sprint へ 1件・見送り・取消 1件・Sprint 外 1件・うち初日より後に入れた 1件） #301→Sprint 11 #302（後）",
   );
   await expect(
     left.getByRole("link", { name: "#301", exact: true }),
@@ -441,7 +450,7 @@ test("review summary adds tasks missing from the first-day record and ignores an
     "- 途中で増えた作業（PBI は Sprint 開始以降に起票・タスクは初日 10/28 の記録に無かったもの）: 1件（PBI 0件・タスク 1件）: #101",
   );
   expect(text).toContain(
-    "- 途中で抜けた作業（初日 10/28 の記録で Sprint にあったタスク）: 2件（別の Sprint へ 1件・Sprint 外 1件）: #301→Sprint 11",
+    "- 途中で抜けた作業（初日 10/28 の記録で Sprint にあったか、その後に入れたタスク）: 3件（別の Sprint へ 1件・見送り・取消 1件・Sprint 外 1件・うち初日より後に入れた 1件）: #301→Sprint 11 #302（後）",
   );
   await page.keyboard.press("Escape");
 
@@ -1254,4 +1263,149 @@ test("reflection image is reachable by keyboard and carries what was written on 
   await expect(status).toContainText("画像をコピーできませんでした");
   await expect(status).toHaveAttribute("data-state", "error");
   await expect(status).not.toContainText("コピーしました");
+});
+
+// スライドの 7 枚をスライドの順の名前で一度に保存する（#169）。ベロシティを読み込み中は押せず、
+// まとめと同じ Sprint のバーンダウンだけを入れ、作れない画像は飛ばして理由を出す。GitHub へは書かない。
+test("save-all writes the seven slide images in slide order and names what it skipped", async ({
+  page,
+}) => {
+  const stamp = "2026-10-28T02:00:00.000Z";
+  await page.clock.install({ time: new Date(stamp) });
+  await page.route("**/api/current-sprint", (r) =>
+    r.fulfill({
+      json: {
+        ok: true,
+        status: "current",
+        checkedAt: stamp,
+        currentSprint: {
+          number: 10,
+          title: "Sprint 10",
+          startAt: "2026-10-27T15:00:00.000Z",
+          endAt: "2026-11-08T15:00:00.000Z",
+          policy: "sprint-v2-exclusive-jst",
+        },
+      },
+    }),
+  );
+  const f = await setup(page, { customCurrentSprint: true });
+  let recordTitle = "Sprint 10";
+  const point = (day: string, remainingHours: number) => ({
+    at: `${day}T08:00:00Z`,
+    day,
+    remainingHours,
+    estimatedHours: 8,
+    estimated: 3,
+    unestimated: 0,
+    total: 3,
+  });
+  await page.route(/\/api\/burndown(?:\?.*)?$/, (r) =>
+    r.fulfill({
+      json: withRebase({
+        ok: true,
+        scope: "view16",
+        observedAt: "2026-10-28T08:00:00Z",
+        milestone: 10,
+        milestones: [{ number: 10, title: recordTitle, dueOn: null }],
+        current: {
+          remainingHours: 5,
+          estimatedHours: 8,
+          estimated: 3,
+          unestimated: 0,
+          total: 3,
+          cancelled: 0,
+          excludedChildren: 0,
+        },
+        observations: [point("2026-10-27", 8), point("2026-10-28", 5)],
+      }),
+    }),
+  );
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/velocity", async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    (window as any).svgs = [];
+    URL.createObjectURL = (blob: Blob) => {
+      if (blob.type.startsWith("image/svg"))
+        (window as any).svgs.push(blob.text());
+      return create(blob);
+    };
+  });
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  const save = dialog.getByRole("button", { name: "画像をまとめて保存" });
+  await expect(save).toBeDisabled();
+  release();
+  await expect(save).toBeEnabled();
+
+  const names: string[] = [];
+  const pngs: boolean[] = [];
+  page.on("download", async (download) => {
+    names.push(download.suggestedFilename());
+    const path = await download.path();
+    const bytes = readFileSync(path);
+    pngs.push(bytes.subarray(1, 4).toString() === "PNG");
+  });
+  await save.focus();
+  await page.keyboard.press("Enter");
+  const status = dialog.locator("#sprint-review-status");
+  await expect(status).toHaveText("7 枚の画像をスライドの順に保存しました。");
+  await expect(status).toHaveAttribute("data-state", "done");
+  await expect.poll(() => pngs.length).toBe(7);
+  expect(names).toEqual(
+    [
+      "ボード",
+      "バーンダウン",
+      "ベロシティ",
+      "PBI_一覧",
+      "デモゴール",
+      "残ったタスク",
+      "反省",
+    ].map((label, i) => `Sprint_10-0${i + 1}-${label}.png`),
+  );
+  expect(pngs.every(Boolean)).toBe(true);
+  const svgs = await page.evaluate(() =>
+    Promise.all((window as any).svgs as Promise<string>[]),
+  );
+  expect(svgs[1]).toContain(">Sprint 10 バーンダウン<");
+  expect(svgs[1]).toContain(">残り：5h<");
+  // 6 つの画像コピーの行（#162）は崩さない。
+  const tops = await dialog
+    .getByRole("group", { name: "画像でコピー" })
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((b) => Math.round(b.getBoundingClientRect().top)),
+    );
+  expect(new Set(tops).size).toBe(1);
+
+  // 別の Sprint の記録はバーンダウンに使わず、飛ばした理由を消さずに出す。番号は詰めない。
+  recordTitle = "Sprint 9";
+  names.length = 0;
+  pngs.length = 0;
+  await save.click();
+  await expect(status).toContainText(
+    "6 枚の画像をスライドの順に保存しました。",
+  );
+  await expect(status).toContainText(
+    "飛ばした画像: バーンダウン（この Sprint の記録がありません）",
+  );
+  await expect.poll(() => pngs.length).toBe(6);
+  expect(names[1]).toBe("Sprint_10-03-ベロシティ.png");
+
+  // 1 枚も作れなければ失敗と出す（保存したとは出さない）。
+  await page.evaluate(() => {
+    HTMLCanvasElement.prototype.toDataURL = () => "data:,";
+  });
+  await save.click();
+  await expect(status).toContainText("画像を保存できませんでした。");
+  await expect(status).toHaveAttribute("data-state", "error");
+  await expect(status).not.toContainText("保存しました");
+  expect(f.posts()).toBe(before);
 });

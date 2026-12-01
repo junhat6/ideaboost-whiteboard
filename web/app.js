@@ -1789,6 +1789,7 @@ function paintDailyHighlights() {
     changes && Array.isArray(dailyData.comments) ? dailyData.comments : [],
   );
   const day = dailyDay(dailyData?.day);
+  paintNewComments();
   const tasks = new Map(state.tasks.map((t) => [t.id, t]));
   for (const card of $("#board").querySelectorAll("[data-task]")) {
     const change =
@@ -1916,6 +1917,10 @@ async function loadDaily() {
       result = {
         ...data.daily,
         comments: data.daily.comments ?? null,
+        commentsSince:
+          typeof data.daily.commentsSince === "string"
+            ? data.daily.commentsSince
+            : null,
         stale: validStale(data.daily.stale) ? data.daily.stale : null,
       };
   } catch {
@@ -1925,6 +1930,42 @@ async function loadDaily() {
   dailyData = result;
   paintDailyHighlights();
   announce(`前の学校日からの変化: ${dailySummaryText()}`);
+}
+// 詳細のコメント一覧の「新着」（#171）。基準は付箋の強調と同じ commentsSince（サーバーの
+// dailyCommentSince）だけを使い、手元で計算し直さない。強調が OFF・観測なし・読み込み中・
+// 失敗のときは基準が無いので印を付けない（全件を新着にしない）。
+function dailyCommentsSince() {
+  const since = dailyData?.commentsSince;
+  return highlightDaily &&
+    dailyAvailable() &&
+    dailyData?.changes &&
+    typeof since === "string" &&
+    Number.isFinite(Date.parse(since))
+    ? Date.parse(since)
+    : null;
+}
+function paintNewComments() {
+  const since = dailyCommentsSince(),
+    label = `前の学校日（${dailyDay(dailyData?.day)}）の後のコメント`;
+  for (const article of $("#comments-list").querySelectorAll(
+    ".issue-comment",
+  )) {
+    const at = Date.parse(article.dataset.createdAt ?? "");
+    const fresh = since !== null && Number.isFinite(at) && at > since;
+    article.classList.toggle("comment-new", fresh);
+    let mark = article.querySelector(".comment-new-mark");
+    if (!fresh) mark?.remove();
+    else {
+      if (!mark) {
+        mark = document.createElement("span");
+        mark.className = "comment-new-mark";
+        mark.textContent = "新着";
+        article.querySelector("header strong")?.before(mark);
+      }
+      // 文字の「新着」は見出しの一部として読み上げられる（span の aria-label は読まれないことがある）。
+      mark.title = label;
+    }
+  }
 }
 function clearUnestimatedHighlights() {
   highlightUnestimated = false;
@@ -4473,6 +4514,9 @@ function renderComments() {
       document.createElement("div");
     article.className = "issue-comment";
     article.dataset.commentId = String(c.id);
+    if (typeof c.createdAt === "string")
+      article.dataset.createdAt = c.createdAt;
+    else delete article.dataset.createdAt;
     if (oldKeys?.body !== bodyKey) {
       if (composerModule) composerModule.preview(c.body, body);
       else body.textContent = c.body;
@@ -4535,6 +4579,8 @@ function renderComments() {
       if (body) composerModule?.clearPreview(body);
       article.remove();
     }
+  // 「さらに読み込む」で足したコメントにも同じ基準で付ける（#171）。
+  paintNewComments();
 }
 function stopPrivateScope(message) {
   clearPicker();
@@ -6873,6 +6919,7 @@ function renderReviewVelocity() {
   // ベロシティの画像（#125）は、終わった Sprint の値が読めてから押せる（読み込み中・取得できないは押せない）。
   $("#sprint-review-copy-velocity").disabled =
     !reviewModel?.pbis.length || reviewNotes.velocity.state !== "ok";
+  updateReviewSave();
 }
 function velocityHistory() {
   return reviewNotes.velocity.state === "ok"
@@ -7033,6 +7080,7 @@ async function loadReviewEntered(sprint) {
             items: data.left.items.map((i) => ({
               kind: i?.kind,
               number: i?.number ?? null,
+              transient: i?.transient === true,
               to:
                 i?.kind === "moved" &&
                 typeof titles.get(i.milestone) === "string"
@@ -7333,6 +7381,173 @@ $("#sprint-review-copy-reflection").onclick = () => {
     "反省を画像でコピーしました。スライドに貼り付けられます。",
   );
 };
+// スプリントレビュー用まとめの画像 7 枚をスライドの順に PNG で保存する（#169）。
+// 各画像は「画像でコピー」と同じ描画（sprint-review.js と burndown.js）から作り、見た目を二重に持たない。
+// 作れない画像は飛ばして状態表示で知らせる。zip などのライブラリは足さず、1 枚ずつのダウンロードにする。
+let reviewSaving = false;
+function updateReviewSave() {
+  $("#sprint-review-save-images").disabled =
+    reviewSaving ||
+    !reviewModel?.pbis.length ||
+    reviewNotes.velocity.state === "loading";
+}
+// バーンダウンはまとめの外の図なので、保存の時だけ今の Sprint の記録を 1 回読む（GitHub へは書かない）。
+// まとめと同じ Sprint の記録だけ使い、別の Sprint・読めない記録は飛ばす。
+async function reviewBurndownImage(model, burn) {
+  const source = adapter;
+  if (!source) return { skip: "サンプル表示には記録がありません" };
+  if (!model.sprint) return { skip: "Sprint が決まっていません" };
+  let response, data;
+  try {
+    response = await fetch("api/burndown", { cache: "no-store" });
+    data = await response.json().catch(() => ({}));
+  } catch {
+    return { skip: "記録を読めませんでした" };
+  }
+  if (source !== adapter) return { skip: "公開範囲が変わりました" };
+  if (response.status === 401 || data?.error === "scope_not_public") {
+    stopPrivateScope("公開範囲を確認できません。");
+    return { skip: "公開範囲を確認できません" };
+  }
+  const title = Array.isArray(data?.milestones)
+    ? data.milestones.find((m) => m?.number === data.milestone)?.title
+    : null;
+  if (
+    !response.ok ||
+    data?.ok !== true ||
+    !Array.isArray(data.observations) ||
+    !data.current ||
+    typeof data.scope !== "string" ||
+    title !== model.sprint
+  )
+    return { skip: "この Sprint の記録がありません" };
+  return (
+    burn.burndownImageSvg(
+      data,
+      model.pbis.map((p) => p.id),
+    ) || { skip: "図がありません" }
+  );
+}
+function reviewImageName(sprint, index, label) {
+  const safe = (text) =>
+    String(text)
+      .replace(/[\\/:*?"<>|]/g, "_")
+      .replace(/\s+/g, "_")
+      .slice(0, 60);
+  return `${safe(sprint) || "スプリントレビュー"}-${String(index).padStart(2, "0")}-${safe(label)}.png`;
+}
+async function saveReviewImages() {
+  if (!reviewModule || !reviewModel || reviewSaving) return;
+  const model = reviewModel,
+    dialog = $("#sprint-review-dialog"),
+    status = $("#sprint-review-status");
+  const stale = () => model !== reviewModel || !dialog.open;
+  reviewSaving = true;
+  updateReviewSave();
+  clearTimeout(reviewCopyTimer);
+  delete status.dataset.state;
+  status.textContent = "画像を作っています…";
+  const saved = [],
+    skipped = [];
+  try {
+    const burn = await import("./burndown.js");
+    // スライドの順（ボード → バーンダウン → ベロシティ → PBI 一覧 → デモゴール → 残ったタスク → 反省）。
+    const images = [
+      [
+        "ボード",
+        () =>
+          reviewModule.boardImageSvg(model, state.tasks, {
+            columns,
+            column: statusColumn,
+          }),
+      ],
+      ["バーンダウン", () => reviewBurndownImage(model, burn)],
+      [
+        "ベロシティ",
+        () =>
+          reviewNotes.velocity.state === "ok"
+            ? reviewModule.velocityImageSvg(model, reviewNotes)
+            : { skip: "終わった Sprint の値を読めません" },
+      ],
+      ["PBI 一覧", () => reviewModule.pbiTableImageSvg(model)],
+      ["デモゴール", () => reviewModule.goalImageSvg(model)],
+      [
+        "残ったタスク",
+        () => reviewModule.remainingImageSvg(model, reviewNotes.reasons),
+      ],
+      [
+        "反省",
+        () =>
+          reviewModule.reflectionImageSvg(model, {
+            reflection: reviewNotes.reflection,
+            carried: reviewNotes.carried,
+          }),
+      ],
+    ];
+    for (const [i, [label, make]] of images.entries()) {
+      let image;
+      try {
+        image = await make();
+      } catch {
+        image = { skip: "作れませんでした" };
+      }
+      if (stale()) return;
+      if (!image?.markup) {
+        skipped.push(`${label}（${image?.skip || "作れませんでした"}）`);
+        continue;
+      }
+      try {
+        const png = await burn.svgToPng(
+          image.markup,
+          2,
+          image.width,
+          image.height,
+        );
+        saved.push({ name: reviewImageName(model.sprint, i + 1, label), png });
+      } catch {
+        skipped.push(`${label}（画像にできませんでした）`);
+      }
+      if (stale()) return;
+    }
+    // Chromium は同じ瞬間に続けたダウンロードを間引くので、1 枚ずつ間を空けて保存する。
+    // 保存し終えるまでボタンは押せないまま（二重の保存で同じ名前のファイルを増やさない）。
+    for (const [i, { name, png }] of saved.entries()) {
+      if (i) await new Promise((resolve) => setTimeout(resolve, 400));
+      if (stale()) return;
+      status.textContent = `画像を保存しています…（${i + 1}/${saved.length}）`;
+      const url = URL.createObjectURL(png),
+        link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.hidden = true;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      // ダウンロードが始まる前に URL を消さないよう、少し待ってから片付ける。
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+  } catch {
+    // burndown.js を読めないときは 1 枚も作れない（下で失敗と出す）。
+  } finally {
+    reviewSaving = false;
+    updateReviewSave();
+  }
+  if (stale()) return;
+  status.dataset.state = saved.length ? "done" : "error";
+  status.textContent = !saved.length
+    ? "画像を保存できませんでした。" +
+      (skipped.length ? `作れなかった画像: ${skipped.join("、")}` : "")
+    : `${saved.length} 枚の画像をスライドの順に保存しました。` +
+      (skipped.length ? `飛ばした画像: ${skipped.join("、")}` : "");
+  clearTimeout(reviewCopyTimer);
+  // 飛ばした画像があるときは読み終えるまで消さない。全部保存できたときだけ他のコピーと同じく消す。
+  if (!skipped.length)
+    reviewCopyTimer = setTimeout(() => {
+      status.textContent = "";
+      delete status.dataset.state;
+    }, 4000);
+}
+$("#sprint-review-save-images").onclick = () => void saveReviewImages();
 $("#about").onclick = () => {
   $("#about-mode").hidden = !!adapter;
   $("#about-mode").textContent = "サンプル表示です。GitHubには反映されません。";

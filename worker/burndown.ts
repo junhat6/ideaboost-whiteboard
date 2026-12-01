@@ -465,6 +465,14 @@ export function validCommentActivity(value: unknown): value is CommentActivity {
     )
   );
 }
+// 付箋の強調と詳細の「新着」の基準（#81・#171）。前の学校日の JST の終わり。
+// day: の記録は Status が変わったときだけ書き直されるので、observedAt を基準にすると
+// その日のコメントが揺れる。観測が無ければ null（新着と断定しない）。
+export function dailyCommentSince(day: string | null, observed: boolean) {
+  return observed && day
+    ? new Date(Date.parse(`${day}T00:00:00+09:00`) + 86400000).toISOString()
+    : null;
+}
 export function dailyComments(
   current: BurnTask[],
   activity: CommentActivity | null,
@@ -482,35 +490,51 @@ export function dailyComments(
 }
 // スプリントレビュー用: 基準の記録で Sprint にあり（見送り・取消を除く）、今は別の Sprint（moved）・
 // 見送り/取消（cancelled）・観測に無い（out: Milestone を外した・Project から外した・閉じて範囲外など）
-// になった末端作業。基準の後に入れて抜いた作業は記録の差では分からないので数えない。
+// になった末端作業。基準の後に入れて抜いた作業（#174）は、基準より後の日別の記録（その Sprint に
+// 絞ったもの、between）のどこかで Sprint にあり、基準には無く、今は抜けたものを transient で足す。
+// 日別の記録はその日の最後の観測なので、同じ日のうちに入れて抜いた作業は分からない。
 export function sprintLeaves(
   milestone: number,
   all: BurnTask[],
   baseline: BurnTask[],
   refs: Map<string, number>,
+  between: (BurnTask[] | null)[] = [],
 ) {
   const now = new Map(all.map((task) => [task.id, task]));
-  return baseline
-    .filter((task) => !cancelledBurnTask(task))
-    .flatMap((task) => {
-      const current = now.get(task.id);
-      const kind = !current
-        ? "out"
-        : current.milestone !== milestone
-          ? "moved"
-          : cancelledBurnTask(current)
-            ? "cancelled"
-            : null;
-      if (!kind) return [];
-      return [
-        {
-          id: task.id,
-          kind,
-          number: refs.get(task.id) ?? null,
-          ...(kind === "moved" ? { milestone: current!.milestone } : {}),
-        },
-      ];
-    });
+  const planned = new Set(baseline.map((task) => task.id));
+  const later = new Map<string, BurnTask>();
+  for (const tasks of between)
+    for (const task of tasks ?? [])
+      if (
+        task.milestone === milestone &&
+        !cancelledBurnTask(task) &&
+        !planned.has(task.id) &&
+        !later.has(task.id)
+      )
+        later.set(task.id, task);
+  return [
+    ...baseline.filter((task) => !cancelledBurnTask(task)),
+    ...later.values(),
+  ].flatMap((task) => {
+    const current = now.get(task.id);
+    const kind = !current
+      ? "out"
+      : current.milestone !== milestone
+        ? "moved"
+        : cancelledBurnTask(current)
+          ? "cancelled"
+          : null;
+    if (!kind) return [];
+    return [
+      {
+        id: task.id,
+        kind,
+        number: refs.get(task.id) ?? null,
+        ...(kind === "moved" ? { milestone: current!.milestone } : {}),
+        ...(planned.has(task.id) ? {} : { transient: true }),
+      },
+    ];
+  });
 }
 // 壊れた refs は表示に使わないだけで、観測そのものは失敗にしない。
 function burnRefs(source: BurnSource) {
@@ -858,9 +882,7 @@ export class BurnHistory {
     const logs = await this.storage.list<unknown>({ prefix: "daily-log:" });
     for (const [logKey, value] of logs) {
       const items = Array.isArray(value) ? value : [],
-        kept = items.filter(
-          (e) => validDailyLogEntry(e) && e.day >= oldest,
-        );
+        kept = items.filter((e) => validDailyLogEntry(e) && e.day >= oldest);
       if (kept.length === 0) await this.storage.delete(logKey);
       else if (kept.length !== items.length)
         await this.storage.put(logKey, kept);
@@ -1330,17 +1352,13 @@ export class BurnHistory {
                     previousTasks,
                   ),
                 ),
-                // 基準は前の学校日の JST の終わり。day: の記録は Status が変わったときだけ
-                // 書き直されるので、observedAt を基準にするとその日のコメントが揺れる。
                 comments: dailyComments(
                   source.tasks,
                   commentActivity,
-                  previousTasks
-                    ? new Date(
-                        Date.parse(`${previous.day}T00:00:00+09:00`) + 86400000,
-                      ).toISOString()
-                    : null,
+                  dailyCommentSince(previous.day, !!previousTasks),
                 ),
+                // 詳細のコメント一覧の「新着」（#171）も同じ基準で印を付ける。
+                commentsSince: dailyCommentSince(previous.day, !!previousTasks),
               }
             : {}),
         },
@@ -1364,6 +1382,14 @@ export class BurnHistory {
                   source.tasks,
                   filter(baselineTasks),
                   refs,
+                  // 基準の日より後で今日より前の日別の記録（stallDays の最後の今日は source.tasks と同じ）。
+                  (stallDays ?? [])
+                    .filter(
+                      (d) =>
+                        d.day > baselineRecord.day &&
+                        d.day < jstDay(this.now()),
+                    )
+                    .map((d) => d.tasks),
                 ),
               }
             : null,
