@@ -12,6 +12,7 @@ import {
   previousSchoolDay,
   dailyComments,
   dailyStale,
+  sprintStalls,
 } from "../worker/burndown.ts";
 function fixture(sourceOverride?: () => Promise<Response>) {
   let now = Date.parse("2026-10-27T14:00:00Z"),
@@ -979,4 +980,170 @@ test("途中で Sprint から抜けた作業は基準の記録と今の観測の
   delete f.data.milestones[0].assignmentWindow;
   result = await (await f.read()).json();
   assert.equal(result.left, null);
+});
+
+test("Sprint 中の停滞は Doing・Wait の同じ Status が続いた最長の区間を返し、観測の欠けた日をまたがない", () => {
+  const task = (id: string, status: string, complete = false): any => ({
+    id,
+    parent: "p",
+    estimate: 1,
+    status,
+    complete,
+    milestone: 9,
+  });
+  const day = (d: string, tasks: any[] | null) => ({ day: d, tasks });
+  const stalls = sprintStalls([
+    day("2026-10-26", [
+      task("a", "作業中"),
+      task("b", "レビュー中"),
+      task("c", "未整理"),
+      task("d", "作業中"),
+      task("e", "見送り"),
+    ]),
+    day("2026-10-27", [
+      task("a", "作業中"),
+      task("b", "レビュー中"),
+      task("c", "未整理"),
+      task("d", "作業中"),
+      task("e", "見送り"),
+    ]),
+    day("2026-10-28", [
+      task("a", "作業中"),
+      task("b", "レビュー中"),
+      task("c", "未整理"),
+      task("d", "作業中"),
+      task("e", "見送り"),
+    ]),
+    // 観測の無い日はそこで数えるのをやめる（d は 10/26〜10/28 の 2 日で数える）。
+    day("2026-10-29", null),
+    day("2026-10-30", [
+      task("a", "完了", true),
+      task("b", "レビュー中"),
+      task("c", "未整理"),
+      task("d", "作業中"),
+      task("e", "見送り"),
+    ]),
+    day("2026-11-02", [
+      task("b", "レビュー中"),
+      task("c", "未整理"),
+      task("d", "作業中"),
+      task("e", "見送り"),
+    ]),
+  ]);
+  // a は 10/28 まで 2 日で完了。b はレビュー中のまま 10/28 まで 2 日、欠けた日の後に 1 日（短い方は捨てる）。
+  // 未整理（ToDo）と見送りは停滞に数えない。
+  assert.deepEqual(stalls, [
+    {
+      id: "a",
+      status: "作業中",
+      days: 2,
+      since: "2026-10-26",
+      until: "2026-10-28",
+      ongoing: false,
+    },
+    {
+      id: "b",
+      status: "レビュー中",
+      days: 2,
+      since: "2026-10-26",
+      until: "2026-10-28",
+      ongoing: false,
+    },
+    {
+      id: "d",
+      status: "作業中",
+      days: 2,
+      since: "2026-10-26",
+      until: "2026-10-28",
+      ongoing: false,
+    },
+  ]);
+  // Status が変われば数え直し、今も続いていれば ongoing。1 日だけ同じなら停滞にしない。
+  assert.deepEqual(
+    sprintStalls([
+      day("2026-10-26", [task("a", "作業中"), task("b", "作業中")]),
+      day("2026-10-27", [task("a", "レビュー中"), task("b", "作業中")]),
+      day("2026-10-28", [task("a", "レビュー中"), task("b", "レビュー中")]),
+      day("2026-10-29", [task("a", "レビュー中"), task("b", "レビュー中")]),
+    ]),
+    [
+      {
+        id: "a",
+        status: "レビュー中",
+        days: 2,
+        since: "2026-10-27",
+        until: "2026-10-29",
+        ongoing: true,
+      },
+    ],
+  );
+  assert.deepEqual(sprintStalls([]), []);
+});
+
+test("GET は初日以降の記録と今の観測から Sprint 中の停滞を返し、基準が無ければ断定しない", async () => {
+  const f = fixture();
+  // 割当期間が無ければ基準を決められない。
+  let result: any = await (await f.read()).json();
+  assert.equal(result.stalls, null);
+  f.data.milestones[0].assignmentWindow = {
+    policy: "sprint-v2-exclusive-jst",
+    startAt: "2026-10-26T15:00:00.000Z",
+    endAt: "2026-11-02T15:00:00.000Z",
+  };
+  f.data.refs = { a: 11, b: 12 };
+  // 10/31・11/1 は休み。
+  f.map.set("school-days:9", {
+    schoolDays: [
+      "2026-10-27",
+      "2026-10-28",
+      "2026-10-29",
+      "2026-10-30",
+      "2026-11-02",
+    ],
+    revision: "1",
+  });
+  result = await (await f.read()).json();
+  assert.deepEqual(result.stalls, { planDay: "2026-10-27", items: [] });
+  // 10/29: a は 10/27 から作業中のまま 2 学校日。b は未整理なので数えない。
+  f.advance(86400000);
+  await f.read();
+  f.advance(86400000);
+  result = await (await f.read()).json();
+  assert.deepEqual(result.stalls.items, [
+    {
+      id: "a",
+      status: "作業中",
+      days: 2,
+      since: "2026-10-27",
+      until: "2026-10-29",
+      ongoing: true,
+      number: 11,
+    },
+  ]);
+  // 10/30: 今は動いた。区間は残り、今も続いてはいない。
+  f.advance(86400000);
+  f.data.tasks[0].status = "レビュー中";
+  result = await (await f.read()).json();
+  assert.equal(result.stalls.items[0].ongoing, false);
+  assert.equal(result.stalls.items[0].until, "2026-10-29");
+  // 休みの日に開いても、休みの日を学校日に数えない。11/2 に今の観測で続きを数える。
+  f.data.tasks[0].status = "作業中";
+  f.data.tasks.push({
+    id: "c",
+    parent: "p",
+    estimate: 1,
+    status: "レビュー中",
+    complete: false,
+    milestone: 9,
+  });
+  f.advance(86400000);
+  result = await (await f.read()).json();
+  assert.equal(result.stalls.items.length, 1);
+  f.advance(2 * 86400000);
+  result = await (await f.read()).json();
+  // c は 10/31（休み）に入れたので 11/2 の 1 日だけ。数えない。
+  assert.deepEqual(
+    result.stalls.items.map((i: any) => i.id),
+    ["a"],
+  );
 });

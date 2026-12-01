@@ -549,6 +549,63 @@ test("scope removed during the sprint lists tasks that left after the first-day 
   assert.doesNotMatch(reviewMarkdown(reviewModel(base)), /途中で抜けた作業/);
 });
 
+// Sprint 中の停滞（#151）: 記録から反省の先頭に並べる。表示中の PBI の下のタスクだけで、
+// 記録が無い・過去の Sprint では節を出さない（0件と断定しない）。
+test("sprint stalls lead the reflection in both copies for listed tasks only", () => {
+  const base = {
+    lanes: [lane("p1", 1)],
+    tasks: [task("t11", "p1"), task("t21", "p2")],
+    points: () => null,
+    goal,
+    since: "2026-10-27T15:00:00.000Z",
+  };
+  const stall = (id: string, extra = {}) => ({
+    id,
+    status: "レビュー中",
+    days: 2,
+    since: "2026-10-28",
+    until: "2026-10-30",
+    ongoing: false,
+    ...extra,
+  });
+  const m = reviewModel({
+    ...base,
+    stalls: {
+      planDay: "2026-10-28",
+      items: [
+        stall("t11"),
+        stall("t21"),
+        stall("gone"),
+        stall("t11", { days: "3" }),
+      ],
+    },
+  });
+  assert.deepEqual(
+    m.stalls?.items.map((i) => i.number),
+    [11],
+  );
+  assert.match(
+    reviewMarkdown(m),
+    /### 反省\n\n#### Sprint 中の停滞（1件）\n\n- #11 タスク t11 — レビュー中 のまま 2 学校日（10\/28〜10\/30）\n/,
+  );
+  assert.match(
+    reviewHtml(m),
+    /<h3>反省<\/h3><h4>Sprint 中の停滞（1件）<\/h4><ul><li>#11 タスク t11 — レビュー中 のまま 2 学校日（10\/28〜10\/30）<\/li><\/ul>/,
+  );
+  const none = reviewModel({
+    ...base,
+    stalls: { planDay: "2026-10-28", items: [] },
+  });
+  assert.match(reviewMarkdown(none), /#### Sprint 中の停滞（0件）\n\nなし\n/);
+  assert.equal(reviewModel(base).stalls, null);
+  assert.equal(
+    reviewModel({ ...base, since: undefined, stalls: none.stalls as any })
+      .stalls,
+    null,
+  );
+  assert.doesNotMatch(reviewMarkdown(reviewModel(base)), /停滞/);
+});
+
 // レトロで前回の Try を見返す（#115）。前回の Sprint は前回のベロシティと同じ選び方で決め、
 // 同じ表示範囲の保存だけを読む。前回が分からない・記入が無いときは出さない（推測しない）。
 test("carried change reads the previous sprint's next change on the same board only", () => {

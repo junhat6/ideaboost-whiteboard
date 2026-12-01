@@ -8,6 +8,7 @@
 // 途中で増えた作業（#82）は Issue の作成日時が現在 Sprint の開始以降のものを数える。Sprint へ入れた時刻は GitHub から読めないため推測しない。
 // 途中で抜けた作業（#91）は記録でだけ数える（初日の終わりに Sprint にあり、今は別の Sprint・見送り/取消・Sprint 外のタスク）。
 // タスクはバーンダウンの記録（#85）が使えるとき、Sprint 初日の終わりの記録に無かったもので数え、開始前に起票して途中で入れた作業も拾う。
+// Sprint 中の停滞（#151）はバーンダウンの記録でだけ数え、反省の先頭に並べる（表示中の PBI の下のタスクだけ）。
 // Sprint の目標（#122）は現在 Sprint の milestone の説明（#119 と同じ原文）を写すだけで、要約・推測はしない。
 
 const canceled = (t) =>
@@ -42,6 +43,7 @@ const people = (t) =>
  *   entered?: {ids: string[], planDay: string, baselineDay: string},
  *   sprintGoal?: string|null,
  *   left?: {items: {kind: "moved"|"cancelled"|"out", number: number|null, to?: string}[], planDay: string, baselineDay: string},
+ *   stalls?: {planDay: string, items: {id: string, status: string, days: number, since: string, until: string, ongoing: boolean}[]},
  *   hours?: {lane: (lane: any) => {total: number, remaining: number, unestimated: number}|null,
  *     people: {login: string, name: string, value: {remaining: number, unestimated: number, done?: number, tasks?: number}|null}[]}}} input
  */
@@ -56,6 +58,7 @@ export function reviewModel({
   since,
   entered,
   left,
+  stalls,
   hours,
   sprintGoal,
 }) {
@@ -99,6 +102,7 @@ export function reviewModel({
   return {
     added: addedDuring(since, lanes, tasks, entered),
     left: leftDuring(since, left),
+    stalls: stallsDuring(since, stalls, lanes, tasks),
     sprint: sprint || "",
     period: period || "",
     // undefined: 節を出さない / "": 現在 Sprint だが目標が未記入 / 文字列: 目標の原文。
@@ -163,6 +167,49 @@ function leftDuring(since, left) {
     out: count("out"),
     basis: { planDay: left.planDay, baselineDay: left.baselineDay },
   };
+}
+
+// Sprint 中の停滞（#151）。記録が使える現在 Sprint のときだけ返す（無ければ null で「なし」と断定しない）。
+// 表示中の PBI の下のタスクだけを、長い順（サーバーの順）に並べる。今は Sprint に無いタスクは出さない。
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+function stallsDuring(since, stalls, lanes, tasks) {
+  if (
+    typeof since !== "string" ||
+    !stalls ||
+    !Array.isArray(stalls.items) ||
+    typeof stalls.planDay !== "string"
+  )
+    return null;
+  const shown = new Set(lanes.map((l) => l.id));
+  const byId = new Map(
+    tasks.filter((t) => shown.has(t.lane)).map((t) => [t.id, t]),
+  );
+  const items = stalls.items.flatMap((i) => {
+    const t = i && byId.get(i.id);
+    if (
+      !t ||
+      typeof i.status !== "string" ||
+      !Number.isSafeInteger(i.days) ||
+      i.days < 1 ||
+      !DAY.test(i.since) ||
+      !DAY.test(i.until)
+    )
+      return [];
+    return [
+      {
+        id: t.id,
+        number: t.number ?? null,
+        title: t.title,
+        url: t.url || "",
+        status: i.status,
+        days: i.days,
+        since: i.since,
+        until: i.until,
+        ongoing: i.ongoing === true,
+      },
+    ];
+  });
+  return { items, planDay: stalls.planDay };
 }
 
 // 見送り・取消を除いた表示中の PBI とその下の作業のうち、Sprint 開始以降に起票したもの（開始ちょうどを含む）。
@@ -296,6 +343,12 @@ const leftBreakdown = (l) =>
   ]
     .filter(Boolean)
     .join("・");
+const STALLS_LABEL = "Sprint 中の停滞";
+const STALLS_NOTE =
+  "バーンダウンの記録で、Doing・Wait の同じ Status のまま 2 学校日以上変わらなかったタスク（いちばん長い区間）。記録の無い日はまたがない";
+const stallWhen = (i) =>
+  `${i.status} のまま ${i.days} 学校日（${shortDay(i.since)}〜${shortDay(i.until)}${i.ongoing ? "・今も" : ""}）`;
+const stallsCount = (st) => `${st.items.length}件`;
 const leftRef = (i) => `${ref(i.number)}${i.to ? `→${i.to}` : ""}`;
 const leftText = (l) =>
   `${l.items.length}件${leftBreakdown(l) ? `（${leftBreakdown(l)}）` : ""}${
@@ -412,6 +465,16 @@ export function reviewMarkdown(
     }
   }
   out.push("### 反省", "");
+  if (m.stalls) {
+    out.push(`#### ${STALLS_LABEL}（${stallsCount(m.stalls)}）`, "");
+    if (!m.stalls.items.length) out.push("なし", "");
+    else {
+      for (const i of m.stalls.items)
+        out.push(`- ${ref(i.number)} ${cell(i.title)} — ${cell(stallWhen(i))}`);
+      out.push("");
+    }
+    out.push(`（${STALLS_NOTE}）`, "");
+  }
   if (carried) out.push(`#### ${carriedLabel(carried)}`, "", carried.text, "");
   for (const [key, label] of REFLECTION) {
     const text = (reflection[key] || "").trim();
@@ -492,7 +555,19 @@ export function reviewHtml(
               .join("")}</tbody></table><p>（${PEOPLE_NOTE}）</p>`
           : "<p>なし</p>"
       }`;
-  const reflected = `<h3>反省</h3>${carried ? `<h4>${escHtml(carriedLabel(carried))}</h4><p>${lines(carried.text)}</p>` : ""}${REFLECTION.map(
+  const stalled = m.stalls
+    ? `<h4>${escHtml(`${STALLS_LABEL}（${stallsCount(m.stalls)}）`)}</h4>${
+        m.stalls.items.length
+          ? `<ul>${m.stalls.items
+              .map(
+                (i) =>
+                  `<li>${escHtml(`${ref(i.number)} ${i.title}`)} — ${escHtml(stallWhen(i))}</li>`,
+              )
+              .join("")}</ul>`
+          : "<p>なし</p>"
+      }<p>（${escHtml(STALLS_NOTE)}）</p>`
+    : "";
+  const reflected = `<h3>反省</h3>${stalled}${carried ? `<h4>${escHtml(carriedLabel(carried))}</h4><p>${lines(carried.text)}</p>` : ""}${REFLECTION.map(
     ([key, label]) => {
       const text = (reflection[key] || "").trim();
       return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
@@ -566,7 +641,35 @@ function leftElement(m) {
       )
     : null;
 }
-// 記録（#85・#91）が後から届いたとき、入力中の理由・反省を作り直さずにこの 2 行だけ差し替える。
+// Sprint 中の停滞（#151）は反省の見出しの下、前回の「次に変えること」より前に出す。
+function stallsElement(m) {
+  if (!m.stalls) return null;
+  return el(
+    "section",
+    { id: "review-stalls", class: "review-stalls" },
+    el(
+      "span",
+      { class: "review-stat-label" },
+      `${STALLS_LABEL}（${stallsCount(m.stalls)}）`,
+    ),
+    m.stalls.items.length
+      ? el(
+          "ul",
+          { class: "review-stalls-list" },
+          ...m.stalls.items.map((i) =>
+            el(
+              "li",
+              { "data-review-stall": i.id },
+              link(i.url, `${ref(i.number)} ${i.title}`),
+              el("span", { class: "review-task-meta" }, stallWhen(i)),
+            ),
+          ),
+        )
+      : el("p", { class: "review-unset" }, "停滞したタスクはありません"),
+    el("span", { class: "review-added-note" }, `${STALLS_NOTE}。`),
+  );
+}
+// 記録（#85・#91・#151）が後から届いたとき、入力中の理由・反省を作り直さずにこの 3 か所だけ差し替える。
 export function renderAdded(root, m) {
   const swap = (selector, next, after) => {
     const current = root.querySelector(selector);
@@ -580,6 +683,7 @@ export function renderAdded(root, m) {
       ? "#review-added"
       : "#review-velocity-trend",
   );
+  swap("#review-stalls", stallsElement(m), () => "#review-reflection-heading");
 }
 export function renderReview(root, m, notes) {
   const stat = (label, value, hint = "") =>
@@ -803,7 +907,8 @@ export function renderReview(root, m, notes) {
             : null,
         ].filter(Boolean)
       : []),
-    el("h3", {}, "反省"),
+    el("h3", { id: "review-reflection-heading" }, "反省"),
+    ...[stallsElement(m)].filter(Boolean),
     el("div", { id: "review-carried", class: "review-carried", hidden: true }),
     reflection,
   );
