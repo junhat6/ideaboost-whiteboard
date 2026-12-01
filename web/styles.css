@@ -6351,3 +6351,35 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
 .daily-timer.over .daily-timer-round {
   color: var(--error);
 }
+
+/* 全画面の発表中の行の Demo goal 欄（#197）。デモで映すため、体験と受け入れ条件を小見出し付きで並べ、
+   チェックは ✓ / □。文字は画面共有の向こうでも読める大きさにし、見出しも行と同じ行の高さにして
+   fitCardTitles の整数行の切りそろえを保つ。済みの印は進捗ゲージの完了色（#191 と同じ）。 */
+#board.presenting .board-row.is-presented .goal-text.goal-presented {
+  font-size: 16px;
+  line-height: 26px;
+  white-space: pre-wrap;
+}
+#board.presenting .board-row.is-presented .goal-checks {
+  font-size: 13px;
+  line-height: 20px;
+  margin-bottom: 4px;
+}
+.goal-presented .goal-line,
+.goal-presented .goal-heading {
+  display: block;
+}
+.goal-presented .goal-heading {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.goal-presented .goal-check-mark {
+  display: inline-block;
+  min-width: 1.2em;
+  font-weight: 700;
+  color: var(--muted);
+}
+.goal-presented .goal-check[data-check="done"] .goal-check-mark {
+  color: var(--progress-complete);
+}
