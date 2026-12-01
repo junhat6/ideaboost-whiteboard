@@ -175,6 +175,63 @@ test("Demo goal shows a quiet missing cue only for PBIs without acceptance crite
   await expect(goals.nth(1)).toHaveText("- 一覧で絞り込める");
   await expect(page.locator(".goal-text.goal-missing")).toHaveCount(1);
 });
+// #191: デイリー・スプリントレビューで「デモできる PBI か」を開かずに見比べる。
+// Demo goal の全ての節のチェックリストを数え、欄の本文は原文のまま、整数行で欠けずに残す。
+test("Demo goal counts acceptance checklist items without changing the source text", async ({
+  page,
+}) => {
+  const s = await setup(page);
+  s.board.lanes[0].body =
+    "## ユーザーに提供する体験\n一覧で絞り込める\n\n## 受け入れ条件\n- [x] 担当者で絞れる\n- [ ] 番号で探せる\n* [X] 空なら案内を出す\n\n## 詳細\n- [ ] 節の外は数えない\n```\n- [x] コードの中も数えない\n```";
+  s.board.lanes[1].body = "## 受け入れ条件\n- [x] 見積が出る\n- [x] 合計が出る";
+  s.board.lanes[2].body = "## 受け入れ条件\n- 一覧で絞り込める";
+  s.board.lanes[3].body = "## 受け入れ条件\n- [ ] 見送った PBI";
+  (s.board.lanes[3] as any).status = "見送り";
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  const rows = page.locator(".board-row:not(.board-head) .goal-cell");
+  const first = rows.nth(0).locator(".goal-checks");
+  await expect(first).toHaveText(/受け入れ条件 ✓ 2\/3/);
+  await expect(first).toHaveAttribute("data-state", "open");
+  await expect(first.locator(".goal-checks-label")).toHaveText(
+    "受け入れ条件のチェック 3 件中 2 件済み",
+  );
+  // 欄の本文は最初の節の原文のまま。
+  await expect(rows.nth(0).locator(".goal-text")).toHaveText(
+    "一覧で絞り込める",
+  );
+  await expect(rows.nth(1).locator(".goal-checks")).toHaveAttribute(
+    "data-state",
+    "complete",
+  );
+  await expect(rows.nth(1).locator(".goal-checks")).toContainText("2/2");
+  await expect(rows.nth(2).locator(".goal-checks")).toHaveCount(0);
+  await expect(rows.nth(3).locator(".goal-checks")).toHaveCount(0);
+  // 済み数の行を差し引いても、本文は整数行で欄の中に収まる。
+  const fit = await page.evaluate(() =>
+    [...document.querySelectorAll(".goal-cell")].map((cell) => {
+      const text = cell.querySelector(".goal-text") as HTMLElement;
+      const line = parseFloat(getComputedStyle(text).lineHeight);
+      const rows = text.getBoundingClientRect().height / line;
+      return {
+        whole: Math.abs(rows - Math.round(rows)) < 0.1,
+        inside:
+          text.getBoundingClientRect().bottom <=
+          cell.getBoundingClientRect().bottom + 1,
+      };
+    }),
+  );
+  expect(fit.every((f) => f.whole && f.inside)).toBe(true);
+  // チェックを済ませて読み直すと、全て済みの表示に変わる。
+  s.board.lanes[0].body = s.board.lanes[0].body.replace(
+    "- [ ] 番号で探せる",
+    "- [x] 番号で探せる",
+  );
+  // 「最新を取得」の後も操作バーは開いたまま。
+  await page.locator("#refresh").click();
+  await expect(first).toHaveAttribute("data-state", "complete");
+  await expect(first).toContainText("3/3");
+});
 test("auto refresh continues in editor, pauses in picker and resumes", async ({
   page,
 }) => {

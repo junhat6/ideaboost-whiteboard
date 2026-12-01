@@ -2717,6 +2717,39 @@ input[type="checkbox"] {
 #board .goal-text.goal-missing:hover {
   color: var(--accent-hover);
 }
+/* 受け入れ条件のチェックの済み数（#191）: 本文の上に 1 行だけ。本文は原文のまま。
+   全て済みなら進捗ゲージの完了色にして、デモできる PBI を 6 行から見分ける。 */
+#board .goal-checks {
+  flex-shrink: 0;
+  margin: 0 0 2px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#board .goal-checks[data-state="complete"] {
+  color: var(--progress-complete);
+}
+#board.compact .goal-checks {
+  font-size: 9px;
+  line-height: 12px;
+  margin-bottom: 1px;
+}
+#board.dense .goal-checks {
+  display: none;
+}
+.goal-checks-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 .toolbar input,
 .toolbar select,
