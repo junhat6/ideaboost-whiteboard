@@ -8,6 +8,7 @@ import {
   goalImageSvg,
   REMAINING_IMAGE_ROWS,
   remainingImageSvg,
+  reflectionImageSvg,
   carriedChange,
   restoreNotes,
   reviewHtml,
@@ -1095,4 +1096,99 @@ test("remaining-task image uses the written reasons, reads （記入） when emp
     Number(x[1]),
   );
   assert.ok(Math.max(...ys) <= 900 - 16, String(Math.max(...ys)));
+});
+
+// 反省の画像（#160）: 人が書いた 2 欄を左右のカードに、記録の節はあるものだけ下の帯に描く。
+// 未記入は「（記入）」、入りきらない本文は「…」で切って欄の名前を画像に書き、記録の多い節は「ほか N件」。
+test("reflection image draws both written fields, only the recorded sections and says what was cut", () => {
+  const base = {
+    lanes: [lane("p1", 1)],
+    tasks: [task("t11", "p1", { title: "<A&B>" })],
+    points: () => 3,
+    goal,
+    sprint: "Sprint 10",
+  };
+  const plain = reflectionImageSvg(reviewModel(base), {
+    reflection: { good: "  - 毎日デモできた\n早めに共有した ", change: "" },
+  });
+  assert.equal(plain.width, 1600);
+  assert.equal(plain.height, 900);
+  assert.match(plain.markup, />Sprint 10 反省</);
+  assert.match(
+    plain.markup,
+    /data-reflection-card="good" data-reflection="set" data-cut="false"/,
+  );
+  assert.match(
+    plain.markup,
+    /data-reflection-card="change" data-reflection="unset"/,
+  );
+  // 箇条書きの記号は「・」にそろえ、段落はそのまま。未記入は Markdown と同じ「（記入）」。
+  assert.match(plain.markup, /data-reflection-line="">・毎日デモできた</);
+  assert.match(plain.markup, /data-reflection-line="">早めに共有した</);
+  assert.match(plain.markup, /data-reflection-line="">（記入）</);
+  // 記録が無い Sprint は帯を描かない（0 件と断定しない）。切っていなければ注記も無い。
+  assert.doesNotMatch(
+    plain.markup,
+    /data-reflection-record|data-reflection-cut/,
+  );
+
+  const recorded = reviewModel({
+    ...base,
+    since: "2026-10-27T15:00:00.000Z",
+    stalls: {
+      planDay: "2026-10-28",
+      items: [
+        {
+          id: "t11",
+          status: "レビュー中",
+          days: 2,
+          since: "2026-10-28",
+          until: "2026-10-30",
+          ongoing: false,
+        },
+      ],
+    },
+    dailies: {
+      limitMs: 15 * 60000,
+      items: Array.from({ length: 12 }, (_, i) => ({
+        day: `2026-10-${String(28 + (i % 4)).padStart(2, "0")}`,
+        durationMs: (10 + i) * 60000,
+        done: 3,
+        total: 4,
+      })),
+    },
+  });
+  const long = "長い反省の文".repeat(400);
+  const full = reflectionImageSvg(recorded, {
+    reflection: { good: long, change: "見積を先に書く" },
+    carried: { sprint: "Sprint 9", text: "Wait を毎朝見る" },
+  }).markup;
+  const records = [...full.matchAll(/data-reflection-record="(\w+)"/g)].map(
+    ([, k]) => k,
+  );
+  assert.deepEqual(records, ["stalls", "dailies", "carried"]);
+  assert.match(full, />Sprint 中の停滞（1件）</);
+  assert.match(full, />#11 &lt;A&amp;B&gt; — レビュー中 のまま 2 学校日/);
+  assert.match(full, />デイリーの時間（記録）（12回・15分超過 /);
+  assert.match(full, /data-reflection-record-line="">ほか \d+件</);
+  assert.match(full, />前回（Sprint 9）に決めた「次に変えること」</);
+  assert.match(full, />Wait を毎朝見る</);
+  assert.match(
+    full,
+    /data-reflection-card="good" data-reflection="set" data-cut="true"/,
+  );
+  assert.match(
+    full,
+    /data-reflection-cut="">「…」で切った欄（良かったこと）は、まとめに全文があります</,
+  );
+  // 停滞が 0 件の Sprint は「なし」と描く（記録はあるので節は残す）。
+  const none = reflectionImageSvg(
+    reviewModel({
+      ...base,
+      since: "2026-10-27T15:00:00.000Z",
+      stalls: { planDay: "2026-10-28", items: [] },
+    }),
+  ).markup;
+  assert.match(none, /data-reflection-record="stalls"/);
+  assert.match(none, /data-reflection-record-line="">なし</);
 });

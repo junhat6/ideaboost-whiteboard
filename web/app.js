@@ -7017,6 +7017,7 @@ async function openSprintReview() {
   $("#sprint-review-copy-pbis").disabled = !lanes;
   $("#sprint-review-copy-goals").disabled = !lanes;
   $("#sprint-review-copy-remaining").disabled = !lanes;
+  $("#sprint-review-copy-reflection").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
   const model = reviewModel;
@@ -7115,7 +7116,7 @@ $("#sprint-review-copy").onclick = async () => {
     delete status.dataset.state;
   }, 4000);
 };
-// ボード（#118）・ベロシティの推移（#125）・PBI 一覧（#137）・デモゴール（#154）・残ったタスク（#155）を 1 枚の画像でコピーする。
+// ボード（#118）・ベロシティの推移（#125）・PBI 一覧（#137）・デモゴール（#154）・残ったタスク（#155）・反省（#160）を 1 枚の画像でコピーする。
 // ClipboardItem へ Promise を渡し、クリック直後に write を呼ぶ（Safari のユーザー操作の条件）。
 function copyReviewImage(model, image, done) {
   const status = $("#sprint-review-status");
@@ -7196,6 +7197,18 @@ $("#sprint-review-copy-remaining").onclick = () => {
     reviewModel,
     reviewModule.remainingImageSvg(reviewModel, reviewNotes.reasons),
     "残ったタスクを画像でコピーしました。スライドに貼り付けられます。",
+  );
+};
+// 反省（#160）は、画面で書いた良かったこと / 次に変えることと、まとめに並べた記録・前回の Try から描く（通信しない）。
+$("#sprint-review-copy-reflection").onclick = () => {
+  if (!reviewModule || !reviewModel) return;
+  copyReviewImage(
+    reviewModel,
+    reviewModule.reflectionImageSvg(reviewModel, {
+      reflection: reviewNotes.reflection,
+      carried: reviewNotes.carried,
+    }),
+    "反省を画像でコピーしました。スライドに貼り付けられます。",
   );
 };
 $("#about").onclick = () => {

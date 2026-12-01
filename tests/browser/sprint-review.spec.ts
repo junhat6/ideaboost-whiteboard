@@ -1181,3 +1181,68 @@ test("remaining-task image is reachable by keyboard and carries the reasons writ
   await expect(status).toHaveAttribute("data-state", "error");
   await expect(status).not.toContainText("コピーしました");
 });
+
+// 反省を 1 枚の画像でコピーする（#160）。キーボードで届き、画面で書いた良かったこと / 次に変えることを
+// そのまま、未記入は「（記入）」で 16:9 の PNG に描く。通信せず、拒否されたら成功と出さない。
+test("reflection image is reachable by keyboard and carries what was written on screen", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob: Blob) => {
+      if (blob.type.startsWith("image/svg"))
+        (window as any).reflectionSvg = blob.text();
+      return create(blob);
+    };
+  });
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  await dialog
+    .locator('[data-review-reflection="good"]')
+    .fill("毎日デモできた\n早めに共有した");
+  const copy = dialog.getByRole("button", { name: "反省を画像でコピー" });
+  await expect(copy).toBeEnabled();
+  // 画像コピーの並び（… → 残ったタスク → 反省）を Tab でたどって届く。
+  await dialog
+    .getByRole("button", { name: "残ったタスクを画像でコピー" })
+    .focus();
+  await page.keyboard.press("Tab");
+  await expect(copy).toBeFocused();
+  await page.keyboard.press("Enter");
+  const status = dialog.locator("#sprint-review-status");
+  await expect(status).toContainText("反省を画像でコピーしました");
+  await expect(status).toHaveAttribute("data-state", "done");
+  const image = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await item.getType("image/png"));
+    return {
+      types: item.types,
+      width: bitmap.width,
+      height: bitmap.height,
+      svg: (await (window as any).reflectionSvg) as string,
+    };
+  });
+  expect(image.types).toContain("image/png");
+  expect([image.width, image.height]).toEqual([3200, 1800]);
+  expect(image.svg).toContain(">毎日デモできた<");
+  expect(image.svg).toContain(">早めに共有した<");
+  expect(image.svg).toMatch(
+    /data-reflection-card="change" data-reflection="unset"/,
+  );
+  expect(image.svg).toContain(">（記入）<");
+  expect(f.posts()).toBe(before);
+
+  await page.evaluate(() => {
+    navigator.clipboard.write = () =>
+      Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await page.keyboard.press("Enter");
+  await expect(status).toContainText("画像をコピーできませんでした");
+  await expect(status).toHaveAttribute("data-state", "error");
+  await expect(status).not.toContainText("コピーしました");
+});
