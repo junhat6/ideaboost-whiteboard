@@ -1948,6 +1948,46 @@ dialog dt,
   font-size: 16px;
   line-height: 1.85;
 }
+/* コメントの @ 補完（#170）。入力欄の下に流し込み、入力中の文字に重ねない。 */
+#comment-mention {
+  margin: 4px 0 0;
+  padding: 4px;
+  list-style: none;
+  max-width: 360px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  scroll-margin-block-end: 16px;
+}
+#comment-mention[hidden] {
+  display: none;
+}
+#comment-mention [role="option"] {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1.4;
+}
+#comment-mention [role="option"][aria-selected="true"] {
+  background: var(--selected);
+}
+.mention-login {
+  font-weight: 600;
+  color: var(--ink);
+}
+.mention-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .comment-actions {
   justify-content: space-between;
 }
