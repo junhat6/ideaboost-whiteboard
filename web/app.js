@@ -810,11 +810,42 @@ function goalMissing(lane, text) {
     !canceledLane(lane)
   );
 }
+// 受け入れ条件のチェックの済み数（#191）: デイリーやスプリントレビューで「デモできる状態か」を
+// 1 件ずつ開かずに 6 行から見比べるため、Demo goal の節（体験・受け入れ条件 等、レビュー用まとめと
+// 同じ見出し）にあるチェックリスト（- [x] / - [ ]）を数える。欄に出す本文は最初の節だけだが、
+// チェックは受け入れ条件の節にあることが多いので全ての節を数える。取得済みの本文だけを読む。
+const GOAL_CHECK_LINE = /^\s*[-*+]\s+\[([ xX])\](?=\s)/;
+function goalChecks(body) {
+  let done = 0,
+    total = 0;
+  for (const s of goalSections(body))
+    for (const line of s.text.split("\n")) {
+      const m = line.match(GOAL_CHECK_LINE);
+      if (!m) continue;
+      total++;
+      if (m[1].trim()) done++;
+    }
+  return { done, total };
+}
+function goalChecksMarkup(lane) {
+  if (
+    !adapter ||
+    snapshotPending ||
+    lane?.type !== "PBI" ||
+    typeof lane.body !== "string" ||
+    canceledLane(lane)
+  )
+    return "";
+  const { done, total } = goalChecks(lane.body);
+  if (!total) return "";
+  const complete = done === total;
+  return `<p class="goal-checks" data-goal-checks="${esc(lane.id)}" data-state="${complete ? "complete" : "open"}"><span class="goal-checks-label">受け入れ条件のチェック ${total} 件中 ${done} 件済み</span><span aria-hidden="true">受け入れ条件 ✓ ${done}/${total}</span></p>`;
+}
 function goalButton(lane) {
   const text = goal(lane.body || "");
   return goalMissing(lane, text)
     ? `<button class="goal-text goal-missing" data-pbi="${esc(lane.id)}" aria-label="${esc(`${GOAL_MISSING_LABEL}（#${lane.number}）`)}">受け入れ条件 未記入</button>`
-    : `<button class="goal-text" data-pbi="${esc(lane.id)}">${esc(text)}</button>`;
+    : `${goalChecksMarkup(lane)}<button class="goal-text" data-pbi="${esc(lane.id)}">${esc(text)}</button>`;
 }
 // 担当者の絞り込みの「未割り当て」（#127）。GitHub の login に ":" は使えないので、人と衝突しない。
 const UNASSIGNED = ":unassigned";
@@ -2001,10 +2032,17 @@ function fitCardTitles() {
     const parent = button.parentElement;
     const css = getComputedStyle(parent);
     const line = parseFloat(getComputedStyle(button).lineHeight);
+    // 受け入れ条件のチェックの行（#191）を除いた高さで、本文を整数行にそろえる。
+    const checks = parent.querySelector(".goal-checks");
+    const checksHeight = checks
+      ? checks.getBoundingClientRect().height +
+        parseFloat(getComputedStyle(checks).marginBottom)
+      : 0;
     const available =
       parent.clientHeight -
       parseFloat(css.paddingTop) -
-      parseFloat(css.paddingBottom);
+      parseFloat(css.paddingBottom) -
+      checksHeight;
     button.style.maxHeight = `${Math.max(0, Math.floor(available / line)) * line}px`;
   }
   for (const button of document.querySelectorAll(".pbi-title")) {
