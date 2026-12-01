@@ -5,7 +5,8 @@ import { setup } from "./fixtures";
 // 経過を出す。A で人を送ると話している人の時間を 0:00 から並べ、15 分を超えると「超過」の
 // 文言を出す。同じタブの再読み込み・再描画・全画面の出入りで消えず、入力中・修飾キー付き・ダイアログ
 // 表示中は反応しない。GitHub へは書かず読み取りも増やさない。10 秒以上話して送られた人を「話した」に
-// 数え、まだの人を 2 行目に並べる（#145）。計っている間の再読み込みでは話している人の絞り込みを戻す（#148）。文言・境界の細部は tests/daily-timer.test.ts。
+// 数え、まだの人を 2 行目に並べる（#145）。計っている間の再読み込みでは話している人の絞り込みを戻す（#148）。
+// 1 分以上計って止めたら、長さと話した人数（名前なし）を 1 回だけ記録に送り、失敗しても送り直さない（#156）。文言・境界の細部は tests/daily-timer.test.ts。
 const pill = (page: Page) => page.locator("#daily-timer-display");
 
 async function ready(page: Page) {
@@ -66,6 +67,8 @@ test("D で計り始め、A で話す人の時間を並べ、再読み込みし�
     "false",
   );
   expect(f.posts()).toBe(0);
+  // 1 分未満は押し間違いとして記録に送らない。
+  expect(f.dailyRecords.bodies).toEqual([]);
   // 再読み込み 1 回ぶんの読み取りだけ（計っている間に読み取りを増やさない）。
   expect(f.reads()).toBeLessThanOrEqual(reads * 2);
 });
@@ -112,9 +115,15 @@ test("15 分を超えたら「超過」を出し、全画面でも見え、入�
   await page.keyboard.press("d");
   await expect(pill(page)).toBeVisible();
   await page.keyboard.press("Escape");
-  // 時計ボタンでも止められる。
+  // 時計ボタンでも止められる。記録に残せなくても送り直さず、通知で知らせる（#156）。
+  f.dailyRecords.status = 503;
   await page.locator("#daily-timer").click();
   await expect(pill(page)).toBeHidden();
+  await expect(page.locator("#announcement")).toHaveText(
+    /^デイリー: 16:\d\d で終了.*。記録に残せませんでした（送り直しはしません）$/,
+  );
+  await page.waitForTimeout(300);
+  expect(f.dailyRecords.bodies).toHaveLength(1);
   expect(f.posts()).toBe(0);
 });
 
@@ -180,8 +189,20 @@ test("10 秒以上話して送られた人を「話した」に数え、まだ�
   await page.locator("#board").focus();
   await page.keyboard.press("d");
   await expect(page.locator("#announcement")).toHaveText(
-    /^デイリー: \d+:\d\d で終了（話した 1\/\d+ 人）$/,
+    /^デイリー: 1:\d\d で終了（話した 1\/\d+ 人）。Sprint の記録に残しました$/,
   );
+  // 送るのは長さと人数だけ（名前・login は送らない）。
+  expect(f.dailyRecords.bodies).toHaveLength(1);
+  const sent = f.dailyRecords.bodies[0] as Record<string, unknown>;
+  expect(Object.keys(sent).sort()).toEqual([
+    "done",
+    "durationMs",
+    "requestId",
+    "total",
+  ]);
+  expect(sent.done).toBe(1);
+  expect(sent.durationMs).toBeGreaterThanOrEqual(60 * 1000);
+  expect(JSON.stringify(sent)).not.toContain("alice");
   // 止めると記録は消え、次に計り始めたら 0 から。
   await page.keyboard.press("d");
   await expect(round).toHaveText(/^話した 0\//);

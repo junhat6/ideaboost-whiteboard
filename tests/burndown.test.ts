@@ -1147,3 +1147,184 @@ test("GET は初日以降の記録と今の観測から Sprint 中の停滞を�
     ["a"],
   );
 });
+
+const dailyRequest = (
+  body: Record<string, unknown>,
+  origin = "https://test",
+  path = "https://test/api/burndown/daily",
+) =>
+  new Request(path, {
+    method: "POST",
+    headers: { Origin: origin },
+    body: JSON.stringify(body),
+  });
+test("デイリーの時間（#156）は今の割当期間の Sprint にその日の 1 件で残り、同じ日は長いほう・同 request は同じ結果", async () => {
+  const f = fixture();
+  const valid = {
+    durationMs: 17 * 60000,
+    done: 5,
+    total: 6,
+  };
+  // 割当期間の中に Sprint が無ければ残さない（未来の Sprint に付けない）。
+  assert.equal(
+    (
+      await f.history.fetch(
+        dailyRequest({ ...valid, requestId: crypto.randomUUID() }),
+      )
+    ).status,
+    404,
+  );
+  f.data.milestones[0].assignmentWindow = {
+    policy: "sprint-v2-exclusive-jst",
+    startAt: "2026-10-26T15:00:00.000Z",
+    endAt: "2026-11-02T15:00:00.000Z",
+  };
+  let result: any = await (await f.read()).json();
+  assert.deepEqual(result.dailyLog, { limitMs: 15 * 60000, items: [] });
+  const id = crypto.randomUUID();
+  const first: any = await (
+    await f.history.fetch(dailyRequest({ ...valid, requestId: id }))
+  ).json();
+  const entry = { day: "2026-10-27", ...valid };
+  assert.deepEqual(first, { ok: true, milestone: 9, entry });
+  // 同じ requestId は同じ結果。中身が違えば 409。
+  assert.deepEqual(
+    await (
+      await f.history.fetch(dailyRequest({ ...valid, requestId: id }))
+    ).json(),
+    first,
+  );
+  assert.equal(
+    (
+      await f.history.fetch(
+        dailyRequest({ ...valid, durationMs: 120000, requestId: id }),
+      )
+    ).status,
+    409,
+  );
+  // 同じ日の短い計測（押し直し）では上書きしない。長ければ置き換える。
+  const short: any = await (
+    await f.history.fetch(
+      dailyRequest({
+        ...valid,
+        durationMs: 120000,
+        requestId: crypto.randomUUID(),
+      }),
+    )
+  ).json();
+  assert.deepEqual(short.entry, entry);
+  await f.history.fetch(
+    dailyRequest({
+      durationMs: 18 * 60000,
+      done: 6,
+      total: 6,
+      requestId: crypto.randomUUID(),
+    }),
+  );
+  // 次の日は別の 1 件。GET は日付の古い順に返す。
+  f.advance(86400000);
+  await f.history.fetch(
+    dailyRequest({
+      durationMs: 9 * 60000,
+      done: 6,
+      total: 6,
+      requestId: crypto.randomUUID(),
+    }),
+  );
+  result = await (await f.read()).json();
+  assert.deepEqual(result.dailyLog.items, [
+    { day: "2026-10-27", durationMs: 18 * 60000, done: 6, total: 6 },
+    { day: "2026-10-28", durationMs: 9 * 60000, done: 6, total: 6 },
+  ]);
+  // 公開範囲が失効していれば書かない。
+  f.status = 403;
+  assert.equal(
+    (
+      await f.history.fetch(
+        dailyRequest({
+          ...valid,
+          durationMs: 3600000,
+          requestId: crypto.randomUUID(),
+        }),
+      )
+    ).status,
+    403,
+  );
+  f.status = 200;
+  assert.equal(
+    (await (await f.read()).json()).dailyLog.items[1].durationMs,
+    9 * 60000,
+  );
+});
+test("デイリーの時間の検証: 1 分未満・4 時間超・人数の矛盾・余分な項目・名前・Origin・milestone 指定・大きな本文は受け取らない", async () => {
+  const f = fixture();
+  const ok = { durationMs: 600000, done: 1, total: 2 };
+  for (const body of [
+    { ...ok, durationMs: 59999 },
+    { ...ok, durationMs: 4 * 3600000 + 1 },
+    { ...ok, durationMs: 600000.5 },
+    { ...ok, done: 3 },
+    { ...ok, total: 101, done: 0 },
+    { ...ok, done: -1 },
+    { ...ok, speaker: "someone" },
+    { ...ok, day: "2026-10-01" },
+    { ...ok, durationMs: "600000" },
+  ])
+    assert.equal(
+      (
+        await f.history.fetch(
+          dailyRequest({ ...body, requestId: crypto.randomUUID() }),
+        )
+      ).status,
+      400,
+      JSON.stringify(body),
+    );
+  assert.equal(
+    (await f.history.fetch(dailyRequest({ ...ok, requestId: "x" }))).status,
+    400,
+  );
+  assert.equal(
+    (
+      await f.history.fetch(
+        dailyRequest(
+          { ...ok, requestId: crypto.randomUUID() },
+          "https://evil.test",
+        ),
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await f.history.fetch(
+        dailyRequest(
+          { ...ok, requestId: crypto.randomUUID() },
+          "https://test",
+          "https://test/api/burndown/daily?milestone=9",
+        ),
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await f.history.fetch(
+        new Request("https://test/api/burndown/daily", {
+          method: "POST",
+          headers: { Origin: "https://test" },
+          body: "x".repeat(4097),
+        }),
+      )
+    ).status,
+    400,
+  );
+  // 検証で止まった書き込みは GitHub を読まない。
+  assert.equal(f.reads, 0);
+  // 保存済みの壊れた 1 件は GET で捨てる（全体は捨てない）。
+  f.map.set("daily-log:9", [
+    { day: "2026-10-27", durationMs: 600000, done: 1, total: 2 },
+    { day: "bad", durationMs: 600000, done: 1, total: 2 },
+  ]);
+  const result: any = await (await f.read()).json();
+  assert.equal(result.dailyLog.items.length, 1);
+});

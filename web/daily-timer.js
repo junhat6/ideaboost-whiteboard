@@ -112,3 +112,16 @@ export function timerView(timer, now, speakerName = "") {
     (lap ? `、${speakerName || timer.speaker} ${lap}` : "");
   return { total, over, lap, label };
 }
+
+// 止めたときに残す記録（#156）。1 分未満は押し間違いとして残さない（null）。名前は入れず、数だけ。
+export const RECORD_MIN_MS = 60 * 1000;
+/**
+ * @param {Timer} timer
+ * @param {number} now
+ * @param {{done: number, total: number}} round 止めた時点の話した人数（roundView の結果）
+ */
+export function dailyRecord(timer, now, round) {
+  const durationMs = Math.floor(now - timer.start);
+  if (!(durationMs >= RECORD_MIN_MS)) return null;
+  return { durationMs, done: round.done, total: round.total };
+}

@@ -536,6 +536,57 @@ export function previousSchoolDay(
     : { day: pick(observedDays), basis: "observed" };
 }
 
+// 設定・記録の POST の本文は 4KB まで。超えたら読みかけで止めて null。
+async function readSmallBody(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > 4096) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const buffer = new Uint8Array(bytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return new TextDecoder().decode(buffer);
+}
+// デイリーの時間の記録（#156）。1 分未満は誤操作として画面が送らず、4 時間を超える値は消し忘れとして受け取らない。
+export const DAILY_LIMIT_MS = 15 * 60000,
+  DAILY_LOG_MIN_MS = 60000,
+  DAILY_LOG_MAX_MS = 4 * 3600000,
+  DAILY_LOG_MAX_DAYS = 60;
+export type DailyLogEntry = {
+  day: string;
+  durationMs: number;
+  done: number;
+  total: number;
+};
+const countOk = (n: unknown): n is number =>
+  Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= 100;
+export function validDailyLogEntry(value: unknown): value is DailyLogEntry {
+  if (!value || typeof value !== "object") return false;
+  const e = value as Record<string, unknown>;
+  return (
+    typeof e.day === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(e.day) &&
+    Number.isSafeInteger(e.durationMs) &&
+    (e.durationMs as number) >= DAILY_LOG_MIN_MS &&
+    (e.durationMs as number) <= DAILY_LOG_MAX_MS &&
+    countOk(e.done) &&
+    countOk(e.total) &&
+    (e.done as number) <= (e.total as number)
+  );
+}
 export class BurnHistory {
   private tail: Promise<unknown> = Promise.resolve();
   // 最終コメントを読む観測（#81）は読み取りが重いので、デイリーの強調を
@@ -853,28 +904,9 @@ export class BurnHistory {
   private async saveSchedule(request: Request, milestone: number) {
     if (request.headers.get("Origin") !== new URL(request.url).origin)
       return Response.json({ error: "origin_mismatch" }, { status: 403 });
-    const reader = request.body?.getReader();
-    if (!reader)
+    const body = await readSmallBody(request);
+    if (body === null)
       return Response.json({ error: "invalid_schedule" }, { status: 400 });
-    const chunks: Uint8Array[] = [];
-    let bytes = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > 4096) {
-        await reader.cancel();
-        return Response.json({ error: "invalid_schedule" }, { status: 400 });
-      }
-      chunks.push(value);
-    }
-    const buffer = new Uint8Array(bytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      buffer.set(chunk, offset);
-      offset += chunk.length;
-    }
-    const body = new TextDecoder().decode(buffer);
     let v: {
       schoolDays: string[];
       expectedRevision: string;
@@ -927,12 +959,107 @@ export class BurnHistory {
       return Response.json({ ok: true, schedule });
     });
   }
+  // 今が割当期間の中にある Sprint（終わりの近い順）。終了の境界を記録した Sprint は除く。
+  private activeMilestones(
+    source: BurnSource,
+    boundaries: Map<number, EndingBoundary>,
+  ) {
+    return source.milestones
+      .filter((m) => {
+        const window = assignmentWindow(m);
+        return (
+          !boundaries.has(m.number) &&
+          window &&
+          window.start <= this.now() &&
+          this.now() < window.end
+        );
+      })
+      .sort(
+        (a, b) =>
+          Date.parse(a.assignmentWindow!.endAt) -
+          Date.parse(b.assignmentWindow!.endAt),
+      );
+  }
+  private async dailyLog(milestone: number) {
+    const stored = await this.storage.get<unknown>(`daily-log:${milestone}`);
+    return Array.isArray(stored) ? stored.filter(validDailyLogEntry) : [];
+  }
+  // デイリーの時間（#156）。D で止めたときの長さと話した人数を、今の割当期間の Sprint に
+  // その日（JST）の 1 件として残す。同じ日は長いほうを残し、誤って押し直した短い計測で上書きしない。
+  // 名前・login は受け取らない。GitHub へは書かない。
+  private async saveDaily(request: Request) {
+    if (request.headers.get("Origin") !== new URL(request.url).origin)
+      return Response.json({ error: "origin_mismatch" }, { status: 403 });
+    const body = await readSmallBody(request);
+    let v: Record<string, unknown> | null = null;
+    try {
+      v = body === null ? null : JSON.parse(body);
+    } catch {
+      v = null;
+    }
+    const keys = ["durationMs", "done", "total", "requestId"];
+    if (
+      !v ||
+      typeof v !== "object" ||
+      Array.isArray(v) ||
+      Object.keys(v).some((k) => !keys.includes(k)) ||
+      !validDailyLogEntry({ day: "2000-01-01", ...v, requestId: undefined }) ||
+      typeof v.requestId !== "string" ||
+      !/^[a-f0-9-]{36}$/.test(v.requestId)
+    )
+      return Response.json({ error: "invalid_daily" }, { status: 400 });
+    const requestId = v.requestId,
+      input = JSON.stringify([v.durationMs, v.done, v.total]);
+    return this.enqueue(async () => {
+      // 書き込みのたびに公開範囲を確かめ直す（失効していれば 403 で残さない）。
+      const { source, boundaries } = await this.collect();
+      const milestone = this.activeMilestones(source, boundaries)[0]?.number;
+      if (milestone === undefined)
+        return Response.json({ error: "sprint_unavailable" }, { status: 404 });
+      const receipt = await this.storage.get<{
+        id: string;
+        input: string;
+        milestone: number;
+        entry: DailyLogEntry;
+      }>("daily-receipt");
+      if (receipt?.id === requestId)
+        return receipt.input === input
+          ? Response.json({
+              ok: true,
+              milestone: receipt.milestone,
+              entry: receipt.entry,
+            })
+          : Response.json({ error: "request_id_reused" }, { status: 409 });
+      const day = jstDay(this.now()),
+        next: DailyLogEntry = {
+          day,
+          durationMs: v.durationMs as number,
+          done: v.done as number,
+          total: v.total as number,
+        };
+      const log = await this.dailyLog(milestone),
+        same = log.find((e) => e.day === day),
+        entry = same && same.durationMs >= next.durationMs ? same : next;
+      const kept = [...log.filter((e) => e.day !== day), entry]
+        .sort((a, b) => a.day.localeCompare(b.day))
+        .slice(-DAILY_LOG_MAX_DAYS);
+      await this.storage.put({
+        [`daily-log:${milestone}`]: kept,
+        "daily-receipt": { id: requestId, input, milestone, entry },
+      });
+      return Response.json({ ok: true, milestone, entry });
+    });
+  }
   async fetch(request: Request) {
     const raw = new URL(request.url).searchParams.get("milestone");
     if (raw !== null && !/^[1-9]\d{0,8}$/.test(raw))
       return Response.json({ error: "invalid_milestone" }, { status: 400 });
     try {
       if (request.method === "POST") {
+        if (new URL(request.url).pathname === "/api/burndown/daily")
+          return raw === null
+            ? await this.saveDaily(request)
+            : Response.json({ error: "invalid_daily" }, { status: 400 });
         if (
           new URL(request.url).pathname !== "/api/burndown/schedule" ||
           raw === null
@@ -946,21 +1073,7 @@ export class BurnHistory {
         new URL(request.url).searchParams.get("comments") === "1";
       const { source, commentActivity, records, recordingLimited, boundaries } =
         await this.collection(comments);
-      const active = source.milestones
-        .filter((m) => {
-          const window = assignmentWindow(m);
-          return (
-            !boundaries.has(m.number) &&
-            window &&
-            window.start <= this.now() &&
-            this.now() < window.end
-          );
-        })
-        .sort(
-          (a, b) =>
-            Date.parse(a.assignmentWindow!.endAt) -
-            Date.parse(b.assignmentWindow!.endAt),
-        );
+      const active = this.activeMilestones(source, boundaries);
       const future = source.milestones
         .filter(
           (m) =>
@@ -1165,6 +1278,14 @@ export class BurnHistory {
         },
         scope: source.scope,
         schedule,
+        // デイリーの時間（#156）。Sprint を選んでいないときは null で「記録なし」と断定しない。
+        dailyLog:
+          milestone === null
+            ? null
+            : {
+                limitMs: DAILY_LIMIT_MS,
+                items: await this.dailyLog(milestone),
+              },
         daily: {
           day: previous.day,
           basis: previous.basis,

@@ -72,6 +72,11 @@ export async function setup(
       "日本語の非常に長いPBIタイトルを読みながら進捗も確認する".repeat(8);
   let posts = 0;
   let reads = 0;
+  // デイリーの時間の記録（#156）。GitHub への書き込みではないので posts に数えない。
+  const dailyRecords: { status: number; bodies: unknown[] } = {
+    status: 200,
+    bodies: [],
+  };
   let sprintReads = 0;
   // 前回のベロシティ（/api/velocity）。既定は終わった Sprint なし。試験ごとに差し替える。
   const velocity: { status: number; json: unknown } = {
@@ -115,6 +120,15 @@ export async function setup(
         status: 404,
         json: { error: "sprint_unavailable" },
       });
+    if (p === "/api/burndown/daily" && route.request().method() === "POST") {
+      dailyRecords.bodies.push(route.request().postDataJSON());
+      return dailyRecords.status === 200
+        ? route.fulfill({ json: { ok: true } })
+        : route.fulfill({
+            status: dailyRecords.status,
+            json: { error: "observation_unavailable" },
+          });
+    }
     if (p.endsWith("/comments") && route.request().method() === "GET")
       return route.fulfill({ json: { comments: [], nextPage: null } });
     if (p.endsWith("/pull-requests") && route.request().method() === "GET")
@@ -161,6 +175,7 @@ export async function setup(
     reads: () => reads,
     sprintReads: () => sprintReads,
     velocity,
+    dailyRecords,
   };
 }
 
