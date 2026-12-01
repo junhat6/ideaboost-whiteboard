@@ -18,6 +18,7 @@ test("help concentrates on non-obvious editing and status behavior", async ({
     "リファインメントで抜けを見つける",
     "Issue を番号で探す",
     "PBI の優先順を並べ替える",
+    "終わらなかった PBI を次の Sprint へ持ち越す",
     "Demo goalを直したいとき",
   ]);
   await expect(dialog).not.toContainText(/最大6|Fで|Escape/);

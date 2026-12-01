@@ -650,6 +650,10 @@
                 ></select>
                 <button type="button" id="milestone-move">変更する</button>
               </div>
+              <label id="milestone-carry" class="milestone-carry" hidden>
+                <input type="checkbox" id="milestone-carry-input" checked />
+                <span id="milestone-carry-label"></span>
+              </label>
               <p id="milestone-note" class="parent-note"></p>
             </section>
             <section id="story-point-editor" hidden>
@@ -1198,6 +1202,14 @@
           PBI 行の ▲▼（題の上で
           <kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd>）で隣と入れ替わり、GitHub
           Project の共有手動順に書き込みます。
+        </p>
+      </section>
+      <section class="help-section">
+        <h3>終わらなかった PBI を次の Sprint へ持ち越す</h3>
+        <p>
+          PBI の詳細の「Sprint」を変えると、同じ Sprint
+          にいる未完了の子タスクも一緒に移ります。完了した子タスクは元の Sprint
+          に残します。
         </p>
       </section>
       <section class="help-section">
