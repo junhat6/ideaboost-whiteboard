@@ -113,3 +113,7 @@ Sprint9はユーザー明示の2026-10-21/22/23/26/27/28 JST。日程初期値�
 - 恒久回帰: 純粋な再計算はunit（最新weight/別milestone/除外/reopen/0/null/欠損）、APIは既存DO mock（保存値不変・欠落snapshot・終了後freeze）。chart exportの小さいDOM試験で開始基準・同日縦線・欠測・旧API非fallbackを確認。既存browserの代表chart workflowに中空点の接続確認を追加し、通常suiteを重ねて追加しない。
 - `XDG_CONFIG_HOME="$PWD/.validation/config" npm run check`: lint/typecheck、server 226件、unit/integration 186件、dry-run build成功。既定config pathが存在しないため、認証不要のdry-runをworkspace内config pathで実施した。
 - `npx playwright test --list`: 742件/46 filesを確認。local Chromium実行は既知のsocket権限制限のため未実施。本番GETは既存403を再試行せず、実履歴の充足性と本番の再計算値は未確認。配信時の通常2-shard CIと混同しない。
+
+## デイリーの時間の保持（#164）
+
+`daily-log:<milestone>` は観測と同じ 180 日保持（JST の日付で判定）。観測の掃除と同じ collect の中で古い日を落とし、空のキーは消し、変化が無ければ書かない。受信の控えは `daily-receipts` に直近 32 件。v1.0.51 までの `daily-receipt`（1 件）は読み、次の書き込みで移して消す。

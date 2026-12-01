@@ -1328,3 +1328,95 @@ test("デイリーの時間の検証: 1 分未満・4 時間超・人数の矛�
   const result: any = await (await f.read()).json();
   assert.equal(result.dailyLog.items.length, 1);
 });
+test("デイリーの時間は観測と同じ 180 日で落とし、受信の控えは別の記録を挟んだ送り直しにも同じ結果を返す（#164）", async () => {
+  const f = fixture();
+  f.data.milestones[0].assignmentWindow = {
+    policy: "sprint-v2-exclusive-jst",
+    startAt: "2026-10-26T15:00:00.000Z",
+    endAt: "2026-11-02T15:00:00.000Z",
+  };
+  const entry = (day: string) => ({
+    day,
+    durationMs: 600000,
+    done: 1,
+    total: 2,
+  });
+  // 今は JST 2026-10-27。180 日前（2026-04-30）は残し、それより前は落とす。
+  f.map.set("daily-log:9", [entry("2026-04-29"), entry("2026-04-30")]);
+  f.map.set("daily-log:3", [entry("2026-03-01")]);
+  f.map.set("daily-log:5", [entry("2026-06-01")]);
+  const result: any = await (await f.read()).json();
+  assert.deepEqual(
+    result.dailyLog.items.map((e: any) => e.day),
+    ["2026-04-30"],
+  );
+  assert.deepEqual(f.map.get("daily-log:9"), [entry("2026-04-30")]);
+  assert.equal(f.map.has("daily-log:3"), false);
+  assert.deepEqual(f.map.get("daily-log:5"), [entry("2026-06-01")]);
+
+  // 前の版の 1 件だけの控えも読み、次の書き込みで新しい控えへ移す。
+  const legacyId = crypto.randomUUID(),
+    legacy = {
+      ok: true,
+      milestone: 9,
+      entry: { day: "2026-10-27", durationMs: 120000, done: 1, total: 2 },
+    };
+  f.map.set("daily-receipt", {
+    id: legacyId,
+    input: JSON.stringify([120000, 1, 2]),
+    milestone: 9,
+    entry: legacy.entry,
+  });
+  const body = { durationMs: 120000, done: 1, total: 2 };
+  assert.deepEqual(
+    await (
+      await f.history.fetch(dailyRequest({ ...body, requestId: legacyId }))
+    ).json(),
+    legacy,
+  );
+  // 送った結果が分からない要求 A の後に別の端末の記録 B が入り、日が変わってから A を送り直す。
+  const a = crypto.randomUUID();
+  const first: any = await (
+    await f.history.fetch(dailyRequest({ ...body, requestId: a }))
+  ).json();
+  await f.history.fetch(
+    dailyRequest({
+      durationMs: 700000,
+      done: 2,
+      total: 2,
+      requestId: crypto.randomUUID(),
+    }),
+  );
+  assert.equal(f.map.has("daily-receipt"), false);
+  f.advance(86400000);
+  assert.deepEqual(
+    await (await f.history.fetch(dailyRequest({ ...body, requestId: a }))).json(),
+    first,
+  );
+  assert.equal(
+    (
+      await f.history.fetch(
+        dailyRequest({ ...body, durationMs: 130000, requestId: a }),
+      )
+    ).status,
+    409,
+  );
+  // 送り直しは 10/28 の 1 件を足さない（04-30 は 1 日進んで 180 日を越えたので落ちる）。
+  assert.deepEqual(
+    f.map.get("daily-log:9").map((e: any) => e.day),
+    ["2026-10-27"],
+  );
+  // 前の版の控えも送り直しに使える。
+  assert.deepEqual(
+    await (
+      await f.history.fetch(dailyRequest({ ...body, requestId: legacyId }))
+    ).json(),
+    legacy,
+  );
+  // 控えは直近 32 件まで。
+  for (let i = 0; i < 40; i++)
+    await f.history.fetch(
+      dailyRequest({ ...body, requestId: crypto.randomUUID() }),
+    );
+  assert.equal(f.map.get("daily-receipts").length, 32);
+});
