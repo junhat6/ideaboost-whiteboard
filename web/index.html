@@ -25,8 +25,9 @@
           <input
             type="search"
             id="search"
-            placeholder="検索"
-            aria-label="タスク・PBIを検索"
+            placeholder="検索・#番号"
+            aria-label="タスク・PBIを検索（Issue 番号でも）"
+            aria-keyshortcuts="/"
           /><select
             id="assignee-filter"
             aria-label="担当者で絞り込み"
@@ -1149,6 +1150,14 @@
         <p>
           PBI 行の「SP」や PBI の詳細で Story points を書くとき、終わった Sprint
           で完了した PBI を SP ごとに見本として並べます。
+        </p>
+      </section>
+      <section class="help-section">
+        <h3>Issue を番号で探す</h3>
+        <p>
+          <kbd>/</kbd> で検索欄へ移ります。<code>123</code> か
+          <code>#123</code> と打つと、その番号のタスクと、その番号の PBI
+          の作業だけを残します。番号に当たらなければ題名・本文の文字で探します。
         </p>
       </section>
       <section class="help-section">
