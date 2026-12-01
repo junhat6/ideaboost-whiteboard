@@ -172,6 +172,52 @@ test("上へは隣の PBI の直前の項目の後ろへ、下へは隣の PBI �
   assert.deepEqual(hidden.order(), [3, 1, 10, 2, 20]);
 });
 
+test("先頭へ（top）は表示中の先頭の PBI の直前へ送り、残りの PBI の相対順を保つ（#189）", async () => {
+  // 先頭の PBI が Project の先頭なら afterId なし。
+  const first = project(base());
+  let r = await first.handler(move(3, "top", ["I1", "I2", "I3"]), env);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { ok: true, lanes: ["I3", "I1", "I2"] });
+  assert.deepEqual(first.moves(), [{ projectId: "PROJ", itemId: "PVTI_3" }]);
+  assert.deepEqual(first.order(), [3, 1, 10, 2, 20]);
+  // 表示していない PBI・タスクが先頭の前にあれば、それを追い越さない。
+  const hidden = project(base());
+  r = await hidden.handler(move(3, "top", ["I2", "I3"]), env);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { ok: true, lanes: ["I3", "I2"] });
+  assert.deepEqual(hidden.moves(), [
+    { projectId: "PROJ", itemId: "PVTI_3", afterId: "PVTI_10" },
+  ]);
+  assert.deepEqual(hidden.order(), [1, 10, 3, 2, 20]);
+  // 先頭の PBI はそれ以上動かせない。前提が違えば競合で、送らない。
+  for (const [n, order, status, code] of [
+    [1, ["I1", "I2", "I3"], 400, "lane_at_edge"],
+    [3, ["I2", "I1", "I3"], 409, "conflict"],
+  ] as const) {
+    const p = project(base());
+    r = await p.handler(move(n, "top", [...order]), env);
+    assert.equal(r.status, status);
+    assert.equal(((await r.json()) as any).error, code);
+    assert.deepEqual(p.moves(), []);
+  }
+  // 送った後に別の並べ替えが重なれば、確定した結果として再取得を求める。
+  const raced = project(base(), {
+    afterMove: (o) => [
+      ...o.filter((i) => i.number !== 1),
+      o.find((i) => i.number === 1)!,
+    ],
+  });
+  r = await raced.handler(move(2, "top", ["I1", "I2", "I3"]), env);
+  assert.equal(r.status, 409);
+  assert.equal(((await r.json()) as any).error, "lane_order_changed");
+  // 結果不明は読み直して、未反映なら ambiguous のまま再送しない。
+  const unknown = project(base(), { moveFails: "network" });
+  r = await unknown.handler(move(3, "top", ["I1", "I2", "I3"]), env);
+  assert.equal(r.status, 502);
+  assert.equal(((await r.json()) as any).ambiguous, true);
+  assert.equal(unknown.moves().length, 1);
+});
+
 test("表示中の順が Project と違えば（先に誰かが動かした）動かさずに競合を返す", async () => {
   const p = project(base());
   const r = await p.handler(move(3, "up", ["I2", "I1", "I3"]), env);
@@ -263,8 +309,10 @@ test("入力の検査: 向き・前提の順・requestId・余計な項目を断
     requestId: "lane_move_0123456789",
   };
   assert.equal(validateLaneMove(ok), ok);
+  assert.equal(validateLaneMove({ ...ok, direction: "top" }).direction, "top");
   for (const bad of [
     { ...ok, direction: "left" },
+    { ...ok, direction: "bottom" },
     { ...ok, expectedOrder: ["I1"] },
     { ...ok, expectedOrder: ["I1", "I1"] },
     { ...ok, expectedOrder: ["I1", "bad id"] },
@@ -364,6 +412,18 @@ test("アーカイブ済みの PBI が表示に混ざっても比較から外し
     () => planLaneMove(items, ["I1", "I2", "I3"], "I3", "up"),
     /lane_archived/,
   );
+  // 先頭へは、アーカイブ済みの行が先頭にあっても止めず、アーカイブされていない先頭の直前へ。
+  assert.deepEqual(planLaneMove(items, ["I2", "I1", "I4"], "I4", "top"), {
+    itemId: "A4",
+    afterId: null,
+  });
+  assert.throws(
+    () => planLaneMove(items, ["I1", "I2"], "I2", "top"),
+    /lane_archived/,
+  );
+  assert.equal(laneMoveApplied(items, ["I2", "I1", "I3"], "I3", "top"), false);
+  // 読み直しで動かした PBI が先頭に来ていれば反映済み。
+  assert.equal(laneMoveApplied(items, ["I3", "I1"], "I1", "top"), true);
   // 上へ動かす隣の直前がアーカイブ済みなら、さらに前の項目の後ろへ。無ければ先頭へ。
   assert.deepEqual(planLaneMove(items, ["I3", "I4"], "I4", "up"), {
     itemId: "A4",

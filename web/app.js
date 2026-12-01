@@ -5476,7 +5476,9 @@ $("#board").addEventListener("click", (e) => {
   }
 });
 // PBI の優先順（Project の共有手動順）の並べ替え（ADR 023）。見えている PBI 行の隣と 1 つずつ
-// 入れ替える。表示中の順を前提として送り、Project の順と違えば GitHub は動かさず競合を返す。
+// 入れ替える（▲▼）か、表示中の先頭の PBI の前へ一度に移す（⤒、#189。リファインメントで新しい
+// PBI を最優先にするとき、▲ を何度も押して GitHub の読み直しを待たないため）。
+// 表示中の順を前提として送り、Project の順と違えば GitHub は動かさず競合を返す。
 // 送信中は次の移動を受け付けず、失敗・結果不明でも自動で送り直さない。
 let laneMove = null;
 function laneMoveTarget(id, direction) {
@@ -5485,7 +5487,12 @@ function laneMoveTarget(id, direction) {
     (l) => l.projectItemId && Number.isSafeInteger(l.number) && l.number > 0,
   );
   const at = ordered.findIndex((l) => l.id === id);
-  const neighbor = ordered[direction === "up" ? at - 1 : at + 1];
+  const neighbor =
+    direction === "top"
+      ? at > 0
+        ? ordered[0]
+        : undefined
+      : ordered[direction === "up" ? at - 1 : at + 1];
   if (at < 0 || !neighbor || ordered.length > 200) return null;
   return {
     lane: ordered[at],
@@ -5508,6 +5515,7 @@ function laneMoveButtons(l) {
   if (typeof adapter?.moveLane !== "function" || !l.projectItemId) return "";
   const busy = laneMove?.id === l.id;
   return `<span class="pbi-move" role="group" aria-label="優先順（GitHub Project の共有手動順）"${busy ? ' aria-busy="true"' : ""}>${[
+    ["top", "⤒", "表示中の先頭へ（Alt+Shift+↑）"],
     ["up", "▲", "優先順を上げる（Alt+↑）"],
     ["down", "▼", "優先順を下げる（Alt+↓）"],
   ]
@@ -5534,7 +5542,7 @@ async function moveLane(id, direction) {
   if (!canMoveLane(id, direction)) return;
   const target = laneMoveTarget(id, direction),
     source = adapter,
-    word = direction === "up" ? "上げ" : "下げ";
+    word = { top: "先頭へ移し", up: "上げ", down: "下げ" }[direction];
   const focused =
     focusSelector(document.activeElement) ||
     `.pbi-title[data-pbi="${CSS.escape(id)}"]`;
@@ -5586,27 +5594,27 @@ async function moveLane(id, direction) {
     }
   }
 }
-// PBI 行（題・▲▼）で Alt+↑/↓。付箋のセルや入力欄では何もしない。
+// PBI 行（題・⤒▲▼）で Alt+↑/↓、Alt+Shift+↑ で表示中の先頭へ。付箋のセルや入力欄では何もしない。
 $("#board").addEventListener("keydown", (e) => {
   if (
     !e.altKey ||
     e.ctrlKey ||
     e.metaKey ||
-    e.shiftKey ||
     e.isComposing ||
-    !["ArrowUp", "ArrowDown"].includes(e.key)
+    !["ArrowUp", "ArrowDown"].includes(e.key) ||
+    (e.shiftKey && e.key !== "ArrowUp")
   )
     return;
   const row = e.target.closest?.("[data-pbi-row]");
   if (!row) return;
   e.preventDefault();
-  const direction = e.key === "ArrowUp" ? "up" : "down";
+  const direction = e.shiftKey ? "top" : e.key === "ArrowUp" ? "up" : "down";
   if (!canMoveLane(row.dataset.pbiRow, direction)) {
     if (!laneMove && typeof adapter?.moveLane === "function")
       announce(
         laneMoveTarget(row.dataset.pbiRow, direction)
           ? "いまは並べ替えできません。読み込みや編集が終わってから操作してください。"
-          : `表示中の PBI で${direction === "up" ? "いちばん上" : "いちばん下"}です。`,
+          : `表示中の PBI で${direction === "down" ? "いちばん下" : "いちばん上"}です。`,
       );
     return;
   }

@@ -1,6 +1,7 @@
 // PBI の優先順（Project の共有手動順）の並べ替え（ADR 023）。GitHub を呼ばない純粋な部分。
 // 画面は「いま見えている PBI 行の順」を前提として送り、サーバーは Project 全体の順から
 // 同じ PBI だけを抜き出して照合する。違えば誰かが先に動かしたので、動かさずに競合を返す。
+// 向きは up / down（隣と 1 つ入れ替える）と top（表示中の先頭の PBI の直前へ、#189）。
 const NODE_ID = /^[A-Za-z0-9_=-]{1,100}$/;
 export const MAX_EXPECTED_LANES = 200;
 export class LaneOrderError extends Error {
@@ -20,7 +21,7 @@ export function validateLaneMove(v) {
     )
   )
     throw new LaneOrderError(400, "invalid_fields");
-  if (v.direction !== "up" && v.direction !== "down")
+  if (!["up", "down", "top"].includes(v.direction))
     throw new LaneOrderError(400, "invalid_direction");
   if (
     !Array.isArray(v.expectedOrder) ||
@@ -37,17 +38,27 @@ export function validateLaneMove(v) {
     throw new LaneOrderError(400, "invalid_precondition");
   return v;
 }
-/** expectedOrder の中で、動かす PBI と入れ替わる隣の PBI。 */
+/**
+ * expectedOrder の中で、動かす PBI の基準になる PBI。up / down は入れ替わる隣、
+ * top は表示中の先頭（その直前へ入る）。
+ */
 export function laneNeighbor(expectedOrder, movingId, direction) {
   const at = expectedOrder.indexOf(movingId);
   if (at < 0) throw new LaneOrderError(400, "lane_not_expected");
-  const neighbor = expectedOrder[direction === "up" ? at - 1 : at + 1];
+  const neighbor =
+    direction === "top"
+      ? at > 0
+        ? expectedOrder[0]
+        : undefined
+      : expectedOrder[direction === "up" ? at - 1 : at + 1];
   if (!neighbor) throw new LaneOrderError(400, "lane_at_edge");
   return neighbor;
 }
-/** 入れ替えた後に、表示中の PBI がこの順になっていれば移動は反映済み。 */
-export function swappedOrder(expectedOrder, movingId, direction) {
+/** 動かした後に、表示中の PBI がこの順になっていれば移動は反映済み。 */
+export function movedOrder(expectedOrder, movingId, direction) {
   const neighbor = laneNeighbor(expectedOrder, movingId, direction);
+  if (direction === "top")
+    return [movingId, ...expectedOrder.filter((id) => id !== movingId)];
   return expectedOrder.map((id) =>
     id === movingId ? neighbor : id === neighbor ? movingId : id,
   );
@@ -74,8 +85,12 @@ export function activeExpectedOrder(items, expectedOrder, movingId, direction) {
   const archived = new Set(
     items.filter((i) => i.archived && i.contentId).map((i) => i.contentId),
   );
-  const neighbor = laneNeighbor(expectedOrder, movingId, direction);
-  if (archived.has(movingId) || archived.has(neighbor))
+  // top の基準は「アーカイブされていない先頭」なので、アーカイブ済みの行が先頭にあっても止めない。
+  const neighbor =
+    direction === "top"
+      ? null
+      : laneNeighbor(expectedOrder, movingId, direction);
+  if (archived.has(movingId) || (neighbor && archived.has(neighbor)))
     throw new LaneOrderError(409, "lane_archived");
   return expectedOrder.filter((id) => !archived.has(id));
 }
@@ -84,6 +99,8 @@ const same = (a, b) =>
 /**
  * 送る移動を決める。前提（表示中の順）が Project と違えば 409 conflict。
  * 上へ: 隣の PBI の直前の（アーカイブされていない）項目の後ろへ。無ければ afterId なし＝先頭へ。
+ * 先頭へ（top）: 上へと同じ置き方を、隣ではなく表示中の先頭の PBI に向けて使う。表示していない
+ *   PBI やタスクを Project の先頭まで追い越さない（フィルター外の順を変えないため）。
  * 下へ: 隣の PBI の後ろへ。
  */
 export function planLaneMove(items, expectedOrder, movingId, direction) {
@@ -120,6 +137,6 @@ export function laneMoveApplied(items, expectedOrder, movingId, direction) {
   }
   return same(
     relativeOrder(items, expected),
-    swappedOrder(expected, movingId, direction),
+    movedOrder(expected, movingId, direction),
   );
 }
