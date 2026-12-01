@@ -147,3 +147,71 @@ test("入力中・IME 変換中は S で発表を切り替えない", async ({ p
   await expect(page.locator("#board")).toHaveClass(/presenting/);
   expect(f.posts()).toBe(0);
 });
+
+// #197: スプリントレビューのデモで、発表中の PBI の体験と受け入れ条件を詳細を開かずに映す。
+// 今後守る契約: 発表中の 1 行だけ両方の節を小見出し付きで並べ、チェックは ✓ / □（読み上げは済み/未）。
+// 送ると送った先の PBI に替わり、発表していない行・発表をやめた後の欄は原文の最初の節のまま。
+test("発表中の行の Demo goal に体験と受け入れ条件を ✓ / □ で並べ、通常の欄は原文のまま", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  f.board.lanes[0].body =
+    "## ユーザーに提供する体験\n一覧で絞り込める\n\n## 受け入れ条件\n- [x] 担当者で絞れる\n  - [ ] 番号で探せる\n\n## 詳細\n- [ ] 節の外は出さない";
+  f.board.lanes[1].body = "## 受け入れ条件\n- [x] 見積が出る";
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  const goals = page.locator(
+    ".board-row:not(.board-head) .goal-cell .goal-text",
+  );
+  await expect(goals.first()).toHaveText("一覧で絞り込める");
+  const reads = f.reads();
+
+  await enterFullscreen(page);
+  await page.keyboard.press("s");
+  const shown = page.locator(
+    "#board .board-row.is-presented .goal-text.goal-presented",
+  );
+  await expect(shown.locator(".goal-heading")).toHaveText([
+    "ユーザーに提供する体験",
+    "受け入れ条件",
+  ]);
+  const checks = shown.locator(".goal-check");
+  await expect(checks).toHaveCount(2);
+  await expect(checks.nth(0)).toHaveAttribute("data-check", "done");
+  await expect(checks.nth(0)).toHaveText("✓済み: 担当者で絞れる");
+  await expect(checks.nth(1)).toHaveAttribute("data-check", "open");
+  await expect(checks.nth(1)).toContainText("□未: 番号で探せる");
+  await expect(shown).not.toContainText("節の外は出さない");
+  await expect(shown).not.toContainText("[x]");
+  // 済み数の 1 行（#191）はそのまま上に残る。
+  await expect(
+    page.locator("#board .board-row.is-presented .goal-checks"),
+  ).toContainText("1/2");
+  // 発表していない帯の欄は隠れたまま、文字も原文のまま。
+  await expect(page.locator("#board .goal-presented")).toHaveCount(1);
+  // 大きな文字でも欄からはみ出さない。
+  const inside = await shown.evaluate((el) => {
+    const cell = el.parentElement!.getBoundingClientRect();
+    return el.getBoundingClientRect().bottom <= cell.bottom + 1;
+  });
+  expect(inside).toBe(true);
+
+  // 送ると送った先の PBI に替わる（受け入れ条件だけなら小見出しを足さない）。
+  await page.keyboard.press("ArrowDown");
+  await expect(shown.locator(".goal-heading")).toHaveCount(0);
+  await expect(shown.locator(".goal-check")).toHaveText(["✓済み: 見積が出る"]);
+  await expect(page.locator("#board .goal-presented")).toHaveCount(1);
+
+  // 押すと従来どおり詳細が開く。
+  await shown.click();
+  await expect(page.locator("#details")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // やめると原文の最初の節に戻る。
+  await page.locator("#board").focus();
+  await page.keyboard.press("s");
+  await expect(page.locator("#board .goal-presented")).toHaveCount(0);
+  await expect(goals.first()).toHaveText("一覧で絞り込める");
+  expect(f.posts()).toBe(0);
+  expect(f.reads()).toBe(reads);
+});

@@ -847,6 +847,53 @@ function goalButton(lane) {
     ? `<button class="goal-text goal-missing" data-pbi="${esc(lane.id)}" aria-label="${esc(`${GOAL_MISSING_LABEL}（#${lane.number}）`)}">受け入れ条件 未記入</button>`
     : `${goalChecksMarkup(lane)}<button class="goal-text" data-pbi="${esc(lane.id)}">${esc(text)}</button>`;
 }
+// 全画面の発表中の行（#197）: スプリントレビューのデモで、話している PBI の体験と受け入れ条件を
+// 詳細を開かずに映すため、発表中の 1 行だけレビュー用まとめのデモゴール（#185）と同じ選び方で
+// 両方の節を小見出し付きで並べ、チェック（- [x] / - [ ]）は ✓ / □ にする。片方だけなら最初の節。
+// 取得済みの本文だけを読み、GitHub への読み書きは増やさない。通常の 6 行は goalButton のまま。
+const GOAL_EXPERIENCE = GOAL_HEADINGS.filter(
+  (h) => !h.startsWith("受け入れ条件"),
+);
+const GOAL_CRITERIA = GOAL_HEADINGS.filter((h) => h.startsWith("受け入れ条件"));
+const GOAL_CHECK_TEXT = /^(\s*)[-*+]\s+\[([ xX])\](?=\s)\s*/;
+function presentedGoalSections(body) {
+  const sections = goalSections(body),
+    first = (names) =>
+      names
+        .map((name) => sections.find((s) => s.name === name))
+        .find((s) => s && s.text);
+  const experience = first(GOAL_EXPERIENCE),
+    criteria = first(GOAL_CRITERIA);
+  if (experience && criteria)
+    return [
+      { heading: experience.name, text: experience.text },
+      { heading: criteria.name, text: criteria.text },
+    ];
+  const single = sections[0]?.text ?? "";
+  return single ? [{ heading: "", text: single }] : [];
+}
+function presentedGoalLine(line) {
+  const m = line.match(GOAL_CHECK_TEXT);
+  if (!m) return `<span class="goal-line">${esc(line) || " "}</span>`;
+  const done = !!m[2].trim(),
+    text = line.slice(m[0].length);
+  return `<span class="goal-line goal-check" data-check="${done ? "done" : "open"}">${esc(m[1])}<span class="goal-check-mark" aria-hidden="true">${done ? "✓" : "□"}</span><span class="goal-checks-label">${done ? "済み:" : "未:"}</span> ${esc(text)}</span>`;
+}
+function presentedGoalButton(lane) {
+  const text = goal(lane.body || "");
+  if (goalMissing(lane, text)) return goalButton(lane);
+  const groups = presentedGoalSections(lane.body || "");
+  const content = groups
+    .map(
+      (g) =>
+        `${g.heading ? `<span class="goal-heading">${esc(g.heading)}</span>` : ""}${g.text
+          .split("\n")
+          .map(presentedGoalLine)
+          .join("")}`,
+    )
+    .join("");
+  return `${goalChecksMarkup(lane)}<button class="goal-text goal-presented" data-pbi="${esc(lane.id)}">${content}</button>`;
+}
 // 担当者の絞り込みの「未割り当て」（#127）。GitHub の login に ":" は使えないので、人と衝突しない。
 const UNASSIGNED = ":unassigned";
 function unassignedTask(t) {
@@ -2534,7 +2581,7 @@ function render() {
           })
           .join(
             "",
-          )}<div class="cell goal-cell" role="cell">${goalButton(l)}</div></div>`;
+          )}<div class="cell goal-cell" role="cell">${l.id === present ? presentedGoalButton(l) : goalButton(l)}</div></div>`;
       })
       .join("");
   restoreCells();
