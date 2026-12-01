@@ -6305,6 +6305,14 @@ function dailySpeakerName(value) {
   );
   return option?.textContent?.trim() || value;
 }
+// 話した印を数える人（#145）: A で送る候補と同じく、表示中の PBI に作業がある人を選択肢の順に。
+// 「未割り当て」は人ではないので数えない。
+function dailyPeople() {
+  const present = assigneesOnBoard();
+  return [...$("#assignee-filter").options]
+    .filter((o) => o.value && o.value !== UNASSIGNED && present.has(o.value))
+    .map((o) => ({ value: o.value, name: o.textContent?.trim() || o.value }));
+}
 function paintDailyTimer() {
   const button = $("#daily-timer");
   button.setAttribute("aria-pressed", String(!!dailyTimer));
@@ -6338,8 +6346,16 @@ function paintDailyTimer() {
     ? speaker
     : "";
   display.querySelector(".daily-timer-lap-time").textContent = view.lap || "";
+  const round = dailyTimerModule.roundView(dailyTimer, dailyPeople()),
+    roundLine = display.querySelector(".daily-timer-round");
+  roundLine.hidden = !round.text;
+  roundLine.classList.toggle("complete", round.done === round.total);
+  roundLine.textContent = round.text;
   // 毎秒の読み上げはしない（role=timer は既定で live でない）。開始・終了・超過は通知で知らせる。
-  display.setAttribute("aria-label", view.label);
+  display.setAttribute(
+    "aria-label",
+    view.label + (round.text ? `。${round.text}` : ""),
+  );
   if (view.over && !dailyTimerOverAnnounced) {
     dailyTimerOverAnnounced = true;
     announce("デイリー: 15 分たちました");
@@ -6348,13 +6364,22 @@ function paintDailyTimer() {
 function toggleDailyTimer() {
   if (!dailyTimerModule) return;
   if (dailyTimer) {
-    const total = dailyTimerModule.clockText(Date.now() - dailyTimer.start);
+    const now = Date.now(),
+      total = dailyTimerModule.clockText(now - dailyTimer.start),
+      // 止めた時点で話している人の時間も足してから数える。
+      round = dailyTimerModule.roundView(
+        dailyTimerModule.withSpeaker(dailyTimer, "", now),
+        dailyPeople(),
+      );
     dailyTimer = null;
     clearInterval(dailyTimerTick);
     dailyTimerTick = null;
     saveDailyTimer();
     paintDailyTimer();
-    announce(`デイリー: ${total} で終了`);
+    announce(
+      `デイリー: ${total} で終了` +
+        (round.total ? `（話した ${round.done}/${round.total} 人）` : ""),
+    );
     return;
   }
   const now = Date.now();
@@ -6362,6 +6387,7 @@ function toggleDailyTimer() {
     start: now,
     speaker: $("#assignee-filter").value,
     speakerStart: now,
+    spoken: {},
   };
   dailyTimerOverAnnounced = false;
   saveDailyTimer();

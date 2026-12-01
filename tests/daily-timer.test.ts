@@ -4,6 +4,7 @@ import {
   DAILY_LIMIT_MS,
   clockText,
   parseTimer,
+  roundView,
   timerView,
   withSpeaker,
 } from "../web/daily-timer.js";
@@ -16,7 +17,7 @@ test("経過は m:ss で、15 分を超えたら超過と超過分を読み上�
   assert.equal(clockText(0), "0:00");
   assert.equal(clockText(65_400), "1:05");
   assert.equal(clockText(-5), "0:00");
-  const timer = { start, speaker: "", speakerStart: start };
+  const timer = { start, speaker: "", speakerStart: start, spoken: {} };
   const before = timerView(timer, start + DAILY_LIMIT_MS - 1000);
   assert.deepEqual(
     [before.total, before.over, before.lap],
@@ -29,13 +30,14 @@ test("経過は m:ss で、15 分を超えたら超過と超過分を読み上�
 });
 
 test("話している人が変わったら 0:00 から数え直し、同じ人なら状態を変えない", () => {
-  const timer = { start, speaker: "", speakerStart: start };
+  const timer = { start, speaker: "", speakerStart: start, spoken: {} };
   assert.equal(withSpeaker(timer, "", start + min), timer);
   const alice = withSpeaker(timer, "alice", start + 3 * min);
   assert.deepEqual(alice, {
     start,
     speaker: "alice",
     speakerStart: start + 3 * min,
+    spoken: {},
   });
   assert.equal(withSpeaker(alice, "alice", start + 4 * min), alice);
   const view = timerView(alice, start + 4 * min + 5000, "アリス");
@@ -65,10 +67,63 @@ test("保存値が壊れている・未来・12 時間より前なら続きと�
       start,
       speaker: "bob",
       speakerStart: start,
+      spoken: {},
     },
   );
   assert.deepEqual(
     parseTimer({ start, speaker: "bob", speakerStart: start + min }, now),
-    { start, speaker: "bob", speakerStart: start + min },
+    { start, speaker: "bob", speakerStart: start + min, spoken: {} },
+  );
+});
+
+test("送られる前の人の時間を足し上げ、10 秒以上話した人だけ「話した」に数える（#145）", () => {
+  const people = [
+    { value: "alice", name: "アリス" },
+    { value: "bob", name: "ボブ" },
+    { value: "carol", name: "キャロル" },
+  ];
+  let timer = { start, speaker: "", speakerStart: start, spoken: {} };
+  assert.equal(
+    roundView(timer, people).text,
+    "話した 0/3 · まだ アリス・ボブ・キャロル",
+  );
+  assert.equal(roundView(timer, []).text, "");
+  timer = withSpeaker(timer, "alice", start);
+  // 今話している人は「まだ」に入れない。
+  assert.equal(
+    roundView(timer, people).text,
+    "話した 0/3 · まだ ボブ・キャロル",
+  );
+  timer = withSpeaker(timer, "bob", start + min);
+  // ボブは 9 秒で通り過ぎただけなので、まだ話していない。
+  timer = withSpeaker(timer, "carol", start + min + 9000);
+  assert.deepEqual(timer.spoken, { alice: min, bob: 9000 });
+  assert.equal(roundView(timer, people).text, "話した 1/3 · まだ ボブ");
+  // 戻ってきたら合計で数える。
+  timer = withSpeaker(timer, "bob", start + 2 * min);
+  timer = withSpeaker(timer, "", start + 2 * min + 1000);
+  const all = roundView(timer, people);
+  assert.equal(all.text, "全員話しました 3/3");
+  assert.deepEqual([all.done, all.total], [3, 3]);
+});
+
+test("話した記録は壊れた値・経過より長い値だけ捨て、再読み込みで続く", () => {
+  const now = start + 5 * min;
+  assert.deepEqual(
+    parseTimer(
+      {
+        start,
+        speaker: "",
+        speakerStart: start,
+        spoken: { alice: 60_000, bob: "x", carol: -1, dave: 6 * min, "": 1 },
+      },
+      now,
+    )?.spoken,
+    { alice: 60_000 },
+  );
+  assert.deepEqual(parseTimer({ start, speaker: "" }, now)?.spoken, {});
+  assert.deepEqual(
+    parseTimer({ start, speaker: "", spoken: [1] }, now)?.spoken,
+    {},
   );
 });

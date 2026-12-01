@@ -5956,8 +5956,9 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
   bottom: 12px;
   z-index: 20;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: 4px 6px;
   max-width: min(360px, calc(100vw - 24px));
   box-sizing: border-box;
   padding: 6px 12px;
@@ -5974,6 +5975,7 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 }
 .daily-timer[hidden],
 .daily-timer-lap[hidden],
+.daily-timer-round[hidden],
 .daily-timer:not(.over) .daily-timer-over,
 .daily-timer.over .daily-timer-limit {
   display: none;
@@ -6016,7 +6018,21 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
   color: var(--error);
 }
 /* 赤の面の上では、補助の文字も同じ赤にして暗い配色でも読めるようにする。 */
+/* 話した人と、まだの人（#145）。経過の下の 2 行目に 1 行で出し、名前が多ければ省略する
+   （全文は読み上げ名）。全員話し終えたら accent にして、回り切ったことを遠目でも分かるようにする。 */
+.daily-timer-round {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 11px;
+}
+.daily-timer-round.complete {
+  color: var(--accent);
+}
 .daily-timer.over .daily-timer-caption,
-.daily-timer.over .daily-timer-lap {
+.daily-timer.over .daily-timer-lap,
+.daily-timer.over .daily-timer-round {
   color: var(--error);
 }
