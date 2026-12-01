@@ -126,8 +126,11 @@ const PBI_TASK_KEYS = new Set([
   "requestId",
   "title",
   "status",
+  "estimateHours",
+  "assignees",
   ...NOTE_ISSUE_FIELDS.Task.map((f) => f.key),
 ]);
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 /**
  * PBI からその場で子タスクを作る要求（ADR 025）。経路の PBI 番号が親になり、種類は Task に固定する。
@@ -138,12 +141,38 @@ export function validatePbiTask(v, pbi) {
   if (!Number.isSafeInteger(pbi) || pbi < 1) fail("invalid_parent");
   if (!v || typeof v !== "object" || Array.isArray(v)) fail("invalid_fields");
   if (Object.keys(v).some((k) => !PBI_TASK_KEYS.has(k))) fail("invalid_fields");
+  // 見積 h と担当者は任意（#194）。未指定は欄ごと送らない（null・空配列で「未設定」を言い直さない）。
+  const { estimateHours, assignees, ...rest } = v;
+  if (
+    Object.hasOwn(v, "estimateHours") &&
+    !(
+      typeof estimateHours === "number" &&
+      Number.isFinite(estimateHours) &&
+      estimateHours >= 0 &&
+      estimateHours <= 1000
+    )
+  )
+    fail("invalid_estimate_hours");
+  if (
+    Object.hasOwn(v, "assignees") &&
+    (!Array.isArray(assignees) ||
+      assignees.length < 1 ||
+      assignees.length > 10 ||
+      assignees.some((a) => typeof a !== "string" || !LOGIN.test(a)) ||
+      new Set(assignees.map((a) => a.toLowerCase())).size !== assignees.length)
+  )
+    fail("invalid_assignees");
   // noteId は付箋の検証を通すための仮の値。受領や本文には使わない。
   const input = validateNoteIssue({
-    ...v,
+    ...rest,
     noteId: "n_pbitask0",
     type: "Task",
     parent: pbi,
   });
-  return { ...input, noteId: null };
+  return {
+    ...input,
+    noteId: null,
+    ...(Object.hasOwn(v, "estimateHours") ? { estimateHours } : {}),
+    ...(Object.hasOwn(v, "assignees") ? { assignees: [...assignees] } : {}),
+  };
 }

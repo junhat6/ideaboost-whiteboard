@@ -948,7 +948,8 @@
           </button>
         </div>
         <p id="pbi-task-lead" class="note-issue-lead">
-          親 PBI の下に Task を作り、ボードの未整理の列に出します。
+          親 PBI の下に Task を作り、ボードの選んだ Status
+          の列に出します。担当者と見積 h は任意です。
         </p>
         <div
           id="pbi-task-error"
@@ -982,6 +983,16 @@
               <option>作業中</option>
               <option>レビュー中</option>
             </select>
+          </label>
+        </div>
+        <div class="note-issue-row pbi-task-plan">
+          <label class="note-issue-field">
+            <span class="note-issue-label">担当者</span>
+            <select id="pbi-task-assignee" name="assignee"></select>
+          </label>
+          <label class="note-issue-field" id="pbi-task-hours-field">
+            <span class="note-issue-label">見積 h</span>
+            <select id="pbi-task-hours" name="estimateHours"></select>
           </label>
         </div>
         <label class="note-issue-field">

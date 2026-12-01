@@ -32,10 +32,16 @@ export function github({
   parentType = "PBI",
   parentState = "open" as "open" | "closed" | "missing",
   dropType = false,
+  // 見積 h・担当者（#194）の段の偽物。
+  hoursFailure = false,
+  hoursPrivate = false,
+  dropAssignees = false,
+  assignable = ["alice", "bob"],
 } = {}) {
   const calls: { url: string; method: string; body: any }[] = [];
   let created: any = null;
   let item: any = null;
+  let hours: number | null = null;
   const fetch = async (url: string, opt: any) => {
     const body = opt.body ? JSON.parse(opt.body) : null;
     calls.push({ url, method: opt.method ?? "GET", body });
@@ -53,6 +59,7 @@ export function github({
         node_id: "I_new",
         type: body.type,
         parent: body.parent_issue_id === 1001 ? 7 : null,
+        assignees: dropAssignees ? [] : (body.assignees ?? []),
       };
       return Response.json(
         { number: 42, node_id: "I_new", html_url: "x" },
@@ -69,6 +76,34 @@ export function github({
         state: parentState,
         type: { name: parentType },
       });
+    }
+    if (
+      url.endsWith(
+        "/repos/engineer-first/idea-boost/assignees?per_page=100&page=1",
+      )
+    )
+      return Response.json(assignable.map((login) => ({ login })));
+    if (url.endsWith("/orgs/engineer-first/issue-fields"))
+      return Response.json([
+        {
+          id: 123,
+          name: "Estimate Hours",
+          data_type: "number",
+          visibility: hoursPrivate ? "org_only" : "all",
+        },
+      ]);
+    if (url.includes("/issues/42/issue-field-values")) {
+      if (opt.method === "POST") {
+        if (hoursFailure)
+          return Response.json({ message: "nope" }, { status: 422 });
+        hours = body.issue_field_values[0].value;
+        return Response.json([]);
+      }
+      return Response.json(
+        hours === null
+          ? []
+          : [{ issue_field_id: 123, data_type: "number", value: hours }],
+      );
     }
     const q: string = body?.query ?? "";
     if (q.includes("NoteIssueContext"))
@@ -111,6 +146,9 @@ export function github({
               id: created.node_id,
               issueType: dropType ? null : { name: created.type },
               parent: created.parent ? { number: created.parent } : null,
+              assignees: {
+                nodes: created.assignees.map((login: string) => ({ login })),
+              },
               projectItems: {
                 nodes: item
                   ? [
@@ -134,5 +172,9 @@ export function github({
     calls,
     handler: createHandler({ fetch: fetch as any, crypto: webcrypto as any }),
     creates: () => calls.filter((c) => c.url.endsWith("/idea-boost/issues")),
+    hourWrites: () =>
+      calls.filter(
+        (c) => c.url.includes("/issue-field-values") && c.method === "POST",
+      ),
   };
 }

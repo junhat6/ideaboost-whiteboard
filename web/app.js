@@ -8301,6 +8301,13 @@ window.Whiteboard = {
   announce,
   /** サンプル表示か（GitHub に接続していない）。PBI からのタスク作成はサンプルでは作らない。 */
   isSample: () => !adapter,
+  /** PBI からタスクを作るときの担当者候補（#194）。ボードの担当者候補と同じ。 */
+  assigneeOptions: () =>
+    (state?.assigneeOptions || [])
+      .filter((a) => typeof a?.login === "string" && a.login)
+      .map((a) => ({ login: a.login, name: a.name || null })),
+  /** 見積 h を書ける接続か（詳細の見積と同じ条件）。 */
+  hoursEnabled: () => !!adapter && state?.scope?.estimateHoursField === true,
   /** PBI からその場で子タスクを作る（ADR 025）。接続先が作成に対応していなければ null。 */
   createTask: (pbi, body) =>
     typeof adapter?.createTask === "function"

@@ -14,7 +14,11 @@
     parent: "親 PBI",
     project: "Project への追加",
     status: "Status",
+    assignees: "担当者",
+    estimateHours: "見積 h",
   };
+  // 詳細の見積時間と同じ選択肢（#194）。"" は未設定。
+  const HOURS = [0.5, 1, 2, 3, 4, 5, 6, 8, 12];
   const messages = {
     invalid_title: "タイトルは 1〜256 文字で書いてください。",
     required_why: "Why を書いてください。",
@@ -36,6 +40,14 @@
     sign_in_required: "ログインし直してください。",
     origin_mismatch:
       "このページからの操作として確認できませんでした。再読み込みしてください。",
+    invalid_estimate_hours: "見積 h を選び直してください。",
+    estimate_hours_unavailable:
+      "この環境では見積 h を書けません。見積 h を未設定にして作ってください。",
+    estimate_hours_not_public:
+      "見積 h の欄が公開されていないため書けません。見積 h を未設定にして作ってください。",
+    invalid_assignees: "担当者を選び直してください。",
+    assignee_not_assignable:
+      "選んだ人はこのリポジトリの担当者にできません。選び直してください。",
   };
   const AMBIGUOUS =
     "タスクが作られたか確認できません。再送はしていません。二重に作らないよう、GitHub で確かめてください。";
@@ -100,12 +112,44 @@
     select.value = String(selected);
   }
 
+  function fillPlan(draft) {
+    const assignee = field("assignee");
+    const people = window.Whiteboard?.assigneeOptions?.() || [];
+    assignee.replaceChildren(
+      new Option("未割り当て", ""),
+      ...people.map(
+        (a) =>
+          new Option(
+            a.name && a.name !== a.login ? `${a.name}（${a.login}）` : a.login,
+            a.login,
+          ),
+      ),
+    );
+    const login = draft.assignee || "";
+    if (login && !people.some((a) => a.login === login))
+      assignee.append(new Option(login, login));
+    assignee.value = login;
+    const hours = field("estimateHours");
+    const enabled = !!window.Whiteboard?.hoursEnabled?.();
+    document.getElementById("pbi-task-hours-field").hidden = !enabled;
+    hours.replaceChildren(
+      new Option("未設定", ""),
+      ...HOURS.map((h) => new Option(`${h}h`, String(h))),
+    );
+    hours.value =
+      enabled && HOURS.map(String).includes(draft.estimateHours)
+        ? draft.estimateHours
+        : "";
+  }
+
   function read() {
     const value = (name) => field(name)?.value ?? "";
     return {
       title: value("title"),
       parent: value("parent"),
       status: value("status"),
+      assignee: value("assignee"),
+      estimateHours: value("estimateHours"),
       why: value("why"),
       how: value("how"),
       acceptance: value("acceptance"),
@@ -119,6 +163,7 @@
     field("status").value = draft.status || "未整理";
     if (!field("status").value) field("status").value = "未整理";
     fillParents(Number(draft.parent) || origin);
+    fillPlan(draft);
   }
 
   function showError(text, link) {
@@ -225,6 +270,13 @@
       why: draft.why,
     };
     for (const k of OPTIONAL) if (draft[k].trim()) body[k] = draft[k];
+    // 見積 h・担当者は選んだときだけ送る（未指定は今までと同じ要求）。
+    if (draft.assignee) body.assignees = [draft.assignee];
+    if (
+      draft.estimateHours !== "" &&
+      !document.getElementById("pbi-task-hours-field").hidden
+    )
+      body.estimateHours = Number(draft.estimateHours);
     drafts.set(from, draft);
     busy = true;
     showError("");
@@ -248,7 +300,7 @@
             ? "ただし次が済んでいません。再送はしないので、GitHub で直してください: " +
               (e.failed || []).map((x) => STEP_NAMES[x] || x).join("、") +
               "。"
-            : "ただし Project・Status・親 PBI が反映されたか確かめられませんでした。GitHub で確かめてください。";
+            : `ただし Project・Status・親 PBI${body.assignees ? "・担当者" : ""}${Object.hasOwn(body, "estimateHours") ? "・見積 h" : ""} が反映されたか確かめられませんでした。GitHub で確かめてください。`;
       } else if (e.ambiguous) {
         blocked.add(parent);
         // 作られていれば、親を選び直して同じ内容を別の PBI の下に作ると 2 件になる。この下書きからは

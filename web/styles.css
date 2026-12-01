@@ -5089,6 +5089,10 @@ main > #board-scroll {
 .note-issue-row:has(> [data-for="Task"][hidden]) {
   grid-template-columns: 180px;
 }
+/* 見積 h を書けない接続では、担当者だけを全幅で出す（#194）。 */
+.pbi-task-plan:has(> #pbi-task-hours-field[hidden]) {
+  grid-template-columns: 1fr;
+}
 .note-issue-field {
   display: grid;
   gap: 4px;
