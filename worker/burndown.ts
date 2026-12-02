@@ -1247,6 +1247,19 @@ export class BurnHistory {
           );
         return await this.readReviewNotes(Number(raw));
       }
+      // 学校日程だけの読み取り（#252）。リモート MCP の board_sprint が残りの学校日を数えるのに使う。
+      // 保存済みの日程を読むだけで、GitHub の観測（collection）は走らせない。Worker はブラウザからの
+      // GET を 405 で閉じたまま（MCP の内部の入口だけがここへ届く）。
+      if (
+        request.method === "GET" &&
+        new URL(request.url).pathname === "/api/burndown/schedule"
+      )
+        return raw === null
+          ? Response.json({ error: "invalid_schedule" }, { status: 400 })
+          : Response.json({
+              ok: true,
+              schedule: await this.schedule(Number(raw)),
+            });
       if (request.method === "POST") {
         if (new URL(request.url).pathname === "/api/burndown/daily")
           return raw === null

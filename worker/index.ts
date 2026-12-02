@@ -159,6 +159,39 @@ async function routeMcp(
         )) ?? Response.json({ error: "not_found" }, { status: 404 })
       );
     },
+    // board_sprint の読み取り（#252）。画面と同じ GET /api/current-sprint・GET /api/velocity を検証済みの利用者で読み、
+    // 学校日程は観測 DO の保存済みの日程だけを読む（GitHub の観測は走らせない）。書き込みの経路は渡さない。
+    sprint: {
+      current: async () =>
+        (await api(
+          new Request(new URL("/api/current-sprint", request.url), {
+            headers: { "x-verified-user-id": user.id },
+          }),
+          env,
+        )) ?? Response.json({ error: "not_found" }, { status: 404 }),
+      velocity: async () =>
+        (await api(
+          new Request(new URL("/api/velocity", request.url), {
+            headers: { "x-verified-user-id": user.id },
+          }),
+          env,
+        )) ?? Response.json({ error: "not_found" }, { status: 404 }),
+      ...(env.HISTORY && env.ESTIMATE_HOURS_READ_ENABLED === "true"
+        ? {
+            schedule: (milestone: number) => {
+              const url = new URL("/api/burndown/schedule", request.url);
+              url.searchParams.set("milestone", String(milestone));
+              return env
+                .HISTORY!.getByName("engineer-first/idea-boost:observations-v1")
+                .fetch(
+                  new Request(url, {
+                    headers: { "x-verified-user-id": user.id },
+                  }),
+                );
+            },
+          }
+        : {}),
+    },
   });
   // SDK が何を付けても、CORS の許可はブラウザへ返さない。
   const headers = new Headers(response.headers);
