@@ -15,7 +15,11 @@
 // 受け入れ条件のチェック（- [x] / - [ ]）は ✓ / □ で Markdown・画面・画像にそろえる。
 // 平均に収まる線（#221）はボードの線（#219）と同じ velocityCut と目安で、PBI 一覧の画面・コピー・画像に出す。
 
-import { velocityCut, velocityTarget } from "./estimate-input.js";
+import {
+  averageVelocity,
+  velocityCut,
+  velocityTarget,
+} from "./estimate-input.js";
 
 // 体験に当たる見出しと受け入れ条件に当たる見出し（ボードの goal() と同じ名前。優先順もそろえる）。
 const EXPERIENCE_HEADINGS = [
@@ -1615,6 +1619,8 @@ export function boardImageSvg(m, tasks, { columns, column }) {
 export const VELOCITY_IMAGE_WIDTH = 960;
 export const VELOCITY_IMAGE_HEIGHT = 540;
 const velocityPalette = { past: "#8aa4d6", current: "#3159c9" };
+// 線の色はボードの線と同じ accent（ベロシティ画像の今回の棒と同じ青）。
+const cutColor = "#3159c9";
 
 /**
  * 棒の並び（古い順、最後が今回）。前回のベロシティ（lastSprint）と同じく、レビュー中の Sprint より前だけを使う。
@@ -1649,6 +1655,31 @@ export function velocityBars(m, notes) {
       current: true,
     },
   ];
+}
+
+/**
+ * ベロシティ画像の平均の線（#227）。プランニングで目安にした「直近 N Sprint の平均」（#209）を、
+ * レビュー中の Sprint より前に終わった Sprint（velocityBars・reviewCut と同じ選び方）から出す。
+ * 終わった Sprint が 1 つ以下・取得できない Sprint がある・SP 未設定の完了 PBI を含むときは
+ * 平均を断定しないので null（前回だけの値は隣の棒そのものなので、線にしない）。
+ * diff は今回の SP が確認でき、SP 未設定の完了 PBI が無いときだけ（部分和と比べない）。
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {{reviewing?: string, velocity: {state: string, sprints?: any[]}}} notes
+ * @returns {{value: number, count: number, diff: number | null} | null}
+ */
+export function velocityAverageLine(m, notes) {
+  const { state, sprints = [] } = notes?.velocity || {};
+  if (state !== "ok") return null;
+  const reviewing = notes.reviewing || "";
+  const index = sprints.findIndex((s) => reviewing && s.title === reviewing);
+  const average = averageVelocity(sprints.slice(index + 1));
+  if (average?.state !== "ok" || average.unpointed) return null;
+  const current = velocityBars(m, notes).at(-1);
+  const diff =
+    current && current.value !== null && !current.unpointed
+      ? Math.round((current.value - average.average) * 10) / 10
+      : null;
+  return { value: average.average, count: average.count, diff };
 }
 
 /**
@@ -1710,6 +1741,22 @@ export function velocityImageSvg(m, notes) {
       ),
     );
   }
+  // 平均の線（#227）は棒より先に描き、棒と数字を上に重ねる（今回の棒が届いたかは棒の頭と線で見る）。
+  // 文字は棒の数字と重ならないよう、線の端ではなく右上の凡例に置く。
+  const line = velocityAverageLine(m, notes);
+  if (line) {
+    const y = base - (plot * line.value) / max,
+      legend = `直近 ${line.count} Sprint の平均 ${line.value} SP`,
+      start =
+        W - right - [...legend].reduce((w, ch) => w + glyph(ch, 16), 0) - 12;
+    out.push(
+      `<g data-velocity-average="${line.value}">`,
+      `<line x1="${left}" x2="${W - right}" y1="${y}" y2="${y}" stroke="${cutColor}" stroke-width="2" stroke-dasharray="8 6"/>`,
+      `<line x1="${start - 36}" x2="${start}" y1="73" y2="73" stroke="${cutColor}" stroke-width="2" stroke-dasharray="8 6"/>`,
+      text(W - right, 78, 16, 700, cutColor, legend, ' text-anchor="end"'),
+      "</g>",
+    );
+  }
   bars.forEach((b, i) => {
     const cx = left + slot * i + slot / 2;
     const fill = b.current ? velocityPalette.current : velocityPalette.past;
@@ -1762,6 +1809,9 @@ export function velocityImageSvg(m, notes) {
         [
           b.current && b.title !== "今回" ? "今回" : "",
           b.unpointed ? `SP 未設定 ${b.unpointed}件` : "",
+          b.current && line && line.diff !== null
+            ? `平均より ${line.diff > 0 ? "+" : line.diff < 0 ? "−" : "±"}${Math.abs(line.diff)} SP`
+            : "",
         ]
           .filter(Boolean)
           .join("・"),
@@ -1783,8 +1833,6 @@ export function velocityImageSvg(m, notes) {
 // 題が長い行は「…」で切り、表を画像の外へはみ出させない。白地の明るい配色（ボード画像と同じ）。
 export const PBI_TABLE_IMAGE_WIDTH = 1200;
 const pbiTablePalette = { done: "#1f7a4d", canceled: "#7b8290" };
-// 線の色はボードの線と同じ accent（ベロシティ画像の今回の棒と同じ青）。
-const cutColor = "#3159c9";
 // 画像の「状態」は発表で読み上げる 3 択（完了・未完・見送り）。見送りは計画にも合計にも数えない。
 const doneText = (p) => (p.done ? "完了" : p.canceled ? "見送り" : "未完");
 
