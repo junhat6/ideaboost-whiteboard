@@ -580,7 +580,7 @@
       tag.tabIndex = -1;
       tag.setAttribute(
         "aria-label",
-        `${hoursText(note.hours)} の案（押して選び直す・外す）`,
+        `${hoursText(note.hours)} の案（H で選び直す・外す）`,
       );
       tag.onclick = () => startHoursEdit(note);
       li.append(tag);
@@ -1869,6 +1869,16 @@
     ) {
       handled();
       startPbiEdit(note);
+    } else if (
+      e.key.toLowerCase() === "h" &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey
+    ) {
+      // 見積 h の案を選び直す・外す・付ける（#211）。
+      handled();
+      startHoursEdit(note);
     } else if (
       e.key.toLowerCase() === "m" &&
       !e.metaKey &&

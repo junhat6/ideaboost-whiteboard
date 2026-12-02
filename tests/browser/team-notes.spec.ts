@@ -664,7 +664,9 @@ test("AI が添えた見積 h の案は、提案欄と付箋で読め、人が�
   await expect(card.locator(".team-note-hours")).toHaveText("見積 0.5h（案）");
   await expect(card).toBeFocused();
   expect((await server.list()).notes[0].hours).toBe(0.5);
-  await card.locator(".team-note-hours").click();
+  // キーボードだけでも H で選び直せる。
+  await page.keyboard.press("h");
+  await expect(select).toBeFocused();
   await select.selectOption("");
   await page.keyboard.press("Enter");
   await expect(card.locator(".team-note-hours")).toHaveCount(0);
