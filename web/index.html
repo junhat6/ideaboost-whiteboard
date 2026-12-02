@@ -1359,6 +1359,14 @@
           <p id="sprint-review-scope" class="review-scope"></p>
         </div>
         <div class="review-actions">
+          <button
+            id="sprint-review-slides-open"
+            type="button"
+            aria-keyshortcuts="S"
+            title="まとめの画像を全画面で 1 枚ずつ映す（S）"
+          >
+            スライドで映す
+          </button>
           <button id="sprint-review-save-images" type="button">
             画像をまとめて保存
           </button>
@@ -1423,6 +1431,30 @@
       </div>
       <p id="sprint-review-status" class="review-copy-status" role="status"></p>
       <div id="sprint-review-body"></div>
+      <div
+        id="sprint-review-slides"
+        class="review-slides"
+        role="region"
+        aria-roledescription="スライド"
+        aria-label="スプリントレビューのスライド（→ 次・← 前・Esc 閉じる）"
+        tabindex="-1"
+        hidden
+      >
+        <img id="sprint-review-slide-image" alt="" />
+        <p
+          id="sprint-review-slide-count"
+          class="review-slide-count"
+          aria-live="polite"
+        ></p>
+        <button
+          id="sprint-review-slides-close"
+          type="button"
+          class="review-slides-close"
+          aria-label="スライドを閉じる"
+        >
+          ×
+        </button>
+      </div>
     </dialog>
     <div
       id="estimate-popover"

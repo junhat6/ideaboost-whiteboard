@@ -8501,6 +8501,7 @@ $("#sprint-review").onclick = () => void openSprintReview();
 // 欄の input は renderReview が notes を書き換えた後にここへ届く。
 $("#sprint-review-body").addEventListener("input", saveReviewNotes);
 $("#sprint-review-dialog").addEventListener("close", () => {
+  closeReviewSlides({ restoreFocus: false });
   clearTimeout(reviewCopyTimer);
   $("#sprint-review").setAttribute("aria-expanded", "false");
 });
@@ -8647,7 +8648,11 @@ $("#sprint-review-copy-reflection").onclick = () => {
 // 各画像は「画像でコピー」と同じ描画（sprint-review.js と burndown.js）から作り、見た目を二重に持たない。
 // 作れない画像は飛ばして状態表示で知らせる。zip などのライブラリは足さず、1 枚ずつのダウンロードにする。
 let reviewSaving = false;
+// スライドで映す（#223）の状態。保存と同じ時に押せる・押せないを更新する。
+let reviewSlides = null,
+  reviewSlidesBusy = false;
 function updateReviewSave() {
+  updateReviewSlidesButton();
   $("#sprint-review-save-images").disabled =
     reviewSaving ||
     !reviewModel?.pbis.length ||
@@ -8690,6 +8695,43 @@ async function reviewBurndownImage(model, burn) {
     ) || { skip: "図がありません" }
   );
 }
+// まとめの画像 7 枚を、スライドの順（ボード → バーンダウン → ベロシティ → PBI 一覧 → デモゴール →
+// 残ったタスク → 反省）に [名前, 作る関数] で返す。「画像をまとめて保存」（#169）と「スライドで映す」（#223）
+// が同じ並びと同じ描画を使い、順番や飛ばす条件を二重に持たない。作る関数は SVG か { skip: 理由 } を返す。
+function reviewSlideImages(model, burn) {
+  return [
+    [
+      "ボード",
+      () =>
+        reviewModule.boardImageSvg(model, state.tasks, {
+          columns,
+          column: statusColumn,
+        }),
+    ],
+    ["バーンダウン", () => reviewBurndownImage(model, burn)],
+    [
+      "ベロシティ",
+      () =>
+        reviewNotes.velocity.state === "ok"
+          ? reviewModule.velocityImageSvg(model, reviewNotes)
+          : { skip: "終わった Sprint の値を読めません" },
+    ],
+    ["PBI 一覧", () => reviewModule.pbiTableImageSvg(model, reviewCut(model))],
+    ["デモゴール", () => reviewModule.goalImageSvg(model)],
+    [
+      "残ったタスク",
+      () => reviewModule.remainingImageSvg(model, reviewNotes.reasons),
+    ],
+    [
+      "反省",
+      () =>
+        reviewModule.reflectionImageSvg(model, {
+          reflection: reviewNotes.reflection,
+          carried: reviewNotes.carried,
+        }),
+    ],
+  ];
+}
 function reviewImageName(sprint, index, label) {
   const safe = (text) =>
     String(text)
@@ -8713,42 +8755,7 @@ async function saveReviewImages() {
     skipped = [];
   try {
     const burn = await import("./burndown.js");
-    // スライドの順（ボード → バーンダウン → ベロシティ → PBI 一覧 → デモゴール → 残ったタスク → 反省）。
-    const images = [
-      [
-        "ボード",
-        () =>
-          reviewModule.boardImageSvg(model, state.tasks, {
-            columns,
-            column: statusColumn,
-          }),
-      ],
-      ["バーンダウン", () => reviewBurndownImage(model, burn)],
-      [
-        "ベロシティ",
-        () =>
-          reviewNotes.velocity.state === "ok"
-            ? reviewModule.velocityImageSvg(model, reviewNotes)
-            : { skip: "終わった Sprint の値を読めません" },
-      ],
-      [
-        "PBI 一覧",
-        () => reviewModule.pbiTableImageSvg(model, reviewCut(model)),
-      ],
-      ["デモゴール", () => reviewModule.goalImageSvg(model)],
-      [
-        "残ったタスク",
-        () => reviewModule.remainingImageSvg(model, reviewNotes.reasons),
-      ],
-      [
-        "反省",
-        () =>
-          reviewModule.reflectionImageSvg(model, {
-            reflection: reviewNotes.reflection,
-            carried: reviewNotes.carried,
-          }),
-      ],
-    ];
+    const images = reviewSlideImages(model, burn);
     for (const [i, [label, make]] of images.entries()) {
       let image;
       try {
@@ -8813,6 +8820,171 @@ async function saveReviewImages() {
     }, 4000);
 }
 $("#sprint-review-save-images").onclick = () => void saveReviewImages();
+// まとめの画像 7 枚を、保存せずにそのまま全画面のスライドとして 1 枚ずつ映す（#223）。
+// 画像は「画像をまとめて保存」と同じ並び・同じ描画の SVG を <img> で映す（拡大しても文字がつぶれず、
+// PNG への変換を待たない）。作れない画像は飛ばして status に理由を残す。GitHub へは書かない。
+function updateReviewSlidesButton() {
+  $("#sprint-review-slides-open").disabled =
+    reviewSlidesBusy ||
+    !!reviewSlides ||
+    !reviewModel?.pbis.length ||
+    reviewNotes.velocity.state === "loading";
+}
+async function openReviewSlides() {
+  if (!reviewModule || !reviewModel || reviewSlidesBusy || reviewSlides) return;
+  const model = reviewModel,
+    dialog = $("#sprint-review-dialog"),
+    status = $("#sprint-review-status");
+  const stale = () => model !== reviewModel || !dialog.open;
+  reviewSlidesBusy = true;
+  updateReviewSlidesButton();
+  clearTimeout(reviewCopyTimer);
+  delete status.dataset.state;
+  status.textContent = "スライドを作っています…";
+  const slides = [],
+    skipped = [];
+  const release = () => slides.forEach((s) => URL.revokeObjectURL(s.url));
+  try {
+    const burn = await import("./burndown.js");
+    for (const [label, make] of reviewSlideImages(model, burn)) {
+      let image;
+      try {
+        image = await make();
+      } catch {
+        image = { skip: "作れませんでした" };
+      }
+      if (stale()) return release();
+      if (!image?.markup) {
+        skipped.push(`${label}（${image?.skip || "作れませんでした"}）`);
+        continue;
+      }
+      slides.push({
+        label,
+        url: URL.createObjectURL(
+          new Blob([image.markup], { type: "image/svg+xml;charset=utf-8" }),
+        ),
+      });
+    }
+  } catch {
+    // burndown.js を読めないときは 1 枚も作れない（下で失敗と出す）。
+  } finally {
+    reviewSlidesBusy = false;
+    updateReviewSlidesButton();
+  }
+  if (stale()) return release();
+  if (!slides.length) {
+    status.dataset.state = "error";
+    status.textContent =
+      "スライドを作れませんでした。" +
+      (skipped.length ? `作れなかった画像: ${skipped.join("、")}` : "");
+    return;
+  }
+  // 飛ばした理由はスライドを閉じた後も読めるよう、自動では消さない。
+  status.dataset.state = "done";
+  status.textContent =
+    `${slides.length} 枚をスライドで映しています。` +
+    (skipped.length ? `飛ばした画像: ${skipped.join("、")}` : "");
+  reviewSlides = { slides, index: 0 };
+  updateReviewSlidesButton();
+  const stage = $("#sprint-review-slides");
+  // 映している間は、背後のまとめにフォーカスや読み上げが移らないようにする。
+  for (const child of dialog.children) if (child !== stage) child.inert = true;
+  stage.hidden = false;
+  showReviewSlide(0);
+  stage.focus({ preventScroll: true });
+  const shown = reviewSlides;
+  try {
+    await stage.requestFullscreen?.();
+    // 全画面になる前に閉じていたら、遅れて入った全画面を抜ける。
+    if (reviewSlides !== shown && document.fullscreenElement === stage)
+      await document.exitFullscreen();
+  } catch {
+    // 全画面を許されない環境でも、画面いっぱいの表示のまま同じキーで送れる。
+  }
+}
+function showReviewSlide(index) {
+  if (!reviewSlides) return;
+  const { slides } = reviewSlides;
+  reviewSlides.index = Math.max(0, Math.min(slides.length - 1, index));
+  const slide = slides[reviewSlides.index];
+  const image = $("#sprint-review-slide-image");
+  image.src = slide.url;
+  image.alt = slide.label;
+  $("#sprint-review-slide-count").textContent =
+    `${slide.label} ${reviewSlides.index + 1} / ${slides.length}`;
+}
+function closeReviewSlides({ restoreFocus = true } = {}) {
+  if (!reviewSlides) return;
+  const { slides } = reviewSlides;
+  reviewSlides = null;
+  const stage = $("#sprint-review-slides"),
+    dialog = $("#sprint-review-dialog");
+  if (document.fullscreenElement === stage)
+    void document.exitFullscreen().catch(() => {});
+  stage.hidden = true;
+  $("#sprint-review-slide-image").removeAttribute("src");
+  for (const child of dialog.children) child.inert = false;
+  slides.forEach((s) => URL.revokeObjectURL(s.url));
+  updateReviewSlidesButton();
+  if (restoreFocus && dialog.open)
+    $("#sprint-review-slides-open").focus({ preventScroll: true });
+}
+$("#sprint-review-slides-open").onclick = () => void openReviewSlides();
+$("#sprint-review-slides-close").onclick = () => closeReviewSlides();
+$("#sprint-review-slides").addEventListener("keydown", (e) => {
+  if (!reviewSlides || e.isComposing || e.ctrlKey || e.metaKey || e.altKey)
+    return;
+  const { index, slides } = reviewSlides;
+  const to = {
+    ArrowRight: index + 1,
+    PageDown: index + 1,
+    " ": index + 1,
+    ArrowLeft: index - 1,
+    PageUp: index - 1,
+    Home: 0,
+    End: slides.length - 1,
+  }[e.key];
+  if (e.key === "Escape") closeReviewSlides();
+  else if (to === undefined) return;
+  // 最後の次・最初の前は回り込まずに止まる（ボードの発表と同じ）。
+  else showReviewSlide(to);
+  e.preventDefault();
+  e.stopPropagation();
+});
+// 全画面だけを Esc やブラウザーの操作で抜けたときも、スライドを閉じてまとめへ戻る。
+document.addEventListener("fullscreenchange", () => {
+  if (!reviewSlides) return;
+  if (document.fullscreenElement === $("#sprint-review-slides"))
+    reviewSlides.fullscreen = true;
+  else if (reviewSlides.fullscreen) closeReviewSlides();
+});
+// 全画面にできなかったときの Esc は、まとめを閉じずにスライドだけを閉じる。
+$("#sprint-review-dialog").addEventListener("cancel", (e) => {
+  if (!reviewSlides) return;
+  e.preventDefault();
+  closeReviewSlides();
+});
+// まとめの中で S（入力中・修飾キー付き・リピートは除く）でもスライドを始める。ボードの発表と同じキー。
+$("#sprint-review-dialog").addEventListener("keydown", (e) => {
+  if (
+    e.key?.toLowerCase() !== "s" ||
+    reviewSlides ||
+    e.defaultPrevented ||
+    e.repeat ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey ||
+    e.isComposing ||
+    e.target.closest?.(
+      'input,textarea,select,[role="textbox"],[role="combobox"],[contenteditable]',
+    ) ||
+    $("#sprint-review-slides-open").disabled
+  )
+    return;
+  e.preventDefault();
+  void openReviewSlides();
+});
 $("#about").onclick = () => {
   $("#about-mode").hidden = !!adapter;
   $("#about-mode").textContent = "サンプル表示です。GitHubには反映されません。";
