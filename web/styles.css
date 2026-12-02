@@ -1975,12 +1975,13 @@ dialog dt,
   font-size: 16px;
   line-height: 1.85;
 }
-/* コメントの @ 補完（#170）。入力欄の下に流し込み、入力中の文字に重ねない。 */
+/* コメントの @ 補完（#170）と # 補完（#210）。入力欄の下に流し込み、入力中の文字に重ねない。
+   # の候補は題名が長いので、@ より広い 480px まで使い、題名だけを 1 行で省略する。 */
 #comment-mention {
   margin: 4px 0 0;
   padding: 4px;
   list-style: none;
-  max-width: 360px;
+  max-width: 480px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
@@ -2005,8 +2006,28 @@ dialog dt,
   background: var(--selected);
 }
 .mention-login {
+  flex: none;
   font-weight: 600;
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+/* PBI / Task の種別。PBI 左セルと Task 付箋と同じ色 token の面に、文字で種別を書く（色だけに頼らない）。 */
+.mention-kind {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.mention-kind[data-kind="PBI"] {
+  background: var(--canvas);
+}
+.mention-kind[data-kind="Task"] {
+  border-color: var(--type-task-border);
+  background: var(--type-task-fill);
 }
 .mention-name {
   min-width: 0;

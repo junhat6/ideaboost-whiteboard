@@ -21,6 +21,7 @@ const assets = [
   "page-navigation.js",
   "estimate-input.js",
   "assignee-cycle.js",
+  "issue-ref.js",
   "daily-timer.js",
   "goal-checks.js",
   "styles.css",

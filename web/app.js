@@ -5625,33 +5625,69 @@ $("#comment-body").addEventListener("compositionend", () => {
   syncCommentControls();
   updateMention();
 });
-// コメントの @ 補完（#170）。候補はボードが既に持つ担当者候補（assigneeOptions と付箋の
-// 担当者）だけで、新しい読み取りはしない。挿入は入力欄の文字列を「@login 」へ置き換える
-// だけで、送信経路・下書きの扱いは通常の入力と同じ（input イベントを通す）。
+// コメントの @ 補完（#170）と # 補完（#210）。候補はボードが既に持つもの（担当者候補と付箋の
+// 担当者、読み込み済みの PBI・タスク）だけで、新しい読み取りはしない。挿入は入力欄の文字列を
+// 「@login 」「#番号 」へ置き換えるだけで、送信経路・下書きの扱いは通常の入力と同じ（input イベントを通す）。
 const MENTION_LIMIT = 6;
-let mention = null; // { start, end, items: [{login, name}], active }
+let mention = null; // { start, end, items: [{insert, label, kind?, name}], active }
+let issueRef = null; // web/issue-ref.js。読めなければ # 補完だけが出ない。
+void import("./issue-ref.js")
+  .then((module) => {
+    issueRef = module;
+  })
+  .catch(() => {});
 function mentionQuery() {
   const box = $("#comment-body");
   if (box.disabled || box.selectionStart !== box.selectionEnd) return null;
   const before = box.value.slice(0, box.selectionStart);
   // GitHub の login は英数字とハイフン。メールアドレス等の途中の @ では出さない。
   const m = /(?:^|[^\w@`/.-])@([A-Za-z0-9-]{1,39})$/.exec(before);
-  if (!m) return null;
-  return { start: box.selectionStart - m[1].length - 1, query: m[1] };
+  if (m)
+    return {
+      type: "@",
+      start: box.selectionStart - m[1].length - 1,
+      query: m[1],
+    };
+  const ref = issueRef?.issueRefQuery(box.value, box.selectionStart);
+  return ref ? { type: "#", ...ref } : null;
+}
+function mentionItems(found) {
+  if (found.type === "#")
+    return issueRef
+      .issueRefCandidates(
+        [
+          ...state.lanes.map((l) => ({ ...l, kind: "PBI" })),
+          ...state.tasks.map((t) => ({ ...t, kind: "Task" })),
+        ],
+        found.query,
+        MENTION_LIMIT,
+      )
+      .map((item) => ({
+        insert: `#${item.number}`,
+        label: `#${item.number}`,
+        kind: item.kind,
+        name: item.title || "",
+      }));
+  const q = found.query.toLowerCase();
+  return [...assigneeDisplayNames()]
+    .filter(([login]) => login.toLowerCase().startsWith(q))
+    .sort(([a], [b]) => a.localeCompare(b, "en", { sensitivity: "base" }))
+    .slice(0, MENTION_LIMIT)
+    .map(([login, name]) => ({
+      insert: `@${login}`,
+      label: `@${login}`,
+      name: name !== login ? name : "",
+    }));
 }
 function updateMention() {
   const found = viewOnly() || !$("#details").open ? null : mentionQuery();
   if (!found) return closeMention();
-  const q = found.query.toLowerCase();
-  const items = [...assigneeDisplayNames()]
-    .filter(([login]) => login.toLowerCase().startsWith(q))
-    .sort(([a], [b]) => a.localeCompare(b, "en", { sensitivity: "base" }))
-    .slice(0, MENTION_LIMIT)
-    .map(([login, name]) => ({ login, name }));
+  const items = mentionItems(found);
   if (!items.length) return closeMention();
-  const previous = mention?.items[mention.active]?.login;
-  const kept = items.findIndex((i) => i.login === previous);
+  const previous = mention?.items[mention.active]?.insert;
+  const kept = items.findIndex((i) => i.insert === previous);
   mention = {
+    type: found.type,
     start: found.start,
     end: $("#comment-body").selectionStart,
     items,
@@ -5661,6 +5697,12 @@ function updateMention() {
 }
 function renderMention() {
   const list = $("#comment-mention");
+  list.setAttribute(
+    "aria-label",
+    mention.type === "#"
+      ? "参照する PBI・タスクの候補"
+      : "メンションする担当者の候補",
+  );
   list.replaceChildren(
     ...mention.items.map((item, index) => {
       const li = document.createElement("li");
@@ -5668,11 +5710,18 @@ function renderMention() {
       li.setAttribute("role", "option");
       li.setAttribute("aria-selected", String(index === mention.active));
       li.dataset.index = String(index);
-      const login = document.createElement("span");
-      login.className = "mention-login";
-      login.textContent = `@${item.login}`;
-      li.append(login);
-      if (item.name && item.name !== item.login) {
+      const label = document.createElement("span");
+      label.className = "mention-login";
+      label.textContent = item.label;
+      li.append(label);
+      if (item.kind) {
+        const kind = document.createElement("span");
+        kind.className = "mention-kind";
+        kind.dataset.kind = item.kind;
+        kind.textContent = item.kind;
+        li.append(kind);
+      }
+      if (item.name) {
         const name = document.createElement("span");
         name.className = "mention-name";
         name.textContent = item.name;
@@ -5701,7 +5750,7 @@ function acceptMention(index = mention?.active) {
   const item = mention?.items[index];
   if (!item) return;
   const box = $("#comment-body");
-  box.setRangeText(`@${item.login} `, mention.start, mention.end, "end");
+  box.setRangeText(`${item.insert} `, mention.start, mention.end, "end");
   closeMention();
   box.dispatchEvent(new Event("input", { bubbles: true }));
 }
