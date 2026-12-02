@@ -3505,15 +3505,18 @@ function updateDirty() {
 function setEdit() {
   updateDirty();
 }
+// Close と再開（#253）は Issue の state だけを送る操作。本文・Status の保存と取り違えない。
+const stateChangeJob = (job) =>
+  job?.patch.close === true || job?.patch.reopen === true;
 function syncEditorControls() {
   const retryCompletion =
     activeSave()?.retryReady === true &&
-    activeSave()?.patch.close !== true &&
+    !stateChangeJob(activeSave()) &&
     editorDraft().status === "完了";
   const dirty = editMode || composing || retryCompletion;
   $("#save-issue").disabled =
     !dirty ||
-    activeSave()?.patch.close === true ||
+    stateChangeJob(activeSave()) ||
     editorBusy ||
     composing ||
     detailUnavailable ||
@@ -4163,6 +4166,27 @@ function canCloseIssue() {
     (!job || (job.retryReady && job.patch.close === true))
   );
 }
+// 閉じた Issue の再開（#253）。誤って完了にした付箋・PBI を GitHub へ行かずに開き直す。
+// 同じ Issue の保存が残っている間・閲覧モード・競合や結果不明の停止中は押せない。
+// 理由が REOPENED などの想定外の Closed には出さない（前提をサーバーが確かめられないため）。
+function canReopenIssue() {
+  return !!(
+    editing &&
+    adapter &&
+    !viewOnly() &&
+    editorLatest?.state === "CLOSED" &&
+    [null, undefined, "COMPLETED", "NOT_PLANNED", "DUPLICATE"].includes(
+      editorLatest.stateReason,
+    ) &&
+    !editorBusy &&
+    !composing &&
+    !snapshotPending &&
+    !detailUnavailable &&
+    !editorOutcome &&
+    !Object.keys(editorConflicts).length &&
+    !activeSave()
+  );
+}
 // PBI を閉じる前の残り（#244）。完了で閉じた PBI は SP がベロシティに入り（バーンダウン・まとめと
 // 同じ完了の定義）、残った子タスクは親が閉じたまま Sprint に残る。スプリントレビューで気づかずに
 // 閉じないよう、ボードにある Open の子タスク（Done・見送り以外、Sprint の持ち越し #200 と同じ数え方）と、
@@ -4253,6 +4277,7 @@ function renderIssueState() {
     badge.setAttribute("aria-label", "GitHub Issueの状態");
     button.hidden = true;
     button.disabled = true;
+    $("#reopen-issue").hidden = true;
     buttonLabel.textContent = "IssueをClose";
     button.setAttribute("aria-busy", "false");
     renderCloseReadiness();
@@ -4281,6 +4306,17 @@ function renderIssueState() {
   }
   button.hidden = !open;
   button.disabled = !canCloseIssue();
+  const reopen = $("#reopen-issue");
+  if (!reopen.querySelector(".issue-reopen-label"))
+    reopen.innerHTML = `${iconMarkup("issue-opened")}<span class="issue-reopen-label"></span>`;
+  const reopening = job?.patch.reopen === true && job.phase === "posting";
+  reopen.hidden = !closed || viewOnly();
+  reopen.disabled = !canReopenIssue();
+  reopen.querySelector(".issue-reopen-label").textContent = reopening
+    ? "再開中…"
+    : "Issueを再開";
+  reopen.title = "IssueをOpenに戻します。Project Statusは変更しません。";
+  reopen.setAttribute("aria-busy", String(reopening));
   buttonLabel.textContent =
     job?.patch.close && job.phase === "posting"
       ? "Close中…"
@@ -7323,6 +7359,21 @@ function submitIssueClose(reason = "completed") {
   );
 }
 $("#close-issue").onclick = () => submitIssueClose();
+$("#reopen-issue").onclick = () => {
+  if (
+    !$("#details").open ||
+    $("#details").classList.contains("closing") ||
+    !canReopenIssue()
+  )
+    return;
+  void startIssueSave(
+    { ...editing },
+    clone(editorLatest),
+    clone(editorDraft()),
+    { reopen: true },
+    adapter,
+  );
+};
 const closeMenu = $("#close-issue-menu"),
   closeOptions = $("#close-issue-options"),
   closeMenuItems = [...closeMenu.querySelectorAll("[role=menuitem]")];
@@ -7423,7 +7474,7 @@ $("#detail-form").onsubmit = async (e) => {
     composing ||
     editorBusy ||
     editorOutcome ||
-    activeSave()?.patch.close === true ||
+    stateChangeJob(activeSave()) ||
     detailUnavailable ||
     Object.keys(editorConflicts).length ||
     (issueSaves.has(editing.id) && !activeSave()?.retryReady)
@@ -7595,7 +7646,8 @@ async function startIssueSave(
     if (
       Object.hasOwn(patch, "estimateHours") ||
       Object.hasOwn(patch, "status") ||
-      patch.close === true
+      patch.close === true ||
+      patch.reopen === true
     )
       burnPanel?.refresh();
     if (
@@ -7986,6 +8038,20 @@ $("#recover-edit").onclick = async () => {
     if (job?.closeIntent && editorOutcome.uncertain) {
       $("#detail-error").textContent =
         `${job.patch.close ? "Close" : "完了処理"}の結果が不明です。再送せず、管理者による保存結果の確認が必要です。`;
+      $("#detail-error").hidden = false;
+      editorBusy = false;
+      syncEditorControls();
+      return;
+    }
+    // 再開（#253）の結果不明は、取り直しても Closed のままなら届いたか分からないので止めたままにする。
+    // Open と確かめられたら再開は済んでいる。既知の失敗なら、利用者が押し直せる。
+    if (
+      job?.patch.reopen === true &&
+      editorOutcome.uncertain &&
+      editorLatest.state !== "OPEN"
+    ) {
+      $("#detail-error").textContent =
+        "再開の結果が不明です。再送せず、管理者による保存結果の確認が必要です。";
       $("#detail-error").hidden = false;
       editorBusy = false;
       syncEditorControls();

@@ -271,6 +271,7 @@ export function validateMutation(v) {
           "status",
           "close",
           "closeReason",
+          "reopen",
           "storyPoints",
           "expectedStoryPoints",
           "estimateHours",
@@ -299,6 +300,19 @@ export function validateMutation(v) {
     throw new ApiError(400, "invalid_precondition");
   if ("close" in v && v.close !== true)
     throw new ApiError(400, "invalid_close");
+  // 再開（#253）。閉じた Issue を開くだけ。Close・完了・Status と同時には送らない（意図が逆になる）。
+  // 前提は画面で見ていた Closed とその理由。Open に戻した後の Project Status は推測で変えない。
+  if (
+    "reopen" in v &&
+    (v.reopen !== true ||
+      v.close === true ||
+      "status" in v ||
+      v.expectedState !== "CLOSED" ||
+      ![null, "COMPLETED", "NOT_PLANNED", "DUPLICATE"].includes(
+        v.expectedStateReason,
+      ))
+  )
+    throw new ApiError(400, "invalid_reopen");
   if (
     "closeReason" in v &&
     (v.close !== true ||
@@ -399,6 +413,7 @@ export function validateMutation(v) {
       "assignees",
       "status",
       "close",
+      "reopen",
       "storyPoints",
       "estimateHours",
       "parent",
@@ -1818,7 +1833,7 @@ export function createHandler({
     )
       throw new ApiError(409, "conflict", { issue: current });
     if (
-      (v.status === "完了" || v.close === true) &&
+      (v.status === "完了" || v.close === true || v.reopen === true) &&
       (v.expectedState !== current.state ||
         v.expectedStateReason !== current.stateReason)
     )
@@ -1887,7 +1902,8 @@ export function createHandler({
     const changeStatus = "status" in v && v.status !== current.status;
     const closeRequested = v.status === "完了" || v.close === true,
       closeOpenIssue = closeRequested && current.state === "OPEN",
-      closeReason = v.closeReason ?? "completed";
+      closeReason = v.closeReason ?? "completed",
+      reopenRequested = v.reopen === true;
     let option;
     if (changeStatus) {
       if (!current.projectItemId)
@@ -1973,6 +1989,13 @@ export function createHandler({
           body: { state: "closed", state_reason: closeReason },
         });
         completed.push("close");
+      }
+      if (reopenRequested) {
+        await api(env, `/repos/${OWNER}/${REPO}/issues/${number}`, {
+          method: "PATCH",
+          body: { state: "open" },
+        });
+        completed.push("reopen");
       }
       if (changePoints && v.storyPoints !== oldPoints) {
         const path = `/repos/${OWNER}/${REPO}/issues/${number}/issue-field-values`;
@@ -2063,6 +2086,7 @@ export function createHandler({
       ) &&
       (!changeStatus || actual.status === v.status) &&
       (!closeRequested || actual.state === "CLOSED") &&
+      (!reopenRequested || actual.state === "OPEN") &&
       (!closeOpenIssue ||
         (actual.state === "CLOSED" &&
           actual.stateReason === closeReason.toUpperCase())) &&
