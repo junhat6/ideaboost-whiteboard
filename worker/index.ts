@@ -147,18 +147,6 @@ async function routeMcp(
         Response.json({ error: "not_found" }, { status: 404 })
       );
     },
-    // board_comments の読み取り（#239）。画面のコメント欄と同じ GET /api/issues/:n/comments を、検証済みの利用者で読む。
-    // サーバーの範囲検査（Project の PBI・子タスクで公開リポジトリ）も同じく通る。書き込みの経路は渡さない。
-    comments: async (number, page) => {
-      const url = new URL(`/api/issues/${number}/comments`, request.url);
-      url.searchParams.set("page", String(page));
-      return (
-        (await api(
-          new Request(url, { headers: { "x-verified-user-id": user.id } }),
-          env,
-        )) ?? Response.json({ error: "not_found" }, { status: 404 })
-      );
-    },
   });
   // SDK が何を付けても、CORS の許可はブラウザへ返さない。
   const headers = new Headers(response.headers);

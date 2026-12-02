@@ -1628,6 +1628,28 @@ export function createHandler({
       throw new ApiError(403, "estimate_hours_not_public");
     return contract;
   }
+  /**
+   * PBI を作るときに SP も書く（#240）。作成より前に、SP を読める構成で Story points の欄が
+   * 公開の数値欄のままかを確かめる（読み直しの pointValue と同じ定義の検証）。書けないと分かれば
+   * 作る前に断り、「SP だけ書けない」部分保存を確かめられた理由で起こさない。
+   */
+  async function assertPointsField(env) {
+    if (env.STORY_POINTS_READ_ENABLED !== "true")
+      throw new ApiError(503, "story_points_unavailable");
+    await assertPublic(env);
+    const fields = await api(env, `/orgs/${OWNER}/issue-fields`);
+    if (
+      !Array.isArray(fields) ||
+      fields.filter(
+        (f) =>
+          f?.id === 49067031 &&
+          f.name === "Story points" &&
+          f.data_type === "number" &&
+          f.visibility === "all",
+      ).length !== 1
+    )
+      throw new ApiError(403, "story_points_not_public");
+  }
   async function hourValue(env, number) {
     const contract = await assertHoursField(env);
     const verify = () => assertHoursField(env);
@@ -2270,6 +2292,13 @@ export function createHandler({
     const setHours = Object.hasOwn(input, "estimateHours");
     const setAssignees = Object.hasOwn(input, "assignees");
     const hoursField = setHours ? (await assertHoursField(env)).id : null;
+    // PBI の SP（#240）。検証で PBI だけに絞ってある。書けない構成なら作る前に断る。
+    const setPoints = Object.hasOwn(input, "storyPoints");
+    if (setPoints) {
+      if (input.type !== "PBI")
+        throw new ApiError(400, "story_points_pbi_only");
+      await assertPointsField(env);
+    }
     if (setAssignees) {
       const allowed = new Set(
         (await assignees(env)).map((a) => a.login.toLowerCase()),
@@ -2382,7 +2411,26 @@ export function createHandler({
       } catch {
         /* 下の読み直しで確かめる */
       }
-    // 書き込みの応答ではなく GitHub の現在の状態で、種類・親・Project・Status（・担当者・見積 h）を確かめる。
+    if (setPoints)
+      try {
+        // 見積 h と同じく、書く直前にも欄が公開のままか確かめる（非公開になっていれば書かない）。
+        await assertPointsField(env);
+        await api(
+          env,
+          `/repos/${OWNER}/${REPO}/issues/${created.number}/issue-field-values`,
+          {
+            method: "POST",
+            body: {
+              issue_field_values: [
+                { field_id: 49067031, value: input.storyPoints },
+              ],
+            },
+          },
+        );
+      } catch {
+        /* 下の読み直しで確かめる */
+      }
+    // 書き込みの応答ではなく GitHub の現在の状態で、種類・親・Project・Status（・担当者・見積 h・SP）を確かめる。
     try {
       const back = await gql(
         env,
@@ -2431,6 +2479,14 @@ export function createHandler({
           failed.push("estimateHours");
       } catch {
         failed.push("estimateHours");
+      }
+    // SP も Issue の欄の値を読んで確かめる（#240）。読めなければ書けたと言わない。
+    if (setPoints)
+      try {
+        if ((await pointValue(env, created.number)) !== input.storyPoints)
+          failed.push("storyPoints");
+      } catch {
+        failed.push("storyPoints");
       }
     if (failed.length)
       return {

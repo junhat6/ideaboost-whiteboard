@@ -19,6 +19,11 @@ const NOTE_ID = /^n_[a-z0-9]{8,32}$/;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 /** Task を作るときに一緒に決める任意の欄（#194・#196）。PBI は見積を SP で持つので受けない。 */
 const PLAN_KEYS = ["estimateHours", "assignees"];
+/**
+ * PBI を作るときに一緒に決める任意の Story points（#240）。値はボードの SP 入力と同じ尺度
+ * （web/estimate-input.js の STORY_POINT_SCALE）。Task には受けない（見積は h で持つ）。
+ */
+export const NOTE_ISSUE_STORY_POINTS = [0.1, 1, 2, 3, 5, 8, 13];
 const REQUEST_ID = /^[A-Za-z0-9_-]{16,100}$/;
 
 /** 種類ごとの欄。required は GitHub の Issue Forms の必須欄と同じ。 */
@@ -43,6 +48,7 @@ const ALL_KEYS = new Set([
   "title",
   "status",
   "parent",
+  "storyPoints",
   ...PLAN_KEYS,
   ...Object.values(NOTE_ISSUE_FIELDS).flatMap((f) => f.map((x) => x.key)),
 ]);
@@ -86,10 +92,17 @@ export function validateNoteIssue(v) {
         k,
       ) &&
       !allowed.has(k) &&
-      !(v.type === "Task" && PLAN_KEYS.includes(k))
+      !(v.type === "Task" && PLAN_KEYS.includes(k)) &&
+      !(v.type === "PBI" && k === "storyPoints")
     )
       fail("invalid_fields");
   const plan = validatePlan(v);
+  // SP は選んだときだけ（null で「未設定」を言い直さない。作るときの未設定は欄ごと送らない）。
+  if (Object.hasOwn(v, "storyPoints")) {
+    if (!NOTE_ISSUE_STORY_POINTS.includes(v.storyPoints))
+      fail("invalid_story_points");
+    plan.storyPoints = v.storyPoints;
+  }
   const title =
     typeof v.title === "string" ? v.title.replace(/\s+/g, " ").trim() : "";
   if (!title || title.length > NOTE_ISSUE_TITLE_MAX) fail("invalid_title");
@@ -191,13 +204,15 @@ const PBI_CREATE_KEYS = new Set([
   "title",
   "status",
   "milestone",
+  "storyPoints",
   ...NOTE_ISSUE_FIELDS.PBI.map((f) => f.key),
 ]);
 
 /**
  * ツールバーから付箋を経ずに PBI を作る要求（#225、ADR 027）。欄と本文の形は付箋からの PBI と同じ
  * （validateNoteIssue に任せる）。種類は PBI に固定し、親・付箋 ID・Task の欄・見積 h・担当者は受けない。
- * 任意の `milestone`（Sprint、開いた milestone の番号）を受ける。未指定は欄ごと返さない。
+ * 任意の `milestone`（Sprint、開いた milestone の番号）と `storyPoints`（#240、付箋からの PBI と同じ判定）を
+ * 受ける。未指定は欄ごと返さない。
  */
 export function validatePbiCreate(v, draftId) {
   if (typeof draftId !== "string" || !PBI_DRAFT_ID.test(draftId))

@@ -1327,6 +1327,9 @@
     assignee: issueField("assignee"),
     hours: issueField("estimateHours"),
     hoursField: document.getElementById("note-issue-hours-field"),
+    // PBI の SP（#240）。ツールバーの「＋PBI」と共通の部品。
+    points: issueField("storyPoints"),
+    pointsField: document.getElementById("note-issue-points-field"),
   };
   const issueType = () =>
     issueForm.querySelector('input[name="type"]:checked')?.value === "PBI"
@@ -1408,6 +1411,7 @@
       status: value("status"),
       assignee: value("assignee"),
       estimateHours: value("estimateHours"),
+      storyPoints: value("storyPoints"),
       story: value("story"),
       why: value("why"),
       experience: value("experience"),
@@ -1434,6 +1438,7 @@
     if (!issueField("status").value) issueField("status").value = "未整理";
     fillParents(draft.parent);
     window.TaskPlan?.fill(issuePlan, draft);
+    window.TaskPlan?.fillPoints(issuePlan, draft.storyPoints);
     setIssueType(draft.type);
     showIssueCriteria();
   }
@@ -1614,6 +1619,12 @@
     // Task の見積 h・担当者は選んだときだけ送る（未指定と PBI は今までと同じ要求）。
     if (form.type === "Task" && window.TaskPlan)
       Object.assign(body, window.TaskPlan.body(issuePlan, form));
+    // PBI の SP も選んだときだけ送る（#240）。
+    if (form.type === "PBI" && window.TaskPlan)
+      Object.assign(
+        body,
+        window.TaskPlan.pointsBody(issuePlan, form.storyPoints),
+      );
     issueDrafts.set(note.id, form);
     issueBusy = true;
     showIssueError("");

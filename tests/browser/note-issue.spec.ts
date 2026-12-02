@@ -314,6 +314,62 @@ test("Task なら担当者と見積 h を選んで送り、PBI では出さず�
   await expect(page.locator("#team-note-status")).toContainText("見積 h");
 });
 
+// #240: 付箋から PBI にするときも SP を一緒に決める（ツールバーの「＋PBI」と同じ部品）。Task では出さず送らない。
+test("PBI なら Status の隣で SP を選んで送り、Task では出さず送らない。SP を読めない接続では出さない", async ({
+  page,
+}) => {
+  await fakeShelf(page, [NOTE, { ...NOTE, id: "n_fake000002", text: "案" }]);
+  const { board } = await setup(page);
+  const posts = await fakeIssue(page, (route) =>
+    route.fulfill({ json: { ok: true, issue: created(45 + posts.length) } }),
+  );
+  // 既定の fixture は SP を読めない。PBI に切り替えても SP は出ない。
+  await page.locator(".team-note-issue").first().click({ force: true });
+  await page.locator('input[name="type"][value="PBI"]').check();
+  await expect(page.locator("#note-issue-points-field")).toBeHidden();
+  await page.keyboard.press("Escape");
+
+  (board.scope as any).storyPointsField = true;
+  await page.evaluate(() => (window as any).Whiteboard.refreshAfterNoteIssue());
+  const card = page.locator('#team-note-list [data-note-id="n_fake000001"]');
+  await card.focus();
+  await page.keyboard.press("i");
+  await page.locator('input[name="type"][value="Task"]').check();
+  await expect(page.locator("#note-issue-points")).toBeHidden();
+  await page.locator('input[name="type"][value="PBI"]').check();
+  await expect(page.locator("#note-issue-points")).toBeVisible();
+  await expect(page.locator("#note-issue-points")).toHaveValue("");
+  // Status の隣（同じ行）に並び、Status から Tab で移る。
+  const status = (await page.locator("#note-issue-status").boundingBox())!;
+  const points = (await page.locator("#note-issue-points").boundingBox())!;
+  expect(points.y).toBe(status.y);
+  expect(points.x).toBeGreaterThan(status.x);
+  await page.locator("#note-issue-status").focus();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#note-issue-points")).toBeFocused();
+  await page.locator("#note-issue-points").selectOption("8");
+  await page.locator('#note-issue-form textarea[name="story"]').fill("物語");
+  await page.locator('#note-issue-form textarea[name="why"]').fill("理由");
+  await page.locator("#note-issue-submit").click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0].body).toMatchObject({ type: "PBI", storyPoints: 8 });
+  await expect(
+    page.locator("#team-note-done .team-note-issue-link"),
+  ).toHaveText("Issue #46");
+
+  // PBI で SP を選んでから Task に戻すと、SP は送らない（Task の見積は h）。
+  await page.locator('#team-note-list [data-note-id="n_fake000002"]').focus();
+  await page.keyboard.press("i");
+  await page.locator('input[name="type"][value="PBI"]').check();
+  await page.locator("#note-issue-points").selectOption("2");
+  await page.locator('input[name="type"][value="Task"]').check();
+  await page.locator('#note-issue-form textarea[name="why"]').fill("理由");
+  await page.locator("#note-issue-submit").click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1].body.type).toBe("Task");
+  expect(posts[1].body).not.toHaveProperty("storyPoints");
+});
+
 test("見積 h を書けない接続では、付箋からの Task でも見積 h を出さず送らない", async ({
   page,
 }) => {

@@ -5,8 +5,14 @@
 window.TaskPlan = (() => {
   // 詳細の見積時間と同じ選択肢。"" は未設定。
   const HOURS = [0.5, 1, 2, 3, 4, 5, 6, 8, 12];
+  // PBI を作るときの SP（#240）。ボードの SP 入力と同じ尺度（estimate-input.js の STORY_POINT_SCALE）。
+  const POINTS = [0.1, 1, 2, 3, 5, 8, 13];
   /** 部分保存で済んでいない段の名前。 */
-  const STEP_NAMES = { assignees: "担当者", estimateHours: "見積 h" };
+  const STEP_NAMES = {
+    assignees: "担当者",
+    estimateHours: "見積 h",
+    storyPoints: "SP",
+  };
   const messages = {
     invalid_estimate_hours: "見積 h を選び直してください。",
     estimate_hours_unavailable:
@@ -16,6 +22,11 @@ window.TaskPlan = (() => {
     invalid_assignees: "担当者を選び直してください。",
     assignee_not_assignable:
       "選んだ人はこのリポジトリの担当者にできません。選び直してください。",
+    invalid_story_points: "SP を選び直してください。",
+    story_points_unavailable:
+      "この環境では SP を書けません。SP を未設定にして作ってください。",
+    story_points_not_public:
+      "Story points の欄が公開されていないため書けません。SP を未設定にして作ってください。",
   };
 
   /**
@@ -59,11 +70,32 @@ window.TaskPlan = (() => {
     return out;
   }
 
+  /**
+   * PBI を作るときの SP（#240、初期値は未設定）。SP を読めない・書けない接続では欄を隠す
+   * （隠した欄の値は送らない）。ツールバーの「＋PBI」と付箋からの PBI で同じ部品を使う。
+   */
+  function fillPoints({ points, pointsField }, value) {
+    const enabled = !!window.Whiteboard?.pointsEnabled?.();
+    pointsField.hidden = !enabled;
+    points.replaceChildren(
+      new Option("未設定", ""),
+      ...POINTS.map((p) => new Option(`${p} SP`, String(p))),
+    );
+    points.value =
+      enabled && POINTS.map(String).includes(value ?? "") ? value : "";
+  }
+
+  /** 送る本文に足す SP。選んだときだけ送る（未設定は今までと同じ要求）。 */
+  function pointsBody({ pointsField }, value) {
+    return value && !pointsField.hidden ? { storyPoints: Number(value) } : {};
+  }
+
   /** 読み直せず確かめられなかった段に足す名前（例: "・担当者・見積 h"）。 */
   function unverified(sent) {
     return (
       (sent.assignees ? "・担当者" : "") +
-      (Object.hasOwn(sent, "estimateHours") ? "・見積 h" : "")
+      (Object.hasOwn(sent, "estimateHours") ? "・見積 h" : "") +
+      (Object.hasOwn(sent, "storyPoints") ? "・SP" : "")
     );
   }
 
@@ -161,10 +193,13 @@ window.TaskPlan = (() => {
 
   return {
     HOURS,
+    POINTS,
     STEP_NAMES,
     messages,
     fill,
     body,
+    fillPoints,
+    pointsBody,
     unverified,
     criteria,
     syncCriteria,

@@ -9957,6 +9957,12 @@ window.Whiteboard = {
       .map((a) => ({ login: a.login, name: a.name || null })),
   /** 見積 h を書ける接続か（詳細の見積と同じ条件）。 */
   hoursEnabled: () => !!adapter && state?.scope?.estimateHoursField === true,
+  /** PBI を作るときに SP も書けるか（#240）。ボードの SP 欄と同じく、SP を読める接続だけ。 */
+  pointsEnabled: () =>
+    !!adapter &&
+    !viewOnly() &&
+    typeof adapter.saveIssue === "function" &&
+    state?.scope?.storyPointsField === true,
   /** PBI からその場で子タスクを作る（ADR 025）。接続先が作成に対応していなければ null。 */
   createTask: (pbi, body) =>
     typeof adapter?.createTask === "function"
