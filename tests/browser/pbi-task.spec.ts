@@ -388,3 +388,129 @@ test("親 PBI の受け入れ条件を ✓ / □ で並べ、未の条件をキ�
     ["acceptance", "requestId", "status", "title", "why"].sort(),
   );
 });
+
+// #213: プランニングで 1 つの PBI を続けて分解する。作った後も閉じずに次を書き、作った分を画面に並べる。
+const continueKey =
+  process.platform === "darwin" ? "Shift+Meta+Enter" : "Shift+Control+Enter";
+
+test("作って続ける: 親と Status を残して欄を空に戻し、作ったタスクを並べる。1 件ごとに新しい requestId で送る", async ({
+  page,
+}) => {
+  const { board } = await setup(page);
+  board.assigneeOptions.push({
+    login: "alice",
+    name: null,
+    avatarUrl: "https://avatars.githubusercontent.com/u/2?v=4",
+  } as any);
+  await page.evaluate(() => (window as any).Whiteboard.refreshAfterNoteIssue());
+  const posts = await fakeCreate(page, (route) =>
+    route.fulfill({
+      json: { ok: true, issue: created(910 + posts.length - 1) },
+    }),
+  );
+  await page.locator('[data-task-for-pbi="2"]').focus();
+  await page.keyboard.press("Enter");
+  // 作るボタンと同じ行に並び、折り返さない。
+  const [more, make] = await Promise.all([
+    page.locator("#pbi-task-continue").boundingBox(),
+    page.locator("#pbi-task-submit").boundingBox(),
+  ]);
+  expect(Math.abs(more!.y - make!.y)).toBeLessThan(1);
+  await page.locator("#pbi-task-status").selectOption("着手可能");
+  await page.locator("#pbi-task-assignee").selectOption("alice");
+  await page.locator("#pbi-task-title").fill("1 件目");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由 1");
+  await page.locator('#pbi-task-form textarea[name="how"]').fill("仮: 方針");
+  await page.locator('#pbi-task-form textarea[name="why"]').focus();
+  await page.keyboard.press(continueKey);
+
+  await expect(page.locator("#pbi-task-made-head")).toContainText(
+    "タスク #910 を作りました",
+  );
+  await expect(dialog(page)).toBeVisible();
+  await expect(page.locator("#pbi-task-title")).toBeFocused();
+  await expect(page.locator("#pbi-task-title")).toHaveValue("");
+  await expect(page.locator('#pbi-task-form textarea[name="why"]')).toHaveValue(
+    "",
+  );
+  await expect(page.locator('#pbi-task-form textarea[name="how"]')).toHaveValue(
+    "",
+  );
+  await expect(page.locator("#pbi-task-parent")).toHaveValue("2");
+  await expect(page.locator("#pbi-task-status")).toHaveValue("着手可能");
+  // 担当者はタスクごとに決める。前の人のまま黙って作らない。
+  await expect(page.locator("#pbi-task-assignee")).toHaveValue("");
+  const made = page.locator("#pbi-task-made li");
+  await expect(made).toHaveCount(1);
+  await expect(made.first()).toContainText("1 件目");
+  await expect(made.first().locator("a")).toHaveAttribute(
+    "href",
+    created(910).url,
+  );
+
+  // 2 件目はボタンで続け、3 件目は通常の作成で閉じる。
+  await page.keyboard.type("2 件目");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由 2");
+  await page.locator("#pbi-task-continue").click();
+  await expect(made).toHaveCount(2);
+  await expect(page.locator("#pbi-task-made-head")).toContainText("2 件");
+  await page.locator("#pbi-task-title").fill("3 件目");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由 3");
+  await page.keyboard.press(submitKey);
+  await expect(dialog(page)).toBeHidden();
+  await expect(page.locator("#announcement")).toContainText(
+    "#2 の下にタスク #912 を作りました",
+  );
+
+  expect(posts.map((p) => p.body.title)).toEqual([
+    "1 件目",
+    "2 件目",
+    "3 件目",
+  ]);
+  expect(posts.map((p) => p.body.status)).toEqual([
+    "着手可能",
+    "着手可能",
+    "着手可能",
+  ]);
+  expect(posts[0].body.assignees).toEqual(["alice"]);
+  expect(posts[1].body).not.toHaveProperty("assignees");
+  expect(posts[1].body).not.toHaveProperty("how");
+  expect(new Set(posts.map((p) => p.body.requestId)).size).toBe(3);
+  // 開き直すと一覧は消え、空の下書きから始まる。
+  await page.locator('[data-task-for-pbi="2"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#pbi-task-made")).toBeHidden();
+  await expect(page.locator("#pbi-task-title")).toHaveValue("");
+});
+
+test("作って続けるでも、部分保存なら欄を残して止め、続けさせない", async ({
+  page,
+}) => {
+  await setup(page);
+  const posts = await fakeCreate(page, (route) =>
+    route.fulfill({
+      status: 502,
+      json: {
+        ok: false,
+        error: "partial_issue",
+        partial: true,
+        ambiguous: false,
+        issue: created(920),
+        failed: ["status"],
+      },
+    }),
+  );
+  await clickAdd(page, 2);
+  await page.locator("#pbi-task-title").fill("題");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由");
+  await page.locator("#pbi-task-continue").click();
+  await expect(page.locator("#pbi-task-error")).toContainText(
+    "タスク #920 を作りました",
+  );
+  await expect(page.locator("#pbi-task-title")).toHaveValue("題");
+  await expect(page.locator("#pbi-task-made")).toBeHidden();
+  await expect(page.locator("#pbi-task-continue")).toBeDisabled();
+  await page.keyboard.press(continueKey);
+  await page.waitForTimeout(300);
+  expect(posts).toHaveLength(1);
+});

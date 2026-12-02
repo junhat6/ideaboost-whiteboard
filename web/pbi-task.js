@@ -50,6 +50,9 @@
   let busy = false;
   // 作った（部分保存を含む）後は、同じ画面から押し直して二重に作らない。開き直すと新しい下書き。
   let finished = false;
+  // この画面（開いてから閉じるまで）で作ったタスク（#213）。閉じたら消す。
+  let made = [];
+  const madeBox = document.getElementById("pbi-task-made");
 
   const field = (name) => form.elements.namedItem(name);
   const href = (issue) =>
@@ -162,10 +165,43 @@
     }
   }
 
+  // 「作って続ける」で作ったタスクを並べる。番号は GitHub の Issue へのリンク（href で確かめた URL だけ）。
+  function showMade() {
+    madeBox.hidden = !made.length;
+    const list = madeBox.querySelector(".task-made-list");
+    list.replaceChildren(
+      ...made.map(({ issue, title, parent }) => {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = issue.url;
+        a.textContent = `#${issue.number}`;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.referrerPolicy = "no-referrer";
+        const text = document.createElement("span");
+        text.className = "task-made-title";
+        text.textContent = title;
+        li.append(a, text);
+        if (parent !== origin) {
+          const under = document.createElement("span");
+          under.className = "task-made-parent";
+          under.textContent = `#${parent} の下`;
+          li.append(under);
+        }
+        return li;
+      }),
+    );
+    const last = made.at(-1);
+    madeBox.querySelector(".task-made-head").textContent = last
+      ? `タスク #${last.issue.number} を作りました。この画面で作ったタスク（${made.length} 件）`
+      : "";
+  }
+
   function sync() {
     const submit = document.getElementById("pbi-task-submit");
+    const more = document.getElementById("pbi-task-continue");
     const parent = Number(field("parent").value);
-    submit.disabled = busy || finished || blocked.has(parent);
+    submit.disabled = more.disabled = busy || finished || blocked.has(parent);
     submit.textContent = busy ? "作成中…" : "タスクを作る";
     if (busy) dialog.setAttribute("aria-busy", "true");
     else dialog.removeAttribute("aria-busy");
@@ -220,7 +256,26 @@
     window.Whiteboard?.announce?.(text);
   }
 
-  async function submit() {
+  // 作れた後、次のタスクを書けるよう欄を空に戻す。親 PBI と Status は同じ PBI を続けて分解するので残す。
+  // 担当者・見積 h はタスクごとに決めるもの（#194）なので残さない（前の人のまま黙って作らないため）。
+  // 送信中に書き足された欄は、送った値と違うので消さない。
+  function resetForNext(sent) {
+    for (const name of [
+      "title",
+      "why",
+      ...OPTIONAL,
+      "assignee",
+      "estimateHours",
+    ]) {
+      const node = field(name);
+      if (node && node.value === sent[name]) node.value = "";
+    }
+    window.TaskPlan.syncCriteria(criteriaBox, field("acceptance"));
+    for (const node of form.querySelectorAll("[aria-invalid]"))
+      node.removeAttribute("aria-invalid");
+  }
+
+  async function submit(keepOpen = false) {
     const parent = Number(field("parent").value);
     if (busy || finished || !origin || blocked.has(parent)) return;
     const from = origin;
@@ -317,6 +372,13 @@
       } else window.Whiteboard?.announce?.(text);
       return;
     }
+    if (keepOpen && dialog.open && origin === from) {
+      made.push({ issue, title: draft.title, parent });
+      resetForNext(draft);
+      showMade();
+      field("title").focus();
+      return;
+    }
     if (dialog.open && origin === from) dialog.close();
     window.Whiteboard?.announce?.(
       `#${parent} の下にタスク #${issue.number} を作りました。`,
@@ -344,7 +406,7 @@
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      submit();
+      submit(e.shiftKey);
     }
     // 入力欄・選択の Enter で送らない（IME の確定や暗黙の送信で作ってしまわない）。
     else if (
@@ -363,11 +425,14 @@
     const from = origin;
     origin = null;
     finished = false;
+    made = [];
+    showMade();
     // 起点の「＋タスク」へ戻す。その間に人が他へ移っていれば奪わない。
     const active = document.activeElement;
     if (active && active !== document.body && !dialog.contains(active)) return;
     document.querySelector(`[data-task-for-pbi="${from}"]`)?.focus();
   });
+  document.getElementById("pbi-task-continue").onclick = () => submit(true);
   document.getElementById("pbi-task-close").onclick = close;
   document.getElementById("pbi-task-cancel").onclick = close;
   // 暗幕（dialog の外）のクリックだけで閉じる。
