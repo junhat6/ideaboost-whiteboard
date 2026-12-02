@@ -16,10 +16,9 @@ const reopenPatch = (extra = {}) => {
     reopen: true,
     expectedState: "CLOSED",
     expectedStateReason: "COMPLETED",
-    ...extra,
   });
   delete input.title;
-  return input;
+  return { ...input, ...extra };
 };
 const writes = (f) =>
   f.calls.filter(
@@ -60,7 +59,7 @@ test("再開はTask/PBIのIssue状態だけをopenにし、Project Statusを維�
   }
 });
 
-test("再開はtrueと閉じた前提だけを受け付け、Close・Statusと同時に送れない", async () => {
+test("再開はtrueと閉じた前提だけを受け付け、ほかの変更と同時に送れない", async () => {
   for (const extra of [
     { reopen: false },
     { reopen: "true" },
@@ -73,6 +72,10 @@ test("再開はtrueと閉じた前提だけを受け付け、Close・Statusと�
     { close: true },
     { status: "作業中" },
     { status: "完了" },
+    { title: "題を変える" },
+    { body: "本文" },
+    { assignees: [] },
+    { milestone: 2, expectedMilestone: 1 },
   ]) {
     const f = fixture();
     closed(f);

@@ -300,13 +300,24 @@ export function validateMutation(v) {
     throw new ApiError(400, "invalid_precondition");
   if ("close" in v && v.close !== true)
     throw new ApiError(400, "invalid_close");
-  // 再開（#253）。閉じた Issue を開くだけ。Close・完了・Status と同時には送らない（意図が逆になる）。
+  // 再開（#253）。閉じた Issue を開くだけで、ほかの変更とは同時に送らない（Close・完了とは意図が逆になり、
+  // 本文などと一緒だと片方だけ済む部分保存の余地が生まれるため）。
   // 前提は画面で見ていた Closed とその理由。Open に戻した後の Project Status は推測で変えない。
   if (
     "reopen" in v &&
     (v.reopen !== true ||
-      v.close === true ||
-      "status" in v ||
+      [
+        "title",
+        "body",
+        "assignees",
+        "status",
+        "close",
+        "closeReason",
+        "storyPoints",
+        "estimateHours",
+        "parent",
+        "milestone",
+      ].some((k) => k in v) ||
       v.expectedState !== "CLOSED" ||
       ![null, "COMPLETED", "NOT_PLANNED", "DUPLICATE"].includes(
         v.expectedStateReason,
