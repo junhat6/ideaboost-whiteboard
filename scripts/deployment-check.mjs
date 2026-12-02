@@ -22,6 +22,7 @@ const assets = [
   "estimate-input.js",
   "assignee-cycle.js",
   "daily-timer.js",
+  "goal-checks.js",
   "styles.css",
   "editor-bundle.js",
   "diagram-worker.js",
@@ -204,11 +205,18 @@ export async function inspectCurrentHistory(
 ) {
   if (current.status !== "current")
     return { checked: false, reason: "no_current_sprint" };
-  const url = new URL(`api/burndown?milestone=${current.milestone}`, productionBase(base));
+  const url = new URL(
+    `api/burndown?milestone=${current.milestone}`,
+    productionBase(base),
+  );
   let response;
   try {
     response = await fetcher(url, {
-      method: "GET", headers, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000),
+      method: "GET",
+      headers,
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(30000),
     });
   } catch {
     throw new Error("Current history read failed");
@@ -219,22 +227,42 @@ export async function inspectCurrentHistory(
     throw new Error("Current history response was not valid JSON");
   });
   const count = (value) => Number.isSafeInteger(value) && value >= 0;
-  const summary = (value) => value &&
-    ["estimated", "unestimated", "total", "cancelled", "excludedChildren"].every((key) => count(value[key])) &&
+  const summary = (value) =>
+    value &&
+    [
+      "estimated",
+      "unestimated",
+      "total",
+      "cancelled",
+      "excludedChildren",
+    ].every((key) => count(value[key])) &&
     value.estimated + value.unestimated === value.total &&
-    Number.isFinite(value.estimatedHours) && Number.isFinite(value.remainingHours) &&
-    value.remainingHours >= 0 && value.estimatedHours >= value.remainingHours;
-  const timestamp = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
-  if (data?.ok !== true || data.milestone !== current.milestone ||
-      !timestamp(data.observedAt) || !summary(data.current) ||
-      !["live", "historical"].includes(data.display?.mode) ||
-      (data.display.summary === null
-        ? data.display.mode !== "historical" || data.display.observedAt !== null
-        : !summary(data.display.summary) || !timestamp(data.display.observedAt)) ||
-      !Array.isArray(data.observations) ||
-      data.observations.some((point) => !timestamp(point.at) || !summary(point)))
+    Number.isFinite(value.estimatedHours) &&
+    Number.isFinite(value.remainingHours) &&
+    value.remainingHours >= 0 &&
+    value.estimatedHours >= value.remainingHours;
+  const timestamp = (value) =>
+    typeof value === "string" && Number.isFinite(Date.parse(value));
+  if (
+    data?.ok !== true ||
+    data.milestone !== current.milestone ||
+    !timestamp(data.observedAt) ||
+    !summary(data.current) ||
+    !["live", "historical"].includes(data.display?.mode) ||
+    (data.display.summary === null
+      ? data.display.mode !== "historical" || data.display.observedAt !== null
+      : !summary(data.display.summary) ||
+        !timestamp(data.display.observedAt)) ||
+    !Array.isArray(data.observations) ||
+    data.observations.some((point) => !timestamp(point.at) || !summary(point))
+  )
     throw new Error("Current history response contract did not match");
-  return { checked: true, milestone: current.milestone, displayMode: data.display.mode, retainedPoints: data.observations.length };
+  return {
+    checked: true,
+    milestone: current.milestone,
+    displayMode: data.display.mode,
+    retainedPoints: data.observations.length,
+  };
 }
 async function main() {
   if (process.argv[2] === "guard") {
@@ -251,7 +279,11 @@ async function main() {
   if (process.argv[2] === "current-sprint-smoke") {
     const current = await inspectCurrentSprint(process.env.PRODUCTION_BASE_URL);
     console.log(JSON.stringify(current));
-    console.log(JSON.stringify(await inspectCurrentHistory(process.env.PRODUCTION_BASE_URL, current)));
+    console.log(
+      JSON.stringify(
+        await inspectCurrentHistory(process.env.PRODUCTION_BASE_URL, current),
+      ),
+    );
     return;
   }
   if (process.argv[2] !== "smoke")

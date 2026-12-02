@@ -814,7 +814,8 @@ function goalMissing(lane, text) {
 // 1 件ずつ開かずに 6 行から見比べるため、Demo goal の節（体験・受け入れ条件 等、レビュー用まとめと
 // 同じ見出し）にあるチェックリスト（- [x] / - [ ]）を数える。欄に出す本文は最初の節だけだが、
 // チェックは受け入れ条件の節にあることが多いので全ての節を数える。取得済みの本文だけを読む。
-const GOAL_CHECK_LINE = /^\s*[-*+]\s+\[([ xX])\](?=\s)/;
+// 文の無い項目（`- [ ]` だけ）は数えない。節の末尾では後ろの空白が trim で消えて数え方が揺れるため（#195）。
+const GOAL_CHECK_LINE = /^\s*[-*+]\s+\[([ xX])\]\s+\S/;
 function goalChecks(body) {
   let done = 0,
     total = 0;
@@ -2434,6 +2435,8 @@ function renderAfterAsyncChange() {
 }
 function render() {
   boardRenderQueued = false;
+  // 読み込み・再取得の終わり（pending など）で押せる状態が変わるので、詳細の欄も合わせる（#195）。
+  if ($("#details").open) renderGoalCheckEditor();
   if (estimateEditor) queueMicrotask(placeEstimateEditor);
   // 付箋の棚が PBI の題を引き直せるよう知らせる（棚は題が変わったときだけ描き直す）。
   queueMicrotask(() => window.TeamNotes?.boardChanged?.());
@@ -3218,6 +3221,7 @@ function syncEditorControls() {
   renderHoursInput();
   renderParentEditor();
   renderMilestoneEditor();
+  renderGoalCheckEditor();
   renderIssueState();
 }
 // 親 PBI の付け替え（#65）。タスクの詳細で、表示中の Sprint の PBI から親を選び直す。
@@ -3368,6 +3372,154 @@ async function moveParent() {
       : `${label}の付け替え結果を確認してください。自動再送はしません。`,
   );
 }
+// 受け入れ条件のチェックの付け外し（#195）。スプリントレビューでデモしながら 1 つずつ確かめるとき、
+// 本文の `- [ ]` を手で書き換えて保存する手間をなくす。押す・Space でその 1 行の印だけを書き換え、
+// 本文保存と同じ Issue 別の保存 job（DO 経由・revision で競合検出・自動再送なし）で送る。
+// 数える範囲はボードの済み数（#191）と同じ GOAL_HEADINGS の節。書きかけの本文があるときは止める
+// （黙って上書きしない）。全画面の閲覧モードでは隠し、書けない接続（サンプル・共有スナップショット）では出さない。
+let goalCheckModule = null;
+void import("./goal-checks.js")
+  .then((m) => {
+    goalCheckModule = m;
+    if ($("#details").open) renderGoalCheckEditor();
+  })
+  .catch(() => {});
+function goalCheckEditorState() {
+  if (
+    !goalCheckModule ||
+    editing?.kind !== "PBI" ||
+    !adapter ||
+    typeof adapter.saveIssue !== "function" ||
+    snapshotPending ||
+    detailUnavailable ||
+    typeof editorLatest?.body !== "string"
+  )
+    return null;
+  const t = issue(editing.kind, editing.id);
+  if (!t) return null;
+  return {
+    task: t,
+    items: goalCheckModule.goalCheckItems(editorBody, GOAL_HEADINGS),
+  };
+}
+function goalCheckBlocked(view) {
+  return (
+    !view ||
+    viewOnly() ||
+    pending ||
+    scopeSwitchPending ||
+    saveBlocked ||
+    issueSaves.has(view.task.id) ||
+    editMode ||
+    composing ||
+    editorBusy ||
+    !!editorOutcome ||
+    Object.keys(editorConflicts).length > 0 ||
+    editorBody !== editorLatest.body
+  );
+}
+function renderGoalCheckEditor() {
+  const view = goalCheckEditorState();
+  const root = $("#goal-check-editor");
+  root.hidden = !view || !view.items.length;
+  if (root.hidden) return;
+  const list = $("#goal-check-list"),
+    blocked = goalCheckBlocked(view);
+  // 項目の文言が同じなら DOM を作り直さず状態だけ更新する（押した直後もフォーカスを保つ）。
+  const key = JSON.stringify([editing.id, view.items.map((i) => i.text)]);
+  if (list.dataset.key !== key) {
+    list.dataset.key = key;
+    list.replaceChildren(
+      ...view.items.map((item) => {
+        const li = document.createElement("li"),
+          label = document.createElement("label"),
+          input = document.createElement("input"),
+          text = document.createElement("span");
+        input.type = "checkbox";
+        input.dataset.goalCheck = String(item.index);
+        text.textContent = item.text || "（空の項目）";
+        label.append(input, text);
+        li.append(label);
+        return li;
+      }),
+    );
+  }
+  for (const input of list.querySelectorAll("input")) {
+    const item = view.items[Number(input.dataset.goalCheck)];
+    input.checked = !!item?.checked;
+    // disabled にすると押した直後（保存中）にフォーカスが外れ、Space で続けて操作できないため、
+    // aria-disabled で示して click を止める。
+    input.setAttribute("aria-disabled", String(blocked));
+  }
+  $("#goal-check-note").textContent =
+    editMode || composing
+      ? "本文の書きかけを保存または取消してから付け外ししてください。"
+      : activeSave()?.phase === "posting"
+        ? "保存中です。"
+        : issueSaves.has(view.task.id) || editorOutcome
+          ? "前の保存の結果を確認してから付け外ししてください。"
+          : blocked
+            ? "最新を取得してから付け外ししてください。"
+            : "押すと、その 1 行だけを本文に保存します。";
+}
+async function toggleGoalCheckItem(input) {
+  const view = goalCheckEditorState();
+  const index = Number(input.dataset.goalCheck);
+  const item = view?.items[index];
+  // 閉じかけのダイアログでは送らない（通常の本文保存と同じ）。描画の条件に入れないのは、
+  // 開ききる前に描いた「押せない」が残らないようにするため。
+  if (
+    !item ||
+    goalCheckBlocked(view) ||
+    !$("#details").open ||
+    $("#details").classList.contains("closing")
+  ) {
+    renderGoalCheckEditor();
+    return;
+  }
+  const next = goalCheckModule.toggleGoalCheck(
+    editorLatest.body,
+    GOAL_HEADINGS,
+    index,
+    item,
+  );
+  if (next === null) {
+    renderGoalCheckEditor();
+    announce("本文が変わっています。最新を取得してから付け外ししてください。");
+    return;
+  }
+  const source = adapter,
+    target = { kind: editing.kind, id: editing.id },
+    baseline = clone(editorLatest);
+  // 画面の本文も同じ 1 行だけ変えて送る（失敗したら下書きとして残り、通常の本文保存と同じく読み直しを求める）。
+  writeField("body", next);
+  const draft = clone(editorDraft());
+  const label = `受け入れ条件「${item.text}」`,
+    done = !item.checked;
+  announce(`${label}を${done ? "済み" : "未"}にしています`);
+  const confirmed = await startIssueSave(
+    target,
+    baseline,
+    draft,
+    { body: next },
+    source,
+  );
+  // 保存中に別の Issue へ移ったら、前の PBI の結果を読み上げない（失敗は保存の確認ボタンに残る）。
+  if (source !== adapter || editing?.id !== target.id) return;
+  announce(
+    confirmed
+      ? `${label}を${done ? "済み" : "未"}にしました`
+      : `${label}の保存結果を確認してください。自動再送はしません。`,
+  );
+}
+$("#goal-check-list").addEventListener("click", (event) => {
+  const input = event.target.closest?.("input[data-goal-check]");
+  if (input?.getAttribute("aria-disabled") === "true") event.preventDefault();
+});
+$("#goal-check-list").addEventListener("change", (event) => {
+  const input = event.target.closest?.("input[data-goal-check]");
+  if (input) void toggleGoalCheckItem(input);
+});
 $("#parent-select").addEventListener("change", renderParentEditor);
 $("#parent-move").addEventListener("click", () => void moveParent());
 // Sprint（milestone）の付け替え（#186）。PBI・タスクの詳細で、開いた milestone か「なし」を選ぶ。
