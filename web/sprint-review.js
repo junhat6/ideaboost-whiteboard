@@ -2603,3 +2603,168 @@ export function reflectionImageSvg(
   out.push("</svg>");
   return { markup: out.join(""), width: W, height: H };
 }
+
+// 表紙の画像（#235）。スライドの 1 枚目「どの Sprint か・何を目指したか・どこまで届いたか」を手打ちせずに貼るため、
+// Sprint 名と期間、Sprint の目標（#122 と同じ milestone の説明の原文）、SP・PBI の到達と残ったタスクの件数を 16:9 の 1 枚に描く。
+// 目標は原文あり・未記入（m.sprintGoal === ""）・読めない（undefined、過去の Sprint など）を見分け、読めないときは欄ごと出さない
+// （未記入と断定しない）。SP を確かめられない PBI がある間は合計を数字で出さず、未設定・確認できない件数を数字の下に添える。
+export const COVER_IMAGE_WIDTH = 1600;
+export const COVER_IMAGE_HEIGHT = 900;
+
+/**
+ * @param {ReturnType<typeof reviewModel>} m
+ * @returns {{markup: string, width: number, height: number}}
+ */
+export function coverImageSvg(m) {
+  const W = COVER_IMAGE_WIDTH,
+    H = COVER_IMAGE_HEIGHT,
+    pad = 64,
+    gap = 24,
+    cardPad = 28,
+    goalTop = 230,
+    tileHeight = 190,
+    tileTop = H - pad - tileHeight,
+    bodySize = 26,
+    lineHeight = 40;
+  const text = (tx, ty, size, weight, fill, value, extra = "") =>
+    `<text x="${tx}" y="${ty}" font-size="${size}" font-weight="${weight}" fill="${fill}" font-family="sans-serif"${extra}>${xml(value)}</text>`;
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="${boardPalette.background}"/>`,
+    text(
+      pad,
+      128,
+      52,
+      700,
+      boardPalette.ink,
+      fit(`${m.sprint || "スプリント"} スプリントレビュー`, W - pad * 2, 52)
+        .line,
+      ' data-cover-title=""',
+    ),
+  ];
+  if (m.period)
+    out.push(
+      text(
+        pad,
+        178,
+        26,
+        400,
+        boardPalette.muted,
+        m.period,
+        ' data-cover-period=""',
+      ),
+    );
+  let cut = false;
+  if (hasSprintGoal(m)) {
+    const cardWidth = W - pad * 2,
+      cardHeight = tileTop - gap - goalTop,
+      textWidth = cardWidth - cardPad * 2,
+      maxLines = Math.max(
+        1,
+        Math.floor((cardHeight - cardPad * 2 - 24 - 12) / lineHeight),
+      );
+    const body = m.sprintGoal
+      ? goalLines(m.sprintGoal, textWidth, bodySize, maxLines)
+      : { lines: [SPRINT_GOAL_UNSET], cut: false };
+    cut = body.cut;
+    out.push(
+      `<g data-cover-goal="${m.sprintGoal ? "set" : "unset"}" data-cut="${body.cut}">`,
+      `<rect x="${pad}" y="${goalTop}" width="${cardWidth}" height="${cardHeight}" rx="10" fill="${boardPalette.lane}" stroke="${boardPalette.line}"/>`,
+      text(
+        pad + cardPad,
+        goalTop + cardPad + 24,
+        24,
+        700,
+        boardPalette.ink,
+        SPRINT_GOAL_LABEL,
+      ),
+      ...body.lines.map((l, k) =>
+        text(
+          pad + cardPad,
+          goalTop + cardPad + 24 + 12 + lineHeight * (k + 1) - 8,
+          bodySize,
+          400,
+          m.sprintGoal ? boardPalette.ink : boardPalette.muted,
+          l,
+          ' data-cover-goal-line=""',
+        ),
+      ),
+      "</g>",
+    );
+  }
+  const notes = spNotes(m);
+  const tiles = [
+    {
+      key: "sp",
+      label: "完了した PBI の SP / 計画",
+      value: m.spKnown ? `${m.completedSp} / ${m.plannedSp} SP` : UNKNOWN_SP,
+      note: notes,
+    },
+    {
+      key: "pbis",
+      label: "完了した PBI",
+      value: `${m.donePbis} / ${m.pbis.length}件`,
+      note: "",
+    },
+    {
+      key: "remaining",
+      label: "残ったタスク",
+      value: `${m.remainingTasks}件`,
+      note: "",
+    },
+  ];
+  const tileWidth = (W - pad * 2 - gap * (tiles.length - 1)) / tiles.length;
+  tiles.forEach((t, i) => {
+    const tx = pad + i * (tileWidth + gap),
+      inner = tileWidth - cardPad * 2;
+    out.push(
+      `<g data-cover-tile="${t.key}">`,
+      `<rect x="${tx}" y="${tileTop}" width="${tileWidth}" height="${tileHeight}" rx="10" fill="${boardPalette.head}" stroke="${boardPalette.line}"/>`,
+      text(
+        tx + cardPad,
+        tileTop + cardPad + 20,
+        20,
+        700,
+        boardPalette.muted,
+        fit(t.label, inner, 20).line,
+      ),
+      text(
+        tx + cardPad,
+        tileTop + cardPad + 20 + 72,
+        m.spKnown || t.key !== "sp" ? 56 : 40,
+        700,
+        boardPalette.ink,
+        fit(t.value, inner, 56).line,
+        ' data-cover-value=""',
+      ),
+      ...(t.note
+        ? [
+            text(
+              tx + cardPad,
+              tileTop + tileHeight - cardPad + 4,
+              18,
+              400,
+              boardPalette.muted,
+              fit(t.note, inner, 18).line,
+              ' data-cover-note=""',
+            ),
+          ]
+        : []),
+      "</g>",
+    );
+  });
+  if (cut)
+    out.push(
+      text(
+        pad,
+        H - 20,
+        15,
+        400,
+        boardPalette.muted,
+        "「…」で切った Sprint の目標は、まとめに全文があります",
+        ' data-cover-cut=""',
+      ),
+    );
+  out.push("</svg>");
+  return { markup: out.join(""), width: W, height: H };
+}

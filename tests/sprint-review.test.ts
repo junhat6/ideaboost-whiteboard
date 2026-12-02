@@ -4,6 +4,7 @@ import {
   BOARD_IMAGE_CELL,
   SAVED_NOTES_LIMIT,
   boardImageSvg,
+  coverImageSvg,
   pbiTableImageSvg,
   goalImageSvg,
   REMAINING_IMAGE_ROWS,
@@ -1596,4 +1597,71 @@ test("review cut marks the last PBI within the average of earlier sprints and co
     goal,
   });
   assert.equal(reviewCut(withTask, notes)?.id, "p1");
+});
+
+// 表紙（#235）: スライドの 1 枚目に Sprint 名・目標・到達を描く。目標は原文・未記入・読めないを見分け
+// （読めないときは欄ごと描かない）、SP を確かめられない間は合計を数字で出さず件数を添え、長い目標は切ったと書く。
+test("cover image shows the sprint, its goal state and reached SP without asserting unreadable values", () => {
+  const points: Record<number, number | null> = { 1: 3, 2: 5, 3: null };
+  const base = {
+    lanes: [lane("p1", 1, { status: "完了" }), lane("p2", 2), lane("p3", 3)],
+    tasks: [task("t11", "p2"), task("t12", "p2", { status: "完了" })],
+    points: (l: any) => points[l.number],
+    goal,
+    sprint: "Sprint 10",
+    period: "10/28〜11/6",
+  };
+  const set = coverImageSvg(
+    reviewModel({ ...base, sprintGoal: "予約を <3> クリックで終える" }),
+  );
+  assert.equal(set.width, 1600);
+  assert.equal(set.height, 900);
+  assert.match(set.markup, />Sprint 10 スプリントレビュー</);
+  assert.match(set.markup, /data-cover-period="">10\/28〜11\/6</);
+  assert.match(set.markup, /data-cover-goal="set" data-cut="false"/);
+  assert.match(set.markup, />予約を &lt;3&gt; クリックで終える</);
+  assert.match(set.markup, /data-cover-tile="sp"[^]*?>3 \/ 8 SP</);
+  assert.match(set.markup, /data-cover-note="">SP 未設定 1件</);
+  assert.match(set.markup, /data-cover-tile="pbis"[^]*?>1 \/ 3件</);
+  assert.match(set.markup, /data-cover-tile="remaining"[^]*?>1件</);
+  assert.doesNotMatch(set.markup, /data-cover-cut/);
+
+  const unset = coverImageSvg(reviewModel({ ...base, sprintGoal: null }));
+  assert.match(unset.markup, /data-cover-goal="unset"/);
+  assert.match(
+    unset.markup,
+    />この Sprint の milestone に目標が書かれていません</,
+  );
+  // 過去の Sprint・サンプル表示では目標を読めないので、未記入とも描かない。
+  const unknown = coverImageSvg(reviewModel(base));
+  assert.doesNotMatch(unknown.markup, /data-cover-goal|Sprint の目標/);
+
+  // 読めない SP を 0 として足さない。
+  const unreadable = coverImageSvg(
+    reviewModel({
+      ...base,
+      points: (l: any) => (l.number === 2 ? undefined : points[l.number]),
+    }),
+  );
+  assert.match(unreadable.markup, /data-cover-tile="sp"[^]*?>確認できません</);
+  assert.match(unreadable.markup, />SP を確認できない PBI 1件・SP 未設定 1件</);
+  assert.doesNotMatch(unreadable.markup, /SP<\/text>/);
+
+  // 入りきらない目標は最後の行を「…」で切り、切ったことを画像に書く。
+  const long = coverImageSvg(
+    reviewModel({
+      ...base,
+      sprintGoal: Array.from(
+        { length: 30 },
+        (_, i) => `- 目標の行 ${i + 1}`,
+      ).join("\n"),
+    }),
+  );
+  assert.match(long.markup, /data-cover-goal="set" data-cut="true"/);
+  assert.match(long.markup, /…<\/text>/);
+  assert.match(
+    long.markup,
+    /data-cover-cut="">「…」で切った Sprint の目標は、まとめに全文があります</,
+  );
+  assert.doesNotMatch(long.markup, /目標の行 30/);
 });

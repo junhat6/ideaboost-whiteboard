@@ -1298,9 +1298,9 @@ test("reflection image is reachable by keyboard and carries what was written on 
   await expect(status).not.toContainText("コピーしました");
 });
 
-// スライドの 7 枚をスライドの順の名前で一度に保存する（#169）。ベロシティを読み込み中は押せず、
+// スライドの 8 枚（表紙 #235 を含む）をスライドの順の名前で一度に保存する（#169）。ベロシティを読み込み中は押せず、
 // まとめと同じ Sprint のバーンダウンだけを入れ、作れない画像は飛ばして理由を出す。GitHub へは書かない。
-test("save-all writes the seven slide images in slide order and names what it skipped", async ({
+test("save-all writes the eight slide images in slide order and names what it skipped", async ({
   page,
 }) => {
   const stamp = "2026-10-28T02:00:00.000Z";
@@ -1389,11 +1389,12 @@ test("save-all writes the seven slide images in slide order and names what it sk
   await save.focus();
   await page.keyboard.press("Enter");
   const status = dialog.locator("#sprint-review-status");
-  await expect(status).toHaveText("7 枚の画像をスライドの順に保存しました。");
+  await expect(status).toHaveText("8 枚の画像をスライドの順に保存しました。");
   await expect(status).toHaveAttribute("data-state", "done");
-  await expect.poll(() => pngs.length).toBe(7);
+  await expect.poll(() => pngs.length).toBe(8);
   expect(names).toEqual(
     [
+      "表紙",
       "ボード",
       "バーンダウン",
       "ベロシティ",
@@ -1407,8 +1408,11 @@ test("save-all writes the seven slide images in slide order and names what it sk
   const svgs = await page.evaluate(() =>
     Promise.all((window as any).svgs as Promise<string>[]),
   );
-  expect(svgs[1]).toContain(">Sprint 10 バーンダウン<");
-  expect(svgs[1]).toContain(">残り：5h<");
+  // 表紙は 1 枚目。現在 Sprint の名前と、目標の欄（fixture の milestone は説明が空なので未記入）を描く。
+  expect(svgs[0]).toContain(">Sprint 10 スプリントレビュー<");
+  expect(svgs[0]).toContain('data-cover-goal="unset"');
+  expect(svgs[2]).toContain(">Sprint 10 バーンダウン<");
+  expect(svgs[2]).toContain(">残り：5h<");
   // 6 つの画像コピーの行（#162）は崩さない。
   const tops = await dialog
     .getByRole("group", { name: "画像でコピー" })
@@ -1424,13 +1428,13 @@ test("save-all writes the seven slide images in slide order and names what it sk
   pngs.length = 0;
   await save.click();
   await expect(status).toContainText(
-    "6 枚の画像をスライドの順に保存しました。",
+    "7 枚の画像をスライドの順に保存しました。",
   );
   await expect(status).toContainText(
     "飛ばした画像: バーンダウン（この Sprint の記録がありません）",
   );
-  await expect.poll(() => pngs.length).toBe(6);
-  expect(names[1]).toBe("Sprint_10-03-ベロシティ.png");
+  await expect.poll(() => pngs.length).toBe(7);
+  expect(names[2]).toBe("Sprint_10-04-ベロシティ.png");
 
   // 1 枚も作れなければ失敗と出す（保存したとは出さない）。
   await page.evaluate(() => {
@@ -1513,7 +1517,7 @@ test("review PBI list marks the same average-velocity cut as the board and copie
   expect(f.posts()).toBe(before);
 });
 
-// スライドで映す（#223）: 保存と同じ 7 枚を同じ順で 1 枚ずつ映し、キーで送り、Esc でまとめの入口へ戻る。
+// スライドで映す（#223）: 保存と同じ 8 枚（表紙 #235 が先頭）を同じ順で 1 枚ずつ映し、キーで送り、Esc でまとめの入口へ戻る。
 // 作れない画像は飛ばして status に理由を残す。GitHub へは書かない。
 test("slides show the summary images in slide order, step by keyboard and return focus on Escape", async ({
   page,
@@ -1535,11 +1539,11 @@ test("slides show the summary images in slide order, step by keyboard and return
   await expect(stage).toBeFocused();
   const status = dialog.locator("#sprint-review-status");
   // サンプル表示にはバーンダウンの記録が無いので飛ばし、理由を出す。
-  await expect(status).toContainText("6 枚をスライドで映しています。");
+  await expect(status).toContainText("7 枚をスライドで映しています。");
   await expect(status).toContainText("飛ばした画像: バーンダウン");
   const labels: string[] = [];
-  await expect(count).toHaveText("ボード 1 / 6");
-  for (let i = 0; i < 6; i++) {
+  await expect(count).toHaveText("表紙 1 / 7");
+  for (let i = 0; i < 7; i++) {
     labels.push((await count.textContent())!.split(" ").slice(0, -3).join(" "));
     await expect(page.locator("#sprint-review-slide-image")).toHaveAttribute(
       "src",
@@ -1548,6 +1552,7 @@ test("slides show the summary images in slide order, step by keyboard and return
     await page.keyboard.press(i % 2 ? "ArrowRight" : "PageDown");
   }
   expect(labels).toEqual([
+    "表紙",
     "ボード",
     "ベロシティ",
     "PBI 一覧",
@@ -1556,19 +1561,19 @@ test("slides show the summary images in slide order, step by keyboard and return
     "反省",
   ]);
   // 最後の次は回り込まない。←・PageUp で戻り、Home / End で先頭と最後へ。
-  await expect(count).toHaveText("反省 6 / 6");
+  await expect(count).toHaveText("反省 7 / 7");
   await page.keyboard.press("ArrowLeft");
-  await expect(count).toHaveText("残ったタスク 5 / 6");
+  await expect(count).toHaveText("残ったタスク 6 / 7");
   await page.keyboard.press("PageUp");
-  await expect(count).toHaveText("デモゴール 4 / 6");
+  await expect(count).toHaveText("デモゴール 5 / 7");
   await page.keyboard.press("Home");
-  await expect(count).toHaveText("ボード 1 / 6");
+  await expect(count).toHaveText("表紙 1 / 7");
   await page.keyboard.press("ArrowLeft");
-  await expect(count).toHaveText("ボード 1 / 6");
+  await expect(count).toHaveText("表紙 1 / 7");
   await page.keyboard.press(" ");
-  await expect(count).toHaveText("ベロシティ 2 / 6");
+  await expect(count).toHaveText("ボード 2 / 7");
   await page.keyboard.press("End");
-  await expect(count).toHaveText("反省 6 / 6");
+  await expect(count).toHaveText("反省 7 / 7");
   // Esc はスライドだけを閉じ、まとめは開いたまま入口へフォーカスを戻す。
   await page.keyboard.press("Escape");
   await expect(stage).toBeHidden();
