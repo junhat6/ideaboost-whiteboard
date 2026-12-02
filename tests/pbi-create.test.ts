@@ -5,7 +5,7 @@
 // 書き込み停止・Origin・作成専用の枠（付箋の Issue 化と共有、無ければ閉じる）・付箋の機能フラグに依らない。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validatePbiCreate } from "../server/note-issue.mjs";
+import { validateNoteIssue, validatePbiCreate } from "../server/note-issue.mjs";
 import { MutationCoordinator } from "../worker/coordinator.ts";
 import { createWorker } from "../worker/index.ts";
 import { env } from "./github-fixture.mjs";
@@ -124,6 +124,135 @@ test("Sprint が無い・閉じていれば作らない。付かなければ部�
     assert.deepEqual(data.failed, failed);
     assert.equal(g.creates().length, 1);
   }
+});
+
+// #240: PBI を作るときに SP も一緒に決める。守るもの: 尺度はボードの SP 入力と同じ・Task には受けない・
+// 書けない構成（SP の読み取りが無効・欄が非公開）なら作る前に断る・書いた値は Issue の欄を読み直して確かめ、
+// 合わなければ部分保存の段に出して作り直さない・選ばなければ欄を確かめも書きもしない。
+test("PBI の SP: 作成後に Story points の欄へ書き、読み直して確かめる。書けない構成では作らない", async () => {
+  const code = (v: unknown) => {
+    try {
+      validatePbiCreate(v, DRAFT);
+      return "ok";
+    } catch (e: any) {
+      return e.code;
+    }
+  };
+  assert.equal(
+    validatePbiCreate(pbi({ storyPoints: 0.1 }), DRAFT).storyPoints,
+    0.1,
+  );
+  assert.equal(
+    Object.hasOwn(validatePbiCreate(pbi(), DRAFT), "storyPoints"),
+    false,
+  );
+  for (const storyPoints of [0, 4, -1, "3", null, 21, Number.NaN])
+    assert.equal(
+      code(pbi({ storyPoints })),
+      "invalid_story_points",
+      String(storyPoints),
+    );
+  // 付箋からの PBI も同じ判定。Task には受けない（見積は h で持つ）。
+  const note = {
+    requestId: "note_issue_0000001",
+    noteId: "n_abcdef012345",
+    title: "t",
+    status: "未整理",
+    why: "w",
+  };
+  assert.equal(
+    validateNoteIssue({ ...note, type: "PBI", story: "s", storyPoints: 5 })
+      .storyPoints,
+    5,
+  );
+  assert.throws(
+    () => validateNoteIssue({ ...note, type: "Task", storyPoints: 5 }),
+    (e: any) => e.code === "invalid_fields",
+  );
+
+  const g = github();
+  const r = await g.handler(post(pbi({ storyPoints: 3 })), {
+    ...env,
+    STORY_POINTS_READ_ENABLED: "true",
+  });
+  assert.equal(r!.status, 200, JSON.stringify(await r!.clone().json()));
+  assert.equal(g.creates().length, 1);
+  // 作成の要求そのものは今までと同じ（SP は作った後に Issue の欄へ書く）。
+  assert.equal(Object.hasOwn(g.creates()[0].body, "storyPoints"), false);
+  assert.deepEqual(
+    g.pointWrites().map((c) => [c.url.split("/issues/")[1], c.body]),
+    [
+      [
+        "42/issue-field-values",
+        { issue_field_values: [{ field_id: 49067031, value: 3 }] },
+      ],
+    ],
+  );
+
+  // 選ばなければ欄を確かめも書きもしない。
+  const plain = github();
+  assert.equal(
+    (await plain.handler(post(pbi()), {
+      ...env,
+      STORY_POINTS_READ_ENABLED: "true",
+    }))!.status,
+    200,
+  );
+  assert.equal(plain.pointWrites().length, 0);
+  assert.equal(
+    plain.calls.some((c) => c.url.endsWith("/issue-fields")),
+    false,
+  );
+
+  // 書けない構成では作る前に断る。
+  for (const [options, extraEnv, status, error] of [
+    [{}, {}, 503, "story_points_unavailable"],
+    [
+      { pointsPrivate: true },
+      { STORY_POINTS_READ_ENABLED: "true" },
+      403,
+      "story_points_not_public",
+    ],
+  ] as const) {
+    const n = github(options);
+    const res = await n.handler(post(pbi({ storyPoints: 3 })), {
+      ...env,
+      ...extraEnv,
+    });
+    assert.equal(res!.status, status);
+    assert.equal(((await res!.json()) as any).error, error);
+    assert.equal(n.creates().length, 0);
+  }
+
+  // 作った後に書けなかったら、番号と未完了の段を返して作り直さない。
+  const failing = github({ pointsFailure: true });
+  const data = (await (await failing.handler(post(pbi({ storyPoints: 3 })), {
+    ...env,
+    STORY_POINTS_READ_ENABLED: "true",
+  }))!.json()) as any;
+  assert.equal(data.error, "partial_issue");
+  assert.equal(data.issue.number, 42);
+  assert.deepEqual(data.failed, ["storyPoints"]);
+  assert.equal(failing.creates().length, 1);
+  assert.equal(failing.pointWrites().length, 1);
+
+  // 書き込みが成功を返しても、読み直した値が違えば書けたと言わない。
+  const dropped = github({ pointsDrop: true });
+  const d = (await (await dropped.handler(post(pbi({ storyPoints: 3 })), {
+    ...env,
+    STORY_POINTS_READ_ENABLED: "true",
+  }))!.json()) as any;
+  assert.equal(d.error, "partial_issue");
+  assert.deepEqual(d.failed, ["storyPoints"]);
+
+  // 欄の定義を読めなければ作らない。
+  const unread = github({ fieldsFailure: true });
+  const u = await unread.handler(post(pbi({ storyPoints: 3 })), {
+    ...env,
+    STORY_POINTS_READ_ENABLED: "true",
+  });
+  assert.notEqual(u!.status, 200);
+  assert.equal(unread.creates().length, 0);
 });
 
 test("下書きごとの DO: 1 つの下書きから 1 件だけ。同じ requestId は受領、別の requestId も前の PBI を返す。結果不明は fence", async () => {

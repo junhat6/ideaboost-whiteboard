@@ -20,6 +20,7 @@
     project: "Project への追加",
     status: "Status",
     milestone: "Sprint",
+    ...window.TaskPlan?.STEP_NAMES,
   };
   const messages = {
     invalid_title: "タイトルは 1〜256 文字で書いてください。",
@@ -42,6 +43,7 @@
     sign_in_required: "ログインし直してください。",
     origin_mismatch:
       "このページからの操作として確認できませんでした。再読み込みしてください。",
+    ...window.TaskPlan?.messages,
   };
   const AMBIGUOUS =
     "PBI が作られたか確認できません。再送はしていません。二重に作らないよう GitHub で確かめ、作られていなければ再読み込みしてから作り直してください。";
@@ -53,6 +55,11 @@
   let finished = false;
 
   const field = (name) => form.elements.namedItem(name);
+  // SP（#240）。部品・送る形は付箋からの PBI と共通（task-plan.js）。
+  const plan = {
+    points: field("storyPoints"),
+    pointsField: document.getElementById("pbi-create-points-field"),
+  };
   const href = (issue) =>
     Number.isSafeInteger(issue?.number) &&
     issue.number > 0 &&
@@ -67,6 +74,7 @@
     for (const name of TEXT) values[name] = field(name).value;
     values.status = field("status").value;
     values.milestone = field("milestone").value;
+    values.storyPoints = field("storyPoints").value;
     return values;
   }
 
@@ -104,6 +112,7 @@
     for (const name of TEXT) field(name).value = values[name] ?? "";
     field("status").value = values.status || "未整理";
     if (!field("status").value) field("status").value = "未整理";
+    window.TaskPlan?.fillPoints(plan, values.storyPoints);
     fillMilestones(values.milestone);
   }
 
@@ -212,6 +221,8 @@
     const milestone = Number(values.milestone);
     if (Number.isSafeInteger(milestone) && milestone > 0)
       body.milestone = milestone;
+    // SP は選んだときだけ送る（未設定は今までと同じ要求、#240）。
+    Object.assign(body, window.TaskPlan?.pointsBody(plan, values.storyPoints));
     busy = true;
     showError("");
     sync();
@@ -236,7 +247,7 @@
               ? "ただし次が済んでいません。再送はしないので、GitHub で直してください: " +
                 (e.failed || []).map((x) => STEP_NAMES[x] || x).join("、") +
                 "。"
-              : "ただし Project・Status・Sprint が反映されたか確かめられませんでした。GitHub で確かめてください。";
+              : `ただし Project・Status・Sprint${window.TaskPlan?.unverified(body) ?? ""} が反映されたか確かめられませんでした。GitHub で確かめてください。`;
       } else if (e.ambiguous) {
         // 作られていれば、同じ下書きを別の requestId で送っても DO が止める。画面でも押させない。
         sent.ambiguous = true;

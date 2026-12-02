@@ -5527,10 +5527,21 @@ main > #board-scroll {
 .note-issue-row:has(> [data-for="Task"][hidden]) {
   grid-template-columns: 180px;
 }
-/* ツールバーの「＋PBI」（#225）は Status を狭く、Sprint の題を広く。Sprint の注記で Status 欄を縦に伸ばさない。 */
+/* 付箋からの PBI は Status の隣に SP（#240）。SP を書けない接続では Status だけ。 */
+.note-issue-points:has(> label[hidden]) {
+  display: none;
+}
+.note-issue-row:has(> .note-issue-points:not([hidden]) > label:not([hidden])) {
+  grid-template-columns: 180px 120px;
+}
+/* ツールバーの「＋PBI」（#225）は Status を狭く、Sprint の題を広く。Sprint の注記で Status 欄を縦に伸ばさない。
+   SP（#240）は Status と Sprint の間に置き、書けない接続では欄ごと詰める。 */
 .pbi-create-row {
-  grid-template-columns: 180px 1fr;
+  grid-template-columns: 180px 120px 1fr;
   align-items: start;
+}
+.pbi-create-row:has(> .pbi-create-points[hidden]) {
+  grid-template-columns: 180px 1fr;
 }
 /* 見積 h を書けない接続では、担当者だけを全幅で出す（#194・#196）。 */
 .task-plan:has(> .task-plan-hours[hidden]) {

@@ -227,6 +227,28 @@ test("付箋からの Task も見積 h・担当者を決めて作れる。PBI �
   assert.equal(once.hourWrites().length, 1);
 });
 
+// #240: 付箋からの PBI も「＋PBI」と同じく SP を作成後に書いて読み直す。
+test("付箋からの PBI も SP を作成後に書いて読み直す。読み直しで違えば部分保存の段に出す", async () => {
+  const pbi = task({
+    type: "PBI",
+    story: "参加者として、続けて書きたい。",
+    storyPoints: 2,
+  });
+  const enabled = { ...env, STORY_POINTS_READ_ENABLED: "true" };
+  const g = github();
+  const r = await g.handler(post(pbi), enabled);
+  assert.equal(r!.status, 200, JSON.stringify(await r!.clone().json()));
+  assert.deepEqual(
+    g.pointWrites().map((c) => c.body),
+    [{ issue_field_values: [{ field_id: 49067031, value: 2 }] }],
+  );
+  const dropped = github({ pointsDrop: true });
+  const d = (await (await dropped.handler(post(pbi), enabled))!.json()) as any;
+  assert.equal(d.error, "partial_issue");
+  assert.deepEqual(d.failed, ["storyPoints"]);
+  assert.equal(dropped.creates().length, 1);
+});
+
 test("付箋ごとの DO: 結果不明は fence で止め、作れたら別の requestId でも二重に作らず同じ Issue を返す", async () => {
   // 作成の送信が通信エラー: 結果不明。同じ付箋からの次の作成は GitHub に送らない。
   const lost = github({ createFailure: "network" });

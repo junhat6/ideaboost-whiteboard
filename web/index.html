@@ -930,6 +930,12 @@
               <option>レビュー中</option>
             </select>
           </label>
+          <div class="note-issue-points" data-for="PBI" hidden>
+            <label class="note-issue-field" id="note-issue-points-field" hidden>
+              <span class="note-issue-label">SP</span>
+              <select id="note-issue-points" name="storyPoints"></select>
+            </label>
+          </div>
         </div>
         <div class="note-issue-row task-plan" data-for="Task">
           <label class="note-issue-field">
@@ -1228,6 +1234,14 @@
               <option>レビュー中</option>
             </select>
           </label>
+          <label
+            class="note-issue-field pbi-create-points"
+            id="pbi-create-points-field"
+            hidden
+          >
+            <span class="note-issue-label">SP</span>
+            <select id="pbi-create-points" name="storyPoints"></select>
+          </label>
           <label class="note-issue-field">
             <span class="note-issue-label">Sprint</span>
             <select
@@ -1281,8 +1295,8 @@
             rel="noopener noreferrer"
             referrerpolicy="no-referrer"
             >Issue記述ルール</a
-          >。Story points と受け入れ条件は、作った後に PBI
-          の詳細で書けます。⌘/Ctrl+Enter で作成、Escape で閉じます。
+          >。受け入れ条件（と、ここで選ばなかった Story points）は、作った後に
+          PBI の詳細で書けます。⌘/Ctrl+Enter で作成、Escape で閉じます。
         </p>
         <div class="note-issue-actions">
           <button type="button" id="pbi-create-cancel" class="secondary">

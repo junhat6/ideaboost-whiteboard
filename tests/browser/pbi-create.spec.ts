@@ -222,6 +222,82 @@ test("部分保存は番号と済んでいない段を示し、押し直させ�
   expect(posts).toHaveLength(1);
 });
 
+// #240: SP を読める接続では Status と Sprint の間に SP を置き、選んだときだけ送る。
+// 読めない接続（既定の fixture）では欄ごと出さない（上の試験の Tab 順 Status → Sprint のまま）。
+test("SP を選んで作ると storyPoints を送り、未設定なら送らない。部分保存では SP の段を示す", async ({
+  page,
+}) => {
+  const { board } = await setup(page);
+  (board.scope as any).storyPointsField = true;
+  await page.reload();
+  let reply: any = { ok: true, issue: created(903) };
+  const posts = await fakeCreate(page, (route) =>
+    route.fulfill({ status: reply.ok ? 200 : 502, json: reply }),
+  );
+  await clickOpen(page);
+  await expect(page.locator("#pbi-create-points-field")).toBeVisible();
+  await expect(page.locator("#pbi-create-points")).toHaveValue("");
+  await expect(page.locator("#pbi-create-points option")).toHaveText([
+    "未設定",
+    "0.1 SP",
+    "1 SP",
+    "2 SP",
+    "3 SP",
+    "5 SP",
+    "8 SP",
+    "13 SP",
+  ]);
+  // Status → SP → Sprint の順に Tab で移る。
+  await page.locator("#pbi-create-status").focus();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#pbi-create-points")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#pbi-create-milestone")).toBeFocused();
+  // 3 つの欄が 1 行に並ぶ（Status 欄を縦に伸ばさない）。
+  const [status, points, sprint] = await Promise.all(
+    ["#pbi-create-status", "#pbi-create-points", "#pbi-create-milestone"].map(
+      async (s) => (await page.locator(s).boundingBox())!,
+    ),
+  );
+  expect(points.y).toBe(status.y);
+  expect(sprint.y).toBe(status.y);
+  expect(points.x).toBeGreaterThan(status.x);
+  expect(sprint.x).toBeGreaterThan(points.x);
+  await fill(page);
+  await page.locator("#pbi-create-points").selectOption("5");
+  await page.keyboard.press(submitKey);
+  await expect(dialog(page)).toBeHidden();
+  expect(posts[0].body.storyPoints).toBe(5);
+
+  // 未設定なら欄ごと送らない（今までと同じ要求）。
+  await clickOpen(page);
+  await expect(page.locator("#pbi-create-points")).toHaveValue("");
+  await fill(page);
+  await page.keyboard.press(submitKey);
+  await expect.poll(() => posts.length).toBe(2);
+  expect(Object.hasOwn(posts[1].body, "storyPoints")).toBe(false);
+  await expect(dialog(page)).toBeHidden();
+
+  // SP だけ書けなかった部分保存は「SP」の段を示し、押し直させない。
+  reply = {
+    ok: false,
+    error: "partial_issue",
+    partial: true,
+    ambiguous: false,
+    issue: created(904),
+    failed: ["storyPoints"],
+  };
+  await clickOpen(page);
+  await fill(page);
+  await page.locator("#pbi-create-points").selectOption("3");
+  await page.keyboard.press(submitKey);
+  const error = page.locator("#pbi-create-error");
+  await expect(error).toContainText("PBI #904 を作りました。");
+  await expect(error).toContainText("GitHub で直してください: SP。");
+  await expect(page.locator("#pbi-create-submit")).toBeDisabled();
+  expect(posts).toHaveLength(3);
+});
+
 test("全画面（閲覧モード）では出さず、B でも開かない", async ({ page }) => {
   await setup(page);
   await expect(page.locator("#pbi-create-open")).toBeAttached();
