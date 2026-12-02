@@ -992,6 +992,15 @@
           role="alert"
           hidden
         ></div>
+        <section
+          id="pbi-task-made"
+          class="task-made"
+          aria-labelledby="pbi-task-made-head"
+          hidden
+        >
+          <p id="pbi-task-made-head" class="task-made-head" role="status"></p>
+          <ol class="task-made-list"></ol>
+        </section>
         <label class="note-issue-field">
           <span class="note-issue-label"
             >タイトル<em class="note-issue-required">必須</em></span
@@ -1077,11 +1086,21 @@
             rel="noopener noreferrer"
             referrerpolicy="no-referrer"
             >Issue記述ルール</a
-          >。⌘/Ctrl+Enter で作成、Escape で閉じます。
+          >。⌘/Ctrl+Enter で作成、Shift+⌘/Ctrl+Enter で作って次を書く、Escape
+          で閉じます。
         </p>
         <div class="note-issue-actions">
           <button type="button" id="pbi-task-cancel" class="secondary">
             キャンセル
+          </button>
+          <button
+            type="button"
+            id="pbi-task-continue"
+            class="secondary"
+            aria-keyshortcuts="Shift+Meta+Enter Shift+Control+Enter"
+            title="作ってから、同じ親 PBI と Status で次のタスクを書く"
+          >
+            作って続ける
           </button>
           <button type="submit" id="pbi-task-submit" class="primary">
             タスクを作る

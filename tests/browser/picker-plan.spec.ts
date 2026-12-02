@@ -115,3 +115,82 @@ test("PBI picker never asserts an unreadable previous velocity and hides the pla
   await expect(picker.locator("#pbi-plan")).toBeHidden();
   await expect(picker.locator("[data-picker-points]")).toHaveCount(0);
 });
+
+// 平均ベロシティ（#209）: 前回に加えて直近 3 Sprint の平均と計画との差を並べる。
+// 読めない Sprint・SP 未設定の Sprint があれば平均・差を断定せず、終わった Sprint が 1 つなら出さない。
+test("PBI picker adds the recent 3-sprint average velocity and never asserts unreadable sprints", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: 5, 3: 2, 4: 1, 5: 8, 6: 2 },
+  };
+  const sprint = (n: number, velocity: number | null, unpointed = 0) => ({
+    number: n,
+    title: `Sprint ${n}`,
+    startAt: "2026-10-13T15:00:00.000Z",
+    endAt: "2026-10-20T15:00:00.000Z",
+    velocity,
+    pbis: 3,
+    unpointed,
+  });
+  const serve = (sprints: unknown[]) => {
+    f.velocity.json = {
+      ok: true,
+      sprints,
+      checkedAt: "2026-10-26T00:00:00Z",
+    };
+  };
+  serve([sprint(9, 12), sprint(8, 13), sprint(7, 15)]);
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const before = f.posts();
+  const picker = page.locator("#pbi-picker");
+  await openPicker(page);
+  const total = picker.locator("[data-plan-total]"),
+    velocity = picker.locator("[data-plan-velocity]"),
+    average = picker.locator("[data-plan-average]");
+  await expect(total).toHaveText("選択中 計 21 SP");
+  await expect(velocity).toHaveText("前回のベロシティ 12 SP（Sprint 9）（+9）");
+  await expect(average).toHaveText("直近 3 Sprint の平均 13.3 SP（+7.7）");
+  // 合計・前回・平均は、1 行に収まらなくても項目の途中で崩さず、同じ行の高さで並ぶ。
+  const boxes = await Promise.all(
+    [total, velocity, average].map((l) => l.boundingBox()),
+  );
+  const line = boxes[0]!.height;
+  for (const box of boxes) expect(box!.height).toBeLessThan(line * 1.5);
+  // 選択を変えるとすぐ差が変わる。
+  await picker.locator('[data-select-pbi="p4"]').uncheck();
+  await expect(average).toHaveText("直近 3 Sprint の平均 13.3 SP（−0.3）");
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+  expect(f.posts()).toBe(before);
+
+  // SP 未設定の完了 PBI がある Sprint を含むなら、件数を添えて差は出さない。
+  serve([sprint(9, 12), sprint(8, 9, 2), sprint(7, 15)]);
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openPicker(page);
+  await expect(average).toHaveText("直近 3 Sprint の平均 12 SP・SP 未設定 2件");
+  await expect(average).toHaveClass(/plan-unset/);
+  await page.keyboard.press("Escape");
+
+  // 読めない Sprint があれば平均を出さない（読めた分だけで割らない）。
+  serve([sprint(9, 12), sprint(8, null), sprint(7, 15)]);
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openPicker(page);
+  await expect(velocity).toHaveText("前回のベロシティ 12 SP（Sprint 9）（+9）");
+  await expect(average).toHaveText(
+    "直近 3 Sprint の平均: 取得できない Sprint があります",
+  );
+  await page.keyboard.press("Escape");
+
+  // 終わった Sprint が 1 つなら前回だけ。
+  serve([sprint(9, 12)]);
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openPicker(page);
+  await expect(velocity).toHaveText("前回のベロシティ 12 SP（Sprint 9）（+9）");
+  await expect(average).toHaveCount(0);
+});

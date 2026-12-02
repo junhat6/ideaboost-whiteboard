@@ -143,7 +143,9 @@ let pickerDraft = null,
   pickerLanes = [],
   pickerMode = "manual",
   pickerPoints = null,
-  pickerSession = 0;
+  pickerSession = 0,
+  // 平均ベロシティ（#209）の計算は estimate-input.js にある。読み終えるまでは平均の行を出さない。
+  pickerVelocityMath = null;
 function displayScope() {
   const s = state.scope || {};
   return JSON.stringify([
@@ -465,7 +467,12 @@ function pickerPlan(selected) {
     !last.unpointed
       ? last.velocity
       : null;
-  return { total, unset, unknown, counted, loaded, last, velocity };
+  // 直近 3 Sprint の平均（#209）。同じ /api/velocity の値から計算するだけで、読み取りは増やさない。
+  const average =
+    loaded === "ok" && pickerVelocityMath
+      ? pickerVelocityMath.averageVelocity(sprints)
+      : null;
+  return { total, unset, unknown, counted, loaded, last, velocity, average };
 }
 function renderPickerPlan(selected) {
   const box = $("#pbi-plan"),
@@ -500,6 +507,24 @@ function renderPickerPlan(selected) {
           : `（${diff > 0 ? "+" : "−"}${hoursText(Math.abs(diff))}）`;
     previous = `前回のベロシティ ${hoursText(plan.velocity)} SP（${plan.last.title}）${delta}`;
   }
+  // 計画との差は前回と同じ条件（未設定・確認できない PBI が無い）で出す。
+  const comparable = !plan.unknown && !plan.unset && !!plan.counted;
+  let averageText = "";
+  if (plan.average?.state === "unavailable")
+    averageText = `直近 ${plan.average.count} Sprint の平均: 取得できない Sprint があります`;
+  else if (plan.average?.state === "ok") {
+    const { average, count, unpointed } = plan.average;
+    const diff = Math.round((plan.total - average) * 1000) / 1000;
+    averageText = unpointed
+      ? `直近 ${count} Sprint の平均 ${hoursText(average)} SP・SP 未設定 ${unpointed}件`
+      : `直近 ${count} Sprint の平均 ${hoursText(average)} SP${
+          !comparable
+            ? ""
+            : diff === 0
+              ? "（同じ）"
+              : `（${diff > 0 ? "+" : "−"}${hoursText(Math.abs(diff))}）`
+        }`;
+  }
   const sumEl = document.createElement("span"),
     prevEl = document.createElement("span");
   sumEl.dataset.planTotal = "";
@@ -511,7 +536,18 @@ function renderPickerPlan(selected) {
     "plan-unset",
     plan.loaded === "ok" && !!plan.last && plan.velocity === null,
   );
-  box.replaceChildren(sumEl, prevEl);
+  if (!averageText) {
+    box.replaceChildren(sumEl, prevEl);
+    return;
+  }
+  const averageEl = document.createElement("span");
+  averageEl.dataset.planAverage = "";
+  averageEl.textContent = averageText;
+  averageEl.classList.toggle(
+    "plan-unset",
+    plan.average.state !== "ok" || !!plan.average.unpointed,
+  );
+  box.replaceChildren(sumEl, prevEl, averageEl);
 }
 // プランニングの負荷（#158）: 選んでいる PBI の作業を担当者ごとに足した残り見積時間と、
 // 6 登校日分の稼働の目安を並べる。載せすぎの人を Sprint を始める前に見つけるため。
@@ -665,9 +701,14 @@ function openPicker() {
       if (pickerDraft && session === pickerSession)
         renderPickerPlan(pickerSelectedIds());
     };
-    void loadReviewVelocity()
-      .catch(() => {})
-      .finally(paint);
+    estimateInputModule ||= import("./estimate-input.js");
+    // 片方が失敗しても、もう片方を待ってから描き直す（平均が出せないだけで前回は出す）。
+    void Promise.allSettled([
+      estimateInputModule.then((m) => {
+        pickerVelocityMath = m;
+      }),
+      loadReviewVelocity(),
+    ]).then(paint);
     paint();
   }
   $("#pbi-picker").showModal();
@@ -5584,33 +5625,69 @@ $("#comment-body").addEventListener("compositionend", () => {
   syncCommentControls();
   updateMention();
 });
-// コメントの @ 補完（#170）。候補はボードが既に持つ担当者候補（assigneeOptions と付箋の
-// 担当者）だけで、新しい読み取りはしない。挿入は入力欄の文字列を「@login 」へ置き換える
-// だけで、送信経路・下書きの扱いは通常の入力と同じ（input イベントを通す）。
+// コメントの @ 補完（#170）と # 補完（#210）。候補はボードが既に持つもの（担当者候補と付箋の
+// 担当者、読み込み済みの PBI・タスク）だけで、新しい読み取りはしない。挿入は入力欄の文字列を
+// 「@login 」「#番号 」へ置き換えるだけで、送信経路・下書きの扱いは通常の入力と同じ（input イベントを通す）。
 const MENTION_LIMIT = 6;
-let mention = null; // { start, end, items: [{login, name}], active }
+let mention = null; // { start, end, items: [{insert, label, kind?, name}], active }
+let issueRef = null; // web/issue-ref.js。読めなければ # 補完だけが出ない。
+void import("./issue-ref.js")
+  .then((module) => {
+    issueRef = module;
+  })
+  .catch(() => {});
 function mentionQuery() {
   const box = $("#comment-body");
   if (box.disabled || box.selectionStart !== box.selectionEnd) return null;
   const before = box.value.slice(0, box.selectionStart);
   // GitHub の login は英数字とハイフン。メールアドレス等の途中の @ では出さない。
   const m = /(?:^|[^\w@`/.-])@([A-Za-z0-9-]{1,39})$/.exec(before);
-  if (!m) return null;
-  return { start: box.selectionStart - m[1].length - 1, query: m[1] };
+  if (m)
+    return {
+      type: "@",
+      start: box.selectionStart - m[1].length - 1,
+      query: m[1],
+    };
+  const ref = issueRef?.issueRefQuery(box.value, box.selectionStart);
+  return ref ? { type: "#", ...ref } : null;
+}
+function mentionItems(found) {
+  if (found.type === "#")
+    return issueRef
+      .issueRefCandidates(
+        [
+          ...state.lanes.map((l) => ({ ...l, kind: "PBI" })),
+          ...state.tasks.map((t) => ({ ...t, kind: "Task" })),
+        ],
+        found.query,
+        MENTION_LIMIT,
+      )
+      .map((item) => ({
+        insert: `#${item.number}`,
+        label: `#${item.number}`,
+        kind: item.kind,
+        name: item.title || "",
+      }));
+  const q = found.query.toLowerCase();
+  return [...assigneeDisplayNames()]
+    .filter(([login]) => login.toLowerCase().startsWith(q))
+    .sort(([a], [b]) => a.localeCompare(b, "en", { sensitivity: "base" }))
+    .slice(0, MENTION_LIMIT)
+    .map(([login, name]) => ({
+      insert: `@${login}`,
+      label: `@${login}`,
+      name: name !== login ? name : "",
+    }));
 }
 function updateMention() {
   const found = viewOnly() || !$("#details").open ? null : mentionQuery();
   if (!found) return closeMention();
-  const q = found.query.toLowerCase();
-  const items = [...assigneeDisplayNames()]
-    .filter(([login]) => login.toLowerCase().startsWith(q))
-    .sort(([a], [b]) => a.localeCompare(b, "en", { sensitivity: "base" }))
-    .slice(0, MENTION_LIMIT)
-    .map(([login, name]) => ({ login, name }));
+  const items = mentionItems(found);
   if (!items.length) return closeMention();
-  const previous = mention?.items[mention.active]?.login;
-  const kept = items.findIndex((i) => i.login === previous);
+  const previous = mention?.items[mention.active]?.insert;
+  const kept = items.findIndex((i) => i.insert === previous);
   mention = {
+    type: found.type,
     start: found.start,
     end: $("#comment-body").selectionStart,
     items,
@@ -5620,6 +5697,12 @@ function updateMention() {
 }
 function renderMention() {
   const list = $("#comment-mention");
+  list.setAttribute(
+    "aria-label",
+    mention.type === "#"
+      ? "参照する PBI・タスクの候補"
+      : "メンションする担当者の候補",
+  );
   list.replaceChildren(
     ...mention.items.map((item, index) => {
       const li = document.createElement("li");
@@ -5627,11 +5710,18 @@ function renderMention() {
       li.setAttribute("role", "option");
       li.setAttribute("aria-selected", String(index === mention.active));
       li.dataset.index = String(index);
-      const login = document.createElement("span");
-      login.className = "mention-login";
-      login.textContent = `@${item.login}`;
-      li.append(login);
-      if (item.name && item.name !== item.login) {
+      const label = document.createElement("span");
+      label.className = "mention-login";
+      label.textContent = item.label;
+      li.append(label);
+      if (item.kind) {
+        const kind = document.createElement("span");
+        kind.className = "mention-kind";
+        kind.dataset.kind = item.kind;
+        kind.textContent = item.kind;
+        li.append(kind);
+      }
+      if (item.name) {
         const name = document.createElement("span");
         name.className = "mention-name";
         name.textContent = item.name;
@@ -5660,7 +5750,7 @@ function acceptMention(index = mention?.active) {
   const item = mention?.items[index];
   if (!item) return;
   const box = $("#comment-body");
-  box.setRangeText(`@${item.login} `, mention.start, mention.end, "end");
+  box.setRangeText(`${item.insert} `, mention.start, mention.end, "end");
   closeMention();
   box.dispatchEvent(new Event("input", { bubbles: true }));
 }
