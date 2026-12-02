@@ -3534,6 +3534,28 @@ input[type="checkbox"] {
 .sprint-review-dialog .review-copy-status[data-state="error"] {
   color: var(--error);
 }
+/* 理由と反省のチーム共有（#224）。保存の状態と、競合・結果不明のときの「読み直す」。 */
+.sprint-review-dialog .review-shared-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sprint-review-dialog .review-shared-status[hidden] {
+  display: none;
+}
+/* 競合・結果不明は、下の反省を書いている最中でも見えるよう、まとめの上端に留める。 */
+.sprint-review-dialog .review-shared-status[data-state="error"] {
+  position: sticky;
+  top: -24px;
+  z-index: 1;
+  padding: 6px 0;
+  background-color: inherit;
+  color: var(--error);
+}
 .sprint-review-dialog h3 {
   margin: 24px 0 8px;
   font-size: 16px;

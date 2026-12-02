@@ -1588,3 +1588,260 @@ test("応答の entered.pbis は初日の記録で別の Sprint にあった PBI
   assert.deepEqual(result.entered.ids, ["q1"]);
   assert.deepEqual(result.entered.pbis, [{ id: "Q", tasks: ["q1"] }]);
 });
+
+// レビュー用まとめの理由・反省の共有（#224）。
+const reviewWrite = (
+  body: Record<string, unknown>,
+  origin = "https://test",
+  path = "https://test/api/review-notes",
+) =>
+  new Request(path, {
+    method: "POST",
+    headers: { Origin: origin },
+    body: JSON.stringify(body),
+  });
+const reviewRead = async (f: ReturnType<typeof fixture>, milestone = 9) =>
+  f.history.fetch(
+    new Request(`https://test/api/review-notes?milestone=${milestone}`),
+  );
+test("レビューの理由・反省（#224）は Sprint ごとに欄単位で共有され、revision で競合を検出し、同じ requestId は同じ結果", async () => {
+  const f = fixture();
+  assert.deepEqual(await (await reviewRead(f)).json(), {
+    ok: true,
+    milestone: 9,
+    fields: {},
+  });
+  // 今の milestone に無い Sprint は読まない・書かない。
+  assert.equal((await reviewRead(f, 8)).status, 404);
+  const id = crypto.randomUUID();
+  const good = {
+    milestone: 9,
+    field: "good",
+    text: "毎日デモできた",
+    expectedRevision: "0",
+  };
+  assert.equal(
+    (
+      await f.history.fetch(
+        reviewWrite({ ...good, milestone: 8, requestId: crypto.randomUUID() }),
+      )
+    ).status,
+    404,
+  );
+  const first: any = await (
+    await f.history.fetch(reviewWrite({ ...good, requestId: id }))
+  ).json();
+  assert.equal(first.ok, true);
+  assert.equal(first.note.text, "毎日デモできた");
+  assert.match(first.note.revision, /^[a-f0-9-]{36}$/);
+  // 受信の控えに本文を残さない（欄を消した後・保存期間の後に本文が残らない）。
+  assert.equal(
+    JSON.stringify(f.map.get("review-receipts")).includes("毎日デモできた"),
+    false,
+  );
+  // 同じ requestId は同じ結果。中身が違えば 409（上書きしない）。
+  assert.deepEqual(
+    await (
+      await f.history.fetch(reviewWrite({ ...good, requestId: id }))
+    ).json(),
+    first,
+  );
+  assert.equal(
+    (
+      await f.history.fetch(
+        reviewWrite({ ...good, text: "別の文", requestId: id }),
+      )
+    ).status,
+    409,
+  );
+  // 古い revision の書き込みは競合。今の値を返し、上書きしない。
+  const stale = await f.history.fetch(
+    reviewWrite({ ...good, text: "後から", requestId: crypto.randomUUID() }),
+  );
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), {
+    error: "review_note_conflict",
+    field: "good",
+    note: first.note,
+  });
+  // 別の欄（タスクの理由）は別の revision。
+  const reason: any = await (
+    await f.history.fetch(
+      reviewWrite({
+        milestone: 9,
+        field: "reason:I_kwDOabc-1",
+        text: "仕様の確認待ち",
+        expectedRevision: "0",
+        requestId: crypto.randomUUID(),
+      }),
+    )
+  ).json();
+  assert.equal(reason.ok, true);
+  assert.deepEqual((await (await reviewRead(f)).json()).fields, {
+    good: first.note,
+    "reason:I_kwDOabc-1": reason.note,
+  });
+  // 空にするとその欄を消し、全部空ならその Sprint の保存ごと消す。
+  for (const [field, note] of [
+    ["good", first.note],
+    ["reason:I_kwDOabc-1", reason.note],
+  ])
+    assert.deepEqual(
+      (
+        await (
+          await f.history.fetch(
+            reviewWrite({
+              milestone: 9,
+              field,
+              text: "",
+              expectedRevision: note.revision,
+              requestId: crypto.randomUUID(),
+            }),
+          )
+        ).json()
+      ).note,
+      { text: "", revision: "0" },
+    );
+  assert.equal(f.map.has("review-notes:9"), false);
+  // 公開範囲が失効していれば読まない・書かない。
+  f.status = 403;
+  assert.equal((await reviewRead(f)).status, 403);
+  assert.equal(
+    (
+      await f.history.fetch(
+        reviewWrite({ ...good, requestId: crypto.randomUUID() }),
+      )
+    ).status,
+    403,
+  );
+  f.status = 200;
+  assert.deepEqual((await (await reviewRead(f)).json()).fields, {});
+});
+test("レビューの理由・反省の検証と上限: 欄名・長さ・余分な項目・Origin・query・本文の大きさ、直近 12 Sprint・400 日", async () => {
+  const f = fixture();
+  const ok = {
+    milestone: 9,
+    field: "change",
+    text: "見積を先に書く",
+    expectedRevision: "0",
+  };
+  for (const body of [
+    { ...ok, field: "other" },
+    { ...ok, field: "reason:" },
+    { ...ok, field: "reason:a/b" },
+    { ...ok, field: "reason:" + "a".repeat(101) },
+    { ...ok, text: "あ".repeat(1001) },
+    { ...ok, field: "reason:a", text: "あ".repeat(201) },
+    { ...ok, text: 1 },
+    { ...ok, milestone: 0 },
+    { ...ok, milestone: "9" },
+    { ...ok, expectedRevision: "x" },
+    { ...ok, author: "someone" },
+  ])
+    assert.equal(
+      (
+        await f.history.fetch(
+          reviewWrite({ ...body, requestId: crypto.randomUUID() }),
+        )
+      ).status,
+      400,
+      JSON.stringify(body),
+    );
+  assert.equal(
+    (await f.history.fetch(reviewWrite({ ...ok, requestId: "x" }))).status,
+    400,
+  );
+  assert.equal(
+    (
+      await f.history.fetch(
+        reviewWrite(
+          { ...ok, requestId: crypto.randomUUID() },
+          "https://evil.test",
+        ),
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await f.history.fetch(
+        reviewWrite(
+          { ...ok, requestId: crypto.randomUUID() },
+          "https://test",
+          "https://test/api/review-notes?milestone=9",
+        ),
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await f.history.fetch(
+        new Request("https://test/api/review-notes", {
+          method: "POST",
+          headers: { Origin: "https://test" },
+          body: "x".repeat(4097),
+        }),
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await f.history.fetch(new Request("https://test/api/review-notes")))
+      .status,
+    400,
+  );
+  // 検証で止まった書き込みは GitHub を読まない。
+  assert.equal(f.reads, 0);
+  // 1000 字ちょうどの反省は 4KB の本文に収まって残る。
+  assert.equal(
+    (
+      await f.history.fetch(
+        reviewWrite({
+          ...ok,
+          text: "あ".repeat(1000),
+          requestId: crypto.randomUUID(),
+        }),
+      )
+    ).status,
+    200,
+  );
+  // 件数の上限: 直近 12 Sprint だけ残す（古い書き込みの Sprint から消す）。
+  f.data.milestones = Array.from({ length: 14 }, (_, i) => ({
+    number: i + 1,
+    title: `Sprint ${i + 1}`,
+    dueOn: null,
+  }));
+  f.map.delete("review-notes:9");
+  for (let n = 1; n <= 14; n++) {
+    f.advance(1000);
+    await f.history.fetch(
+      reviewWrite({ ...ok, milestone: n, requestId: crypto.randomUUID() }),
+    );
+  }
+  assert.deepEqual(
+    [...f.map.keys()].filter((k) => k.startsWith("review-notes:")).sort(),
+    Array.from({ length: 12 }, (_, i) => `review-notes:${i + 3}`).sort(),
+  );
+  // 保存期間: 最後の書き込みから 400 日を過ぎた Sprint は次の書き込みで消す。
+  f.advance(401 * 86400000);
+  await f.history.fetch(
+    reviewWrite({ ...ok, milestone: 1, requestId: crypto.randomUUID() }),
+  );
+  assert.deepEqual(
+    [...f.map.keys()].filter((k) => k.startsWith("review-notes:")),
+    ["review-notes:1"],
+  );
+  // 保存済みの壊れた欄は GET で捨てる（全体は捨てない）。
+  f.map.set("review-notes:1", {
+    at: 1,
+    fields: {
+      change: { text: "残す", revision: "r" },
+      bad: { text: "x", revision: "r" },
+      good: { text: 1, revision: "r" },
+    },
+  });
+  assert.deepEqual((await (await reviewRead(f, 1)).json()).fields, {
+    change: { text: "残す", revision: "r" },
+  });
+});

@@ -200,10 +200,13 @@ export function createWorker(
                   // 同じ key だと、数人が棚を開いているだけでボードの読み取りが 429 になる。
                   // 付箋の Issue 化（/api/team-notes/<id>/issue）は GitHub への書き込みなので、
                   // 付箋の枠ではなく Issue の編集と同じ public-write の枠を使う。
+                  // まとめの理由・反省の共有（#224）も、数人が同時に書くとボードの編集を 429 にしないよう別の key。
                   key:
                     (url.pathname === "/api/team-notes"
                       ? "public-notes-"
-                      : "public-") +
+                      : url.pathname === "/api/review-notes"
+                        ? "public-review-"
+                        : "public-") +
                     (request.method === "POST" ? "write" : "read"),
                 })
               ).success
@@ -306,6 +309,25 @@ export function createWorker(
             throw new AccessError(400, "invalid_query");
           if (!env.HISTORY || env.ESTIMATE_HOURS_READ_ENABLED !== "true")
             throw new AccessError(503, "estimate_hours_unavailable");
+          return secure(
+            await env.HISTORY.getByName(
+              "engineer-first/idea-boost:observations-v1",
+            ).fetch(internal),
+          );
+        }
+        // レビュー用まとめの理由・反省の共有（#224）。観測履歴と同じ DO に置き、GitHub へは書かない。
+        // GET は milestone を 1 つだけ、POST は query なし（milestone は本文）。
+        if (new URL(request.url).pathname === "/api/review-notes") {
+          const params = new URL(request.url).searchParams;
+          const keys = [...params.keys()];
+          if (
+            request.method === "GET"
+              ? keys.length !== 1 || keys[0] !== "milestone"
+              : keys.length !== 0
+          )
+            throw new AccessError(400, "invalid_query");
+          if (!env.HISTORY || env.ESTIMATE_HOURS_READ_ENABLED !== "true")
+            throw new AccessError(503, "review_notes_unavailable");
           return secure(
             await env.HISTORY.getByName(
               "engineer-first/idea-boost:observations-v1",

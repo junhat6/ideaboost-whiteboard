@@ -8188,7 +8188,8 @@ document.addEventListener("fullscreenchange", () => {
 });
 // スプリントレビューのまとめ。ボードで表示中の PBI（バーンダウンと同じ集合）を読むだけ。
 // 理由・前回のベロシティ・反省は GitHub へ保存しない。表示範囲 × Sprint ごとに、この端末の
-// localStorage にだけ直近数件を残し、再読み込み後に戻す（公開範囲の失効で全部消す）。
+// localStorage にも直近数件を残し、再読み込み後に戻す（公開範囲の失効で全部消す）。理由と反省は
+// チームの共有（#224、下の reviewShare）が読めればそちらが正で、localStorage は空のときの下書きになる。
 // 前回のベロシティはサーバーが終わった Sprint から読み（/api/velocity）、人が書き換えられる。
 let reviewModule = null,
   reviewModel = null,
@@ -8233,13 +8234,300 @@ function saveReviewNotes() {
     // 保存できなくても、タブの中の欄はそのまま使える。
   }
 }
+// 理由と反省をチームで共有する（#224）。観測履歴と同じ DO に Sprint（milestone 番号）ごとに置き、
+// GitHub へは書かない。欄ごとに revision を付けて狭く送り、競合・結果不明・失敗は自動で送り直さず、
+// 「読み直す」で利用者に判断させる。サーバーが空のときだけ、この端末の保存を下書きとして見せる（勝手に送らない）。
+// 読めない（観測の読み取りが無効・サンプル表示）ときは、今までどおりこの端末にだけ残す。
+const REVIEW_SHARE_DELAY = 3000;
+let reviewShareEpoch = 0;
+let reviewShare = newReviewShare(null);
+function newReviewShare(milestone) {
+  return {
+    milestone,
+    // off: 共有しない / loading / shared / unavailable: 読めない（この端末だけ）
+    state: milestone ? "loading" : "off",
+    revisions: new Map(),
+    // まだ送っていない書きかけの欄。読み直しで上書きしない。
+    dirty: new Set(),
+    // 共有を読めない間に書き換えた欄。次に読めたとき、共有と違えば競合として扱う（黙って置き換えない）。
+    offline: new Set(),
+    // この端末の保存から出しただけで、まだ共有していない欄。
+    drafts: new Set(),
+    timers: new Map(),
+    flights: new Set(),
+    // conflict / unknown / failed（自動で送り直さず、読み直すまで止める）
+    problem: "",
+    // 長すぎて送らなかった欄（短くすれば次の入力で送る）。
+    tooLong: new Set(),
+    carried: null,
+    epoch: ++reviewShareEpoch,
+  };
+}
+function resetReviewShare(milestone) {
+  for (const timer of reviewShare.timers.values()) clearTimeout(timer);
+  reviewShare = newReviewShare(milestone);
+}
+function renderReviewShare() {
+  const box = $("#sprint-review-shared"),
+    text = $("#sprint-review-shared-text"),
+    reload = $("#sprint-review-shared-reload");
+  const share = reviewShare;
+  let message = "",
+    problem = false;
+  if (share.problem === "conflict") {
+    message =
+      "ほかの人が先に書き換えた欄があり、保存していません。書いた内容は欄に残っています。読み直すと共有の内容に置き換わります（必要なら先にコピーしてください）。";
+    problem = true;
+  } else if (share.problem === "unknown") {
+    message =
+      "保存できたか分かりません（自動で送り直しません）。読み直すと共有の内容に置き換わります（必要なら先にコピーしてください）。";
+    problem = true;
+  } else if (share.problem === "failed") {
+    message =
+      "保存できませんでした（自動で送り直しません）。読み直すと共有の内容に置き換わります（必要なら先にコピーしてください）。";
+    problem = true;
+  } else if (share.tooLong.size) {
+    message = `長すぎるため共有していない欄があります（理由は ${reviewModule?.SHARED_REASON_MAX} 字、反省は ${reviewModule?.SHARED_REFLECTION_MAX} 字まで。絵文字などは 1 字を多く数えます）。短くすると共有します。`;
+    problem = true;
+  } else if (share.state === "loading")
+    message = "チームで共有している理由と反省を読み込み中…";
+  else if (share.state === "unavailable")
+    message =
+      "チームの共有を読めないため、理由と反省はこの端末にだけ残ります。";
+  else if (share.state === "shared")
+    message = share.flights.size
+      ? "保存中…"
+      : share.drafts.size
+        ? `この端末だけの下書きが ${share.drafts.size} 欄あります（まだ共有していません）。書き換えた欄からチームへ共有します。`
+        : "理由と反省はチームで共有しています。";
+  box.hidden = !message;
+  box.dataset.state = problem ? "error" : "";
+  text.textContent = message;
+  // 共有を読めないときも、利用者が選んで読み直せる（自動では読み直さない）。
+  reload.hidden = !share.problem && share.state !== "unavailable";
+  reload.disabled = share.flights.size > 0;
+}
+async function loadReviewShare(share, replace = false) {
+  if (share !== reviewShare || !share.milestone) return;
+  const epoch = ++share.epoch;
+  share.state = "loading";
+  renderReviewShare();
+  let response = null,
+    data = null;
+  try {
+    response = await fetch(`api/review-notes?milestone=${share.milestone}`, {
+      cache: "no-store",
+    });
+    data = await response.json().catch(() => null);
+  } catch {
+    response = null;
+  }
+  if (share !== reviewShare || epoch !== share.epoch) return;
+  if (response?.status === 403 && data?.error === "scope_not_public") {
+    stopPrivateScope("公開範囲を確認できません。表示を停止しました。");
+    return;
+  }
+  const fields =
+    response?.ok && data?.ok === true && data.milestone === share.milestone
+      ? reviewModule.readSharedFields(data.fields)
+      : null;
+  if (!fields) {
+    share.state = "unavailable";
+    renderReviewShare();
+    if ($("#sprint-review-dialog").open) renderReviewVelocity();
+    return;
+  }
+  share.state = "shared";
+  share.revisions = new Map([...fields].map(([k, v]) => [k, v.revision]));
+  // 読み込み中・読めない間に書いた欄は、共有に違う本文があれば送らずに競合として残す
+  // （開いた時点の本文を知らずに書いたので、ほかの人の本文を黙って上書きしない）。
+  if (replace) share.offline.clear();
+  for (const field of share.offline) share.dirty.add(field);
+  share.offline.clear();
+  for (const field of share.dirty) {
+    const theirs = fields.get(field)?.text;
+    if (theirs === undefined) continue;
+    if (theirs === reviewModule.sharedText(reviewNotes, field))
+      share.dirty.delete(field);
+    else share.problem = "conflict";
+  }
+  const keep = replace ? new Set() : share.dirty;
+  if (fields.size) {
+    // サーバーに中身があれば、書きかけ以外の欄を共有の内容にそろえる（この端末の保存は下書きに使わない）。
+    const names = new Set([
+      ...reviewModule.sharedFields(reviewNotes),
+      ...fields.keys(),
+    ]);
+    for (const field of names)
+      if (!keep.has(field))
+        reviewModule.applySharedText(
+          reviewNotes,
+          field,
+          fields.get(field)?.text || "",
+        );
+    share.drafts.clear();
+  } else
+    share.drafts = new Set(
+      reviewModule.sharedFields(reviewNotes).filter((f) => !keep.has(f)),
+    );
+  reviewModule.syncSharedInputs($("#sprint-review-body"), reviewNotes, keep);
+  saveReviewNotes();
+  renderReviewShare();
+  if ($("#sprint-review-dialog").open) renderReviewVelocity();
+  // 読み込み中に書いた欄は、revision が分かったここで送る。
+  for (const field of share.dirty) scheduleReviewShare(field, 0);
+}
+function queueReviewShare(input, delay) {
+  const share = reviewShare;
+  if (!reviewModule || !share.milestone) return;
+  const field = reviewModule.sharedField(input);
+  if (!field) return;
+  if (share.state === "unavailable") {
+    share.offline.add(field);
+    return;
+  }
+  share.dirty.add(field);
+  share.drafts.delete(field);
+  scheduleReviewShare(field, delay);
+}
+function scheduleReviewShare(field, delay) {
+  const share = reviewShare;
+  clearTimeout(share.timers.get(field));
+  share.timers.set(
+    field,
+    setTimeout(() => {
+      share.timers.delete(field);
+      void sendReviewShare(share, field);
+    }, delay),
+  );
+}
+function flushReviewShare() {
+  for (const field of reviewShare.timers.keys()) scheduleReviewShare(field, 0);
+}
+async function sendReviewShare(share, field) {
+  if (
+    share !== reviewShare ||
+    share.state !== "shared" ||
+    share.problem ||
+    share.flights.has(field) ||
+    !share.dirty.has(field)
+  )
+    return;
+  const text = reviewModule.sharedText(reviewNotes, field);
+  if (!reviewModule.sharedTextFits(field, text)) {
+    share.tooLong.add(field);
+    renderReviewShare();
+    return;
+  }
+  share.tooLong.delete(field);
+  share.dirty.delete(field);
+  share.flights.add(field);
+  renderReviewShare();
+  let response = null,
+    data = null;
+  try {
+    response = await fetch("api/review-notes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        milestone: share.milestone,
+        field,
+        text,
+        expectedRevision: share.revisions.get(field) || "0",
+        requestId: crypto.randomUUID(),
+      }),
+    });
+    data = await response.json().catch(() => null);
+  } catch {
+    response = null;
+  }
+  share.flights.delete(field);
+  if (share !== reviewShare) return;
+  if (
+    response?.ok &&
+    data?.ok === true &&
+    data.field === field &&
+    typeof data.note?.revision === "string"
+  ) {
+    if (data.note.revision === "0") share.revisions.delete(field);
+    else share.revisions.set(field, data.note.revision);
+    // 送っている間に書き足した分は、新しい revision で次の変更として送る。
+    if (share.dirty.has(field)) scheduleReviewShare(field, REVIEW_SHARE_DELAY);
+  } else {
+    share.dirty.add(field);
+    if (response?.status === 403 && data?.error === "scope_not_public") {
+      stopPrivateScope("公開範囲を確認できません。表示を停止しました。");
+      return;
+    }
+    share.problem =
+      response?.status === 409 && data?.error === "review_note_conflict"
+        ? "conflict"
+        : // 応答が無い・サーバーの失敗は、保存されたかどうか分からない。
+          !response || response.status >= 500 || !data?.error
+          ? "unknown"
+          : "failed";
+  }
+  renderReviewShare();
+}
+// 前回決めた「次に変えること」（#115）。共有を読めるときは共有から（前回の Sprint を 1 回だけ読む）、
+// 読めない・この端末だけのときは今までどおりこの端末の保存から。
+function reviewCarried() {
+  const share = reviewShare;
+  if (!reviewModule) return null;
+  if (share.state === "off" || share.state === "unavailable")
+    return reviewModule.carriedChange(
+      readSavedReviewNotes(),
+      displayScope(),
+      reviewNotes,
+    );
+  const previous = reviewModule.previousSprint(reviewNotes);
+  if (!previous) return null;
+  if (share.carried?.number === previous.number) {
+    if (share.carried.local)
+      return reviewModule.carriedChange(
+        readSavedReviewNotes(),
+        displayScope(),
+        reviewNotes,
+      );
+    return share.carried.text
+      ? { sprint: previous.title, text: share.carried.text, shared: true }
+      : null;
+  }
+  if (share.carried?.pending !== previous.number)
+    void loadReviewCarried(share, previous);
+  return null;
+}
+async function loadReviewCarried(share, previous) {
+  share.carried = { pending: previous.number };
+  let response = null,
+    data = null;
+  try {
+    response = await fetch(`api/review-notes?milestone=${previous.number}`, {
+      cache: "no-store",
+    });
+    data = await response.json().catch(() => null);
+  } catch {
+    response = null;
+  }
+  if (share !== reviewShare || share.carried?.pending !== previous.number)
+    return;
+  if (response?.status === 403 && data?.error === "scope_not_public") {
+    stopPrivateScope("公開範囲を確認できません。表示を停止しました。");
+    return;
+  }
+  const fields =
+    response?.ok && data?.ok === true && data.milestone === previous.number
+      ? reviewModule.readSharedFields(data.fields)
+      : null;
+  share.carried = fields
+    ? { number: previous.number, text: fields.get("change")?.text || "" }
+    : // 共有を読めなければ、この端末の保存から（今までどおり）。
+      { number: previous.number, local: true };
+  if ($("#sprint-review-dialog").open) renderReviewVelocity();
+}
 // 前回の Sprint が velocity で分かってから読む。保存は読むだけで書き換えない。
 function renderReviewVelocity() {
-  reviewNotes.carried = reviewModule.carriedChange(
-    readSavedReviewNotes(),
-    displayScope(),
-    reviewNotes,
-  );
+  reviewNotes.carried = reviewCarried();
   reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
   // 平均に収まる線（#221）も同じベロシティから引く（届く前・読めないときは出さない）。
   reviewModule.renderCut($("#sprint-review-body"), reviewCut());
@@ -8342,6 +8630,7 @@ function reviewSprint() {
       current.endAt === null ? null : new Date(Date.parse(current.endAt) - 1);
     return {
       sprint: current.title,
+      milestone: Number.isSafeInteger(current.number) ? current.number : null,
       period: `${reviewDateFormat.format(new Date(current.startAt))}–${end ? reviewDateFormat.format(end) : "終了未定"}`,
       // 途中で増えた作業（#82）の基準。開始が分かる現在 Sprint だけ渡す。
       since: current.startAt,
@@ -8349,7 +8638,14 @@ function reviewSprint() {
       sprintGoal: typeof current.goal === "string" ? current.goal : null,
     };
   }
-  return { sprint: chosen, period: "" };
+  return {
+    sprint: chosen,
+    milestone:
+      chosen && /^[1-9]\d{0,8}$/.test(filter.value)
+        ? Number(filter.value)
+        : null,
+    period: "",
+  };
 }
 // まとめに写す残りの見積時間。ボードの PBI 行（laneHours）と担当者候補（assigneeHours）と
 // 同じ値を渡し、数え方を二重に持たない。見積が使えない間は渡さず、まとめに列も節も出さない。
@@ -8498,6 +8794,7 @@ async function openSprintReview() {
       reviewNotes,
       reviewModule.restoreNotes(readSavedReviewNotes(), reviewSavedKey),
     );
+    resetReviewShare(adapter && sprint.sprint ? sprint.milestone : null);
   }
   const fetched = state.fetchedAt || lastReceivedAt;
   const reviewInput = {
@@ -8523,6 +8820,15 @@ async function openSprintReview() {
   $("#sprint-review-status").textContent = "";
   reviewNotes.reviewing = reviewModel.sprint;
   reviewModule.renderReview($("#sprint-review-body"), reviewModel, reviewNotes);
+  renderReviewShare();
+  // チームの共有（#224）は開くたびに読み直す（書きかけ・保存中・問題があるときは読み直さない）。
+  if (
+    reviewShare.milestone &&
+    !reviewShare.dirty.size &&
+    !reviewShare.flights.size &&
+    !reviewShare.problem
+  )
+    void loadReviewShare(reviewShare);
   const velocity = loadReviewVelocity(),
     entered = reviewModel.added ? loadReviewEntered(sprint) : null;
   renderReviewVelocity();
@@ -8561,6 +8867,7 @@ function clearSprintReview() {
   reviewEntered = { adapter: null, sprint: "", until: 0, value: null };
   reviewNotesKey = "";
   reviewSavedKey = "";
+  resetReviewShare(null);
   try {
     localStorage.removeItem(REVIEW_NOTES_KEY);
   } catch {
@@ -8583,7 +8890,26 @@ function clearSprintReview() {
 $("#sprint-review").onclick = () => void openSprintReview();
 // 欄の input は renderReview が notes を書き換えた後にここへ届く。
 $("#sprint-review-body").addEventListener("input", saveReviewNotes);
+$("#sprint-review-body").addEventListener("input", (e) =>
+  queueReviewShare(e.target, REVIEW_SHARE_DELAY),
+);
+// 欄を離れたら待たずに送る。
+$("#sprint-review-body").addEventListener("change", (e) =>
+  queueReviewShare(e.target, 0),
+);
+$("#sprint-review-shared-reload").onclick = () => {
+  if (!reviewShare.milestone || reviewShare.flights.size) return;
+  // 共有を読めなかっただけなら、この端末で書いた欄は置き換えず、違えば競合として残す。
+  const replace = !!reviewShare.problem;
+  for (const timer of reviewShare.timers.values()) clearTimeout(timer);
+  reviewShare.timers.clear();
+  if (replace) reviewShare.dirty.clear();
+  reviewShare.problem = "";
+  reviewShare.tooLong.clear();
+  void loadReviewShare(reviewShare, replace);
+};
 $("#sprint-review-dialog").addEventListener("close", () => {
+  flushReviewShare();
   closeReviewSlides({ restoreFocus: false });
   clearTimeout(reviewCopyTimer);
   $("#sprint-review").setAttribute("aria-expanded", "false");

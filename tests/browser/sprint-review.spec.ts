@@ -1579,3 +1579,196 @@ test("slides show the summary images in slide order, step by keyboard and return
     .toBe(true);
   expect(f.posts()).toBe(before);
 });
+
+// 理由と反省のチーム共有（#224）: 別の端末で書いた共有の内容が出て、欄ごとに revision 付きで送り、
+// 競合・結果不明は自動で送り直さず「読み直す」で利用者に判断させる。GitHub へは書かない。
+async function sharedSprint9(page: Page) {
+  const f = await setup(page);
+  Object.assign(f.board.scope, {
+    milestones: [
+      { number: 9, title: "Sprint 9" },
+      { number: 10, title: "Sprint 10" },
+    ],
+    selectedMilestone: "9",
+  });
+  await page.route("**/api/board?milestone=10", (r) => {
+    Object.assign(f.board.scope, { selectedMilestone: "10" });
+    return r.fulfill({ json: f.board });
+  });
+  return f;
+}
+test("review reasons and reflection are shared per sprint, sent per field and never resent after a conflict or unknown result", async ({
+  page,
+}) => {
+  const f = await sharedSprint9(page);
+  // この端末だけの保存（共有を読めない間に書いた）。共有に中身があれば使わない。
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const dialog = page.locator("#sprint-review-dialog");
+  const good = dialog.locator('[data-review-reflection="good"]');
+  const change = dialog.locator('[data-review-reflection="change"]');
+  const reason = dialog.locator('[data-review-reason="t0-0-0"]');
+  const shared = dialog.locator("#sprint-review-shared");
+  const reload = dialog.locator("#sprint-review-shared-reload");
+  await openReview(page);
+  await expect(shared).toContainText("この端末にだけ残ります");
+  await good.fill("この端末の下書き");
+  await page.keyboard.press("Escape");
+  expect(f.reviewNotes.writes).toHaveLength(0);
+
+  const before = f.posts();
+  f.reviewNotes.status = 200;
+  f.reviewNotes.store.set(9, {
+    good: { text: "別の端末で書いた良かったこと", revision: "r1" },
+    "reason:t0-0-0": { text: "仕様の確認待ち", revision: "r2" },
+  });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openReview(page);
+  await expect(shared.locator("#sprint-review-shared-text")).toHaveText(
+    "理由と反省はチームで共有しています。",
+  );
+  await expect(good).toHaveValue("別の端末で書いた良かったこと");
+  await expect(reason).toHaveValue("仕様の確認待ち");
+  await expect(change).toHaveValue("");
+
+  // 欄を離れたら、その欄だけを今の revision 付きで送る。
+  await change.fill("見積を先に書く");
+  await change.blur();
+  await expect.poll(() => f.reviewNotes.writes.length).toBe(1);
+  expect(f.reviewNotes.writes[0]).toMatchObject({
+    milestone: 9,
+    field: "change",
+    text: "見積を先に書く",
+    expectedRevision: "0",
+  });
+  expect(f.reviewNotes.store.get(9)!.change.text).toBe("見積を先に書く");
+  await expect(shared.locator("#sprint-review-shared-text")).toHaveText(
+    "理由と反省はチームで共有しています。",
+  );
+
+  // ほかの人が先に書き換えた欄は上書きしない。書いた内容は欄に残し、送り直さない。
+  f.reviewNotes.store.get(9)!.good = { text: "ほかの人の文", revision: "r9" };
+  await good.fill("あとから書いた文");
+  await good.blur();
+  await expect(shared).toContainText("ほかの人が先に書き換えた欄があり");
+  await expect(shared).toHaveAttribute("data-state", "error");
+  await expect(good).toHaveValue("あとから書いた文");
+  await reason.fill("レビュー待ち");
+  await reason.blur();
+  await page.waitForTimeout(1500);
+  expect(f.reviewNotes.writes).toHaveLength(2);
+  // 読み直すと共有の内容に置き換わる（利用者が選ぶ）。
+  await reload.click();
+  await expect(good).toHaveValue("ほかの人の文");
+  await expect(reason).toHaveValue("仕様の確認待ち");
+  await expect(shared.locator("#sprint-review-shared-text")).toHaveText(
+    "理由と反省はチームで共有しています。",
+  );
+  await expect(reload).toBeHidden();
+
+  // 応答が無いときは保存できたか分からないと示し、自動で送り直さない。
+  f.reviewNotes.post = "abort";
+  await reason.fill("レビュー待ち");
+  await reason.press("Tab");
+  await expect(shared).toContainText("保存できたか分かりません");
+  await expect(reload).toBeVisible();
+  await page.waitForTimeout(1500);
+  expect(f.reviewNotes.writes).toHaveLength(3);
+  expect(f.reviewNotes.store.get(9)!["reason:t0-0-0"].text).toBe(
+    "仕様の確認待ち",
+  );
+  // GitHub へは何も書かない。
+  expect(f.posts()).toBe(before);
+});
+
+test("an empty shared sprint shows this device's notes as an unsent draft and the previous sprint's change comes from the shared notes", async ({
+  page,
+}) => {
+  const f = await sharedSprint9(page);
+  f.velocity.json = {
+    ok: true,
+    sprints: [
+      {
+        number: 9,
+        title: "Sprint 9",
+        startAt: "2026-10-13T15:00:00.000Z",
+        endAt: "2026-10-20T15:00:00.000Z",
+        velocity: 12,
+        pbis: 3,
+        unpointed: 0,
+      },
+    ],
+    checkedAt: "2026-10-26T00:00:00Z",
+  };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const dialog = page.locator("#sprint-review-dialog");
+  const good = dialog.locator('[data-review-reflection="good"]');
+  const shared = dialog.locator("#sprint-review-shared");
+  await openReview(page);
+  await good.fill("この端末の下書き");
+  await page.keyboard.press("Escape");
+
+  f.reviewNotes.status = 200;
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openReview(page);
+  await expect(good).toHaveValue("この端末の下書き");
+  await expect(shared).toContainText(
+    "この端末だけの下書きが 1 欄あります（まだ共有していません）",
+  );
+  await page.waitForTimeout(1500);
+  expect(f.reviewNotes.writes).toHaveLength(0);
+  await page.keyboard.press("Escape");
+
+  // 前回（Sprint 9）の「次に変えること」は、別の端末で書いた共有の内容から読む。
+  f.reviewNotes.store.set(9, {
+    change: { text: "Wait を毎朝見る", revision: "r1" },
+  });
+  if (
+    (await page.locator("#operations").getAttribute("aria-expanded")) !== "true"
+  )
+    await page.locator("#operations").click();
+  await chooseToolbarOption(page, "milestone-filter", "10");
+  await expect(page.locator("#milestone-filter")).toHaveValue("10");
+  await openReview(page);
+  const carried = dialog.locator("#review-carried");
+  await expect(carried.locator(".review-carried-text")).toHaveText(
+    "Wait を毎朝見る",
+  );
+  await expect(carried).toContainText("チームで共有している内容です。");
+  await expect(good).toHaveValue("");
+  expect(f.reviewNotes.writes).toHaveLength(0);
+});
+
+// 共有を読めない間に書いた欄は、読めたときに共有と違えば黙って置き換えず・送らず、競合として残す（#224）。
+test("notes written while the shared store is unreadable are kept as a conflict instead of being replaced or sent", async ({
+  page,
+}) => {
+  const f = await sharedSprint9(page);
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const dialog = page.locator("#sprint-review-dialog");
+  const reason = dialog.locator('[data-review-reason="t0-0-0"]');
+  const shared = dialog.locator("#sprint-review-shared");
+  const reload = dialog.locator("#sprint-review-shared-reload");
+  await openReview(page);
+  await expect(shared).toContainText("この端末にだけ残ります");
+  await reason.fill("レビュー待ち");
+  await reason.blur();
+  f.reviewNotes.status = 200;
+  f.reviewNotes.store.set(9, {
+    "reason:t0-0-0": { text: "仕様の確認待ち", revision: "r1" },
+  });
+  // 読み直しは利用者が選ぶ（キーボードで押せる）。
+  await reload.focus();
+  await page.keyboard.press("Enter");
+  await expect(shared).toContainText("ほかの人が先に書き換えた欄があり");
+  await expect(reason).toHaveValue("レビュー待ち");
+  await page.waitForTimeout(1500);
+  expect(f.reviewNotes.writes).toHaveLength(0);
+  await reload.click();
+  await expect(reason).toHaveValue("仕様の確認待ち");
+  expect(f.reviewNotes.writes).toHaveLength(0);
+});
