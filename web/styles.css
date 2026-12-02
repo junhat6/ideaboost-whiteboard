@@ -2012,6 +2012,29 @@ dialog dt,
 .issue-comment header .comment-edit:focus-visible {
   color: var(--accent);
 }
+/* GitHub で付いたリアクション（#231）。本文の下に小さな丸い札で数を並べる。読むだけなので押せる見た目にしない。 */
+.comment-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.comment-reactions li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.8;
+}
 .issue-comment.comment-editing {
   padding-left: 12px;
   box-shadow: inset 3px 0 0 var(--accent);
