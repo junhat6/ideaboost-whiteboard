@@ -5134,6 +5134,10 @@ let commentItems = [],
   commentRead = null,
   commentRefreshQueued = null,
   commentComposing = false;
+// コメントのリアクションの選択（#232）。
+let reactionPicker = null; // { id, trigger }
+// 選択の要素は 1 つだけで、開いたコメントの見出しの下へ動かす。一覧の描き直しで外れても参照で持つ。
+const reactionPickerEl = $("#reaction-picker");
 function commentEntry() {
   const n = editorLatest?.number;
   const entry = n ? commentDrafts.get(n) : null;
@@ -5181,6 +5185,8 @@ function clearComments() {
   $("#comments-list")
     .querySelectorAll(".comment-content")
     .forEach((n) => composerModule?.clearPreview(n));
+  closeReactionPicker(false);
+  $("#comment-reaction-state").textContent = "";
   $("#comments-list").replaceChildren();
   $("#comments-list").setAttribute("aria-busy", "false");
   $("#comments-status").textContent = "";
@@ -5214,6 +5220,11 @@ function setupComments() {
       // 自分がボードから投稿したコメント id（サーバーの mine）と、編集中のコメント（#184）。
       mine: new Set(),
       editing: null,
+      // ボードから付けたリアクション（#232）。コメント id → 種類 → { count（ボードで付けている人数）, mine }。
+      boardReactions: new Map(),
+      // 送信中のリアクション（"id:種類"）と、結果不明で止めている間の文言。
+      reacting: new Set(),
+      reactionOutcome: null,
     });
   commentItems = [];
   commentConfirmed = commentEntry().confirmed;
@@ -5229,6 +5240,9 @@ function setupComments() {
   $("#comments-list")
     .querySelectorAll(".comment-content")
     .forEach((n) => composerModule?.clearPreview(n));
+  closeReactionPicker(false);
+  $("#comment-reaction-state").textContent =
+    commentEntry().reactionOutcome || "";
   $("#comments-list").replaceChildren();
   $("#comments-status").textContent = "コメントを読み込み中…";
   $("#comments-status").removeAttribute("title");
@@ -5288,17 +5302,31 @@ const REACTION_EMOJI = [
   ["rocket", "🚀", "ロケット"],
   ["eyes", "👀", "見ている"],
 ];
-function commentReactions(c) {
-  const r = c?.reactions;
-  if (!r || typeof r !== "object" || Array.isArray(r)) return [];
-  return REACTION_EMOJI.flatMap(([key, emoji, name]) =>
-    Number.isSafeInteger(r[key]) && r[key] > 0
-      ? [{ key, emoji, name, count: r[key] }]
-      : [],
-  );
+// ボードから付けた分（#232）は GitHub 上では GitHub App 名義の 1 件にまとまる。札の数は「付けた人数」
+// として、GitHub の数から App の 1 件を除き、ボードで付けている人数を足して出す。
+function commentReactions(c, board = null) {
+  const raw = c?.reactions;
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  return REACTION_EMOJI.flatMap(([key, emoji, name]) => {
+    const github = Number.isSafeInteger(r[key]) && r[key] > 0 ? r[key] : 0;
+    const b = board?.[key];
+    const boardCount =
+      Number.isSafeInteger(b?.count) && b.count > 0 ? b.count : 0;
+    const count = boardCount ? Math.max(github, 1) - 1 + boardCount : github;
+    return count > 0
+      ? [{ key, emoji, name, count, github, boardCount, mine: !!b?.mine }]
+      : [];
+  });
 }
-function renderCommentReactions(article, body, c) {
-  const list = commentReactions(c);
+function reactionTitle({ name, count, github, boardCount, mine }) {
+  let text = `${name} ${count} 件`;
+  if (boardCount)
+    text += `（ボードから ${boardCount} 人。GitHub 上は App の名前で 1 件にまとめて付き、GitHub では ${github} 件）`;
+  if (mine) text += "。自分も付けています";
+  return text;
+}
+function renderCommentReactions(article, body, c, board, interactive) {
+  const list = commentReactions(c, board);
   let row = article.querySelector(".comment-reactions");
   if (!list.length) {
     row?.remove();
@@ -5311,20 +5339,30 @@ function renderCommentReactions(article, body, c) {
   }
   if (body.nextSibling !== row) body.after(row);
   row.replaceChildren(
-    ...list.map(({ key, emoji, name, count }) => {
+    ...list.map((item) => {
+      const { key, emoji, name, count, mine } = item;
       const li = document.createElement("li"),
         icon = document.createElement("span"),
         num = document.createElement("span"),
         label = document.createElement("span");
       li.dataset.reaction = key;
-      li.title = `${name} ${count} 件`;
+      li.title = reactionTitle(item);
       icon.textContent = emoji;
       icon.setAttribute("aria-hidden", "true");
       num.textContent = String(count);
       num.setAttribute("aria-hidden", "true");
       label.className = "visually-hidden";
       label.textContent = `${emoji} ${name} ${count} 件`;
-      li.append(icon, num, label);
+      // 付け外しできる接続では札を押せるボタンにする（#232）。押すと自分の分を付け外しする。
+      if (interactive) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "comment-reaction-toggle";
+        button.setAttribute("aria-pressed", String(mine));
+        button.append(icon, num, label);
+        li.append(button);
+      } else li.append(icon, num, label);
+      if (mine) li.classList.add("is-mine");
       return li;
     }),
   );
@@ -5357,12 +5395,15 @@ function renderComments() {
       !!commentEntry()?.mine.has(c.id) &&
       typeof c.updatedAt === "string" &&
       !!adapter?.editComment;
+    // リアクションの付け外し（#232）は一覧（GET）で読んだコメントだけ。
+    const reactable = loadedIds.has(c.id) && !!adapter?.reactComment;
     const metaKey = JSON.stringify([
       c.author,
       c.url,
       c.createdAt,
       loadedIds.has(c.id),
       editable,
+      reactable,
     ]);
     const previous = existing.get(c.id);
     const oldKeys = previous && commentRenderKeys.get(previous);
@@ -5430,6 +5471,19 @@ function renderComments() {
         `${c.author?.login || "削除されたユーザー"}のコメントを引用して返信`,
       );
       header.append(quote);
+      if (reactable) {
+        const react = document.createElement("button");
+        react.type = "button";
+        react.className = "quiet-button comment-react";
+        react.textContent = "リアクション";
+        react.setAttribute("aria-haspopup", "true");
+        react.setAttribute("aria-expanded", "false");
+        react.setAttribute(
+          "aria-label",
+          `${c.author?.login || "削除されたユーザー"}のコメントにリアクションを付ける`,
+        );
+        header.append(react);
+      }
       if (editable) {
         const edit = document.createElement("button");
         edit.type = "button";
@@ -5442,9 +5496,13 @@ function renderComments() {
       if (oldHeader) oldHeader.replaceWith(header);
       else article.append(header, body);
     }
-    const reactionsKey = JSON.stringify(commentReactions(c));
+    const board = commentEntry()?.boardReactions.get(c.id) || null;
+    const reactionsKey = JSON.stringify([
+      commentReactions(c, board),
+      reactable,
+    ]);
     if (oldKeys?.reactions !== reactionsKey)
-      renderCommentReactions(article, body, c);
+      renderCommentReactions(article, body, c, board, reactable);
     commentRenderKeys.set(article, {
       body: bodyKey,
       meta: metaKey,
@@ -5463,6 +5521,9 @@ function renderComments() {
     }
   // 「さらに読み込む」で足したコメントにも同じ基準で付ける（#171）。
   paintNewComments();
+  // 見出しの描き直し・コメントの削除で開いていた選択の元が消えたら閉じる（#232）。
+  if (reactionPicker && !reactionPicker.trigger.isConnected)
+    closeReactionPicker(false);
   syncQuoteButtons();
 }
 // 引用して返信（#181）: Issue コメントの議論で、どの発言に答えるかを手で写さずに示す。
@@ -5487,6 +5548,7 @@ function syncQuoteButtons() {
   const editing = !!commentEntry()?.editing;
   for (const b of $("#comments-list").querySelectorAll(".comment-edit"))
     b.disabled = blocked || editing;
+  syncReactionButtons();
 }
 function commentQuoteText(article, comment) {
   const content = article.querySelector(".comment-content");
@@ -5540,6 +5602,18 @@ function quoteReply(article) {
   box.dispatchEvent(new Event("input", { bubbles: true }));
 }
 // 選択を保ったまま押せるよう、ボタンの mousedown で選択を崩さない。
+// 選択を開いたまま「リアクション」へ焦点を戻して Escape を押したときも、選択だけを閉じる（詳細は閉じない）。
+$("#comments-list").addEventListener("keydown", (e) => {
+  if (
+    e.key !== "Escape" ||
+    !reactionPicker ||
+    e.target !== reactionPicker.trigger
+  )
+    return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeReactionPicker(false);
+});
 $("#comments-list").addEventListener("mousedown", (e) => {
   if (e.target.closest(".comment-quote")) e.preventDefault();
 });
@@ -5547,10 +5621,226 @@ $("#comments-list").addEventListener("click", (e) => {
   const button = e.target.closest(".comment-quote");
   const article = button?.closest(".issue-comment");
   if (article && !button.disabled) quoteReply(article);
+  const toggle = e.target.closest(".comment-reaction-toggle");
+  if (toggle && !toggle.disabled)
+    void toggleReaction(
+      Number(toggle.closest(".issue-comment").dataset.commentId),
+      toggle.closest("li").dataset.reaction,
+    );
+  const react = e.target.closest(".comment-react");
+  if (react && !react.disabled) {
+    if (reactionPicker?.trigger === react) closeReactionPicker();
+    else openReactionPicker(react);
+  }
   const edit = e.target.closest(".comment-edit");
   if (edit && !edit.disabled)
     startCommentEdit(Number(edit.closest(".issue-comment").dataset.commentId));
 });
+// コメントのリアクションの付け外し（#232）。札を押すと自分の分を付け外しし、見出しの「リアクション」で
+// 8 種から選ぶ。GitHub 上は GitHub App 名義の 1 件にまとまるので、誰が付けたかは Issue の DO が
+// ログイン利用者ごとに残す。書き込みは DO の queue・request 記録を通り、結果不明は止めて自動再送しない。
+function reactionBlocked(entry) {
+  return (
+    !entry ||
+    !adapter?.reactComment ||
+    !!entry.reactionOutcome ||
+    detailUnavailable ||
+    viewOnly() ||
+    $("#details").classList.contains("closing")
+  );
+}
+function syncReactionButtons() {
+  const entry = commentEntry();
+  const blocked = reactionBlocked(entry);
+  for (const b of $("#comments-list").querySelectorAll(
+    ".comment-reaction-toggle",
+  )) {
+    const id = Number(b.closest(".issue-comment")?.dataset.commentId);
+    b.disabled =
+      blocked ||
+      !!entry?.reacting.has(`${id}:${b.closest("li").dataset.reaction}`);
+  }
+  for (const b of $("#comments-list").querySelectorAll(".comment-react"))
+    b.disabled = blocked;
+  if (blocked) closeReactionPicker(false);
+  else syncReactionPicker();
+}
+function showReactionState(entry, text) {
+  if (!currentCommentView(entry)) return;
+  $("#comment-reaction-state").textContent = text;
+}
+function syncReactionPicker() {
+  if (!reactionPicker) return;
+  const entry = commentEntry();
+  const board = entry?.boardReactions.get(reactionPicker.id) || {};
+  for (const b of reactionPickerEl.querySelectorAll("button")) {
+    const key = b.dataset.reaction;
+    b.setAttribute("aria-pressed", String(!!board[key]?.mine));
+    b.disabled = !!entry?.reacting.has(`${reactionPicker.id}:${key}`);
+  }
+}
+function openReactionPicker(trigger) {
+  const article = trigger.closest(".issue-comment");
+  const id = Number(article?.dataset.commentId);
+  if (!article || reactionBlocked(commentEntry())) return;
+  closeReactionPicker(false);
+  const picker = reactionPickerEl;
+  reactionPicker = { id, trigger };
+  article.querySelector("header").after(picker);
+  picker.hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  syncReactionPicker();
+  (
+    picker.querySelector('button[aria-pressed="true"]:not(:disabled)') ||
+    picker.querySelector("button:not(:disabled)")
+  )?.focus();
+}
+function closeReactionPicker(focus = true) {
+  if (!reactionPicker) return;
+  const { trigger } = reactionPicker;
+  reactionPicker = null;
+  const picker = reactionPickerEl;
+  const hadFocus = picker.contains(document.activeElement);
+  picker.hidden = true;
+  // 一覧の描き直しで消えないよう、使っていない間は一覧の外へ戻す。
+  $("#comments-list").after(picker);
+  trigger.setAttribute("aria-expanded", "false");
+  if (focus && hadFocus && trigger.isConnected) trigger.focus();
+}
+(function buildReactionPicker() {
+  const picker = reactionPickerEl;
+  const buttons = picker.querySelector(".reaction-picker-options");
+  buttons.replaceChildren(
+    ...REACTION_EMOJI.map(([key, emoji, name]) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.reaction = key;
+      b.textContent = emoji;
+      b.title = name;
+      b.setAttribute("aria-label", name);
+      b.setAttribute("aria-pressed", "false");
+      return b;
+    }),
+  );
+  picker.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-reaction]");
+    if (!b || b.disabled || !reactionPicker) return;
+    const { id } = reactionPicker;
+    closeReactionPicker();
+    void toggleReaction(id, b.dataset.reaction);
+  });
+  picker.addEventListener("keydown", (e) => {
+    const all = [...buttons.querySelectorAll("button")];
+    const at = all.indexOf(document.activeElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeReactionPicker();
+      return;
+    }
+    if (at < 0) return;
+    const next =
+      e.key === "ArrowRight"
+        ? (at + 1) % all.length
+        : e.key === "ArrowLeft"
+          ? (at - 1 + all.length) % all.length
+          : e.key === "Home"
+            ? 0
+            : e.key === "End"
+              ? all.length - 1
+              : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    all[next].focus();
+  });
+  // 選択の外へ焦点が出たら閉じる（Tab で抜けたとき）。
+  picker.addEventListener("focusout", (e) => {
+    if (
+      reactionPicker &&
+      !picker.contains(e.relatedTarget) &&
+      e.relatedTarget !== reactionPicker.trigger
+    )
+      closeReactionPicker(false);
+  });
+})();
+document.addEventListener("pointerdown", (e) => {
+  if (
+    reactionPicker &&
+    !reactionPickerEl.contains(e.target) &&
+    e.target !== reactionPicker.trigger
+  )
+    closeReactionPicker(false);
+});
+async function toggleReaction(id, key) {
+  const entry = commentEntry();
+  const slot = `${id}:${key}`;
+  if (reactionBlocked(entry) || entry.reacting.has(slot)) return;
+  const number = editorLatest.number,
+    source = adapter,
+    session = editorSession;
+  const before = entry.boardReactions.get(id)?.[key];
+  const on = !before?.mine;
+  const requestId = crypto.randomUUID();
+  entry.reacting.add(slot);
+  showReactionState(entry, "");
+  syncReactionButtons();
+  const owns = () => source === adapter && commentDrafts.get(number) === entry;
+  try {
+    const result = await source.reactComment(number, id, key, on, requestId);
+    if (!owns()) return;
+    if (!result?.ok) throw Error("リアクションの結果を確認できません。");
+    // 手元の数を先に合わせ、続けて一覧を読み直して GitHub の数で確かめる。
+    const row = { ...(entry.boardReactions.get(id) || {}) };
+    const count = Math.max(0, (row[key]?.count || 0) + (on ? 1 : -1));
+    const appChanged = on ? !row[key]?.count : count === 0;
+    if (count) row[key] = { count, mine: on };
+    else delete row[key];
+    if (Object.keys(row).length) entry.boardReactions.set(id, row);
+    else entry.boardReactions.delete(id);
+    if (appChanged)
+      commentItems = commentItems.map((c) => {
+        if (c.id !== id) return c;
+        const reactions = { ...(c.reactions || {}) };
+        const next = Math.max(0, (reactions[key] || 0) + (on ? 1 : -1));
+        if (next) reactions[key] = next;
+        else delete reactions[key];
+        return { ...c, reactions };
+      });
+    if (currentCommentView(entry)) {
+      renderComments();
+      refreshCommentsAfterPost(session);
+    }
+  } catch (error) {
+    if (!owns()) return;
+    if (error.code === "scope_not_public") {
+      stopPrivateScope(error.message);
+      return;
+    }
+    const uncertain =
+      error.ambiguous ||
+      !error.httpStatus ||
+      error.serverError === "mutation_outcome_unresolved" ||
+      error.serverError === "request_already_processed";
+    if (uncertain) {
+      entry.reactionOutcome =
+        "リアクションの結果を確定できません。付け外しを止めました。「更新」・GitHubで数を確認してください。自動再送はしません。確認が済むまで、このIssueへの書き込みは止まったままのことがあります。";
+      showReactionState(entry, entry.reactionOutcome);
+    } else {
+      if (error.serverError === "reaction_not_owned") {
+        const row = { ...(entry.boardReactions.get(id) || {}) };
+        if (row[key]) row[key] = { ...row[key], mine: false };
+        entry.boardReactions.set(id, row);
+        if (currentCommentView(entry)) renderComments();
+      }
+      showReactionState(entry, error.message);
+    }
+  } finally {
+    if (owns()) {
+      entry.reacting.delete(slot);
+      if (currentCommentView(entry)) syncReactionButtons();
+    }
+  }
+}
 // 自分のコメントの編集（#184）。投稿と同じ入力欄（@ 補完・引用・⌘↵）で直す。書きかけの新しい
 // コメントは退避し、保存・やめるで戻す。開いたときの updated_at を前提に送り、GitHub 上で
 // 先に直されていれば 409 で止めて最新を一覧に出す。結果不明は投稿と同じく止めて自動再送しない。
@@ -5894,6 +6184,19 @@ async function loadComments(more = false) {
       if (Array.isArray(result.mine))
         for (const id of result.mine)
           if (Number.isSafeInteger(id)) entry.mine.add(id);
+      // ボードから付けたリアクション（#232）。読んだページのコメントは、返らなければ「無し」に置き換える。
+      const board =
+        result.boardReactions &&
+        typeof result.boardReactions === "object" &&
+        !Array.isArray(result.boardReactions)
+          ? result.boardReactions
+          : {};
+      for (const c of result.comments) {
+        const row = board[c.id];
+        if (row && typeof row === "object" && !Array.isArray(row))
+          entry.boardReactions.set(c.id, row);
+        else entry.boardReactions.delete(c.id);
+      }
       loadedThrough = page;
       if (result.nextPage == null) break;
     }
@@ -6123,7 +6426,15 @@ $("#comment-body").addEventListener("keydown", (e) => {
     $("#comment-form").requestSubmit();
   }
 });
-$("#comments-refresh").onclick = () => loadComments();
+$("#comments-refresh").onclick = () => {
+  // 結果不明で止めたリアクションは、利用者が「更新」で確かめた後に押し直せるようにする（自動再送はしない）。
+  const entry = commentEntry();
+  if (entry?.reactionOutcome && !entry.reacting.size) {
+    entry.reactionOutcome = null;
+    showReactionState(entry, "");
+  }
+  loadComments();
+};
 $("#comments-more").onclick = () => loadComments(true);
 $("#comment-form").onsubmit = async (e) => {
   e.preventDefault();

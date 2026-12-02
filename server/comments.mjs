@@ -205,3 +205,106 @@ export function createCommentEdit({ scope, visibility, readOne, update }) {
     return Response.json({ ok: true, comment: updated }, { status: 200 });
   };
 }
+/**
+ * コメントのリアクションの付け外し（#232）。画面からは content・on・requestId だけを送る。
+ * reactionId は Issue の DO が「最後の 1 人が外す」ときだけ、記録から足して server へ渡す（画面からは受け付けない）。
+ */
+export function validateCommentReaction(v, { internal = false } = {}) {
+  const keys = [
+    "content",
+    "on",
+    "requestId",
+    ...(internal ? ["reactionId"] : []),
+  ];
+  if (
+    !v ||
+    typeof v !== "object" ||
+    Array.isArray(v) ||
+    Object.keys(v).some((k) => !keys.includes(k)) ||
+    !REACTION_KEYS.includes(v.content) ||
+    typeof v.on !== "boolean" ||
+    typeof v.requestId !== "string" ||
+    !/^[A-Za-z0-9_-]{16,100}$/.test(v.requestId) ||
+    (v.reactionId !== undefined &&
+      (v.on || !Number.isSafeInteger(v.reactionId) || v.reactionId < 1))
+  )
+    throw new Error("invalid_reaction");
+}
+/**
+ * リアクションの付け外し（#232）。書き込みは Issue の DO（利用者ごとの記録・永続 request 記録）を通った後だけ届く。
+ * GitHub 上は GitHub App 名義の 1 件なので、付けるのは GitHub の POST（同じ種類が既にあれば 200 で同じものを返す）、
+ * 外すのは DO が「ボードで付けている人が 0 人になった」と判断したときだけ reactionId を指定して DELETE する。
+ * 対象の Issue に属さないコメントは 400。POST / DELETE は再送しない。
+ */
+export function createCommentReaction({
+  scope,
+  visibility,
+  readOne,
+  add,
+  remove,
+}) {
+  return async (number, id, data) => {
+    validateCommentReaction(data, { internal: true });
+    await scope(number);
+    await visibility();
+    let current;
+    try {
+      current = await readOne(id);
+    } catch (error) {
+      if (error.extra?.upstreamStatus === 404)
+        return Response.json(
+          { ok: false, error: "comment_out_of_scope", ambiguous: false },
+          { status: 400 },
+        );
+      throw error;
+    }
+    if (
+      typeof current?.issue_url !== "string" ||
+      !current.issue_url.endsWith(`/issues/${number}`)
+    )
+      return Response.json(
+        { ok: false, error: "comment_out_of_scope", ambiguous: false },
+        { status: 400 },
+      );
+    // 外す人が残っている（reactionId が無い）なら GitHub は変えない。
+    if (!data.on && data.reactionId === undefined)
+      return Response.json({ ok: true, reaction: null });
+    let reaction = null,
+      wrote = false;
+    try {
+      if (data.on) {
+        const created = await add(id, data.content);
+        wrote = true;
+        if (
+          !Number.isSafeInteger(created?.id) ||
+          created.content !== data.content
+        )
+          throw new Error("invalid_reaction_response");
+        reaction = { id: created.id, content: created.content };
+      } else {
+        try {
+          await remove(id, data.reactionId);
+        } catch (error) {
+          // GitHub 上で既に外されていれば、外れている状態は同じ。
+          if (error.extra?.upstreamStatus !== 404) throw error;
+        }
+        wrote = true;
+      }
+      await visibility();
+    } catch (error) {
+      const ambiguous = wrote || error.extra?.uncertain !== false;
+      return Response.json(
+        {
+          ok: false,
+          error:
+            error.code === "scope_not_public"
+              ? "scope_not_public"
+              : "reaction_failed",
+          ambiguous,
+        },
+        { status: 502 },
+      );
+    }
+    return Response.json({ ok: true, reaction });
+  };
+}

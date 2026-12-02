@@ -27,6 +27,10 @@
       "このコメントはあなたがボードから投稿したものではないため、ここでは直せません。",
     comment_out_of_scope:
       "このIssueのコメントとして見つかりません（削除された可能性があります）。最新を取得してください。",
+    reaction_not_owned:
+      "このリアクションはあなたがボードから付けたものではないため、ここでは外せません。",
+    reaction_capacity:
+      "このリアクションをボードから付けられる人数の上限に達しています。",
     comment_conflict:
       "GitHub上でこのコメントが先に直されていました。一覧に最新の本文を出しました。",
     lane_at_edge: "表示中の PBI の端です。これ以上は動かせません。",
@@ -246,6 +250,26 @@
             body: JSON.stringify({ body, requestId, updatedAt }),
           });
         },
+        // コメントのリアクションの付け外し（#232）。Issue ごとの DO を通り、利用者ごとに記録する。
+        // 匿名（public-temporary）は全員が同じ主体なので出さない（サーバーも 401 で止める）。
+        ...(health.accessMode === "public-temporary"
+          ? {}
+          : {
+              async reactComment(number, id, content, on, requestId) {
+                if (!Number.isSafeInteger(id) || id < 1)
+                  throw new Error(
+                    "コメントを確認できません。最新を取得してください。",
+                  );
+                return request(
+                  `/api/issues/${number}/comments/${id}/reactions`,
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ content, on, requestId }),
+                  },
+                );
+              },
+            }),
         // PBI を親にした Task を作る（ADR 025）。PBI ごとの DO を通る。サーバーは GitHub を数回
         // 続けて呼ぶので長く待ち、待ちきれなければ結果不明（request が ambiguous にする）。
         async createTask(pbi, body) {
