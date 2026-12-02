@@ -132,6 +132,17 @@
     if (!field("status").value) field("status").value = "未整理";
     fillParents(Number(draft.parent) || origin);
     window.TaskPlan.fill(plan, draft);
+    showCriteria();
+  }
+
+  // 親 PBI の受け入れ条件（#206）。部品は付箋からの Task と共通（task-plan.js）。
+  const criteriaBox = document.getElementById("pbi-task-criteria");
+  function showCriteria() {
+    window.TaskPlan.criteria(
+      criteriaBox,
+      field("parent").value,
+      field("acceptance"),
+    );
   }
 
   function showError(text, link) {
@@ -316,8 +327,13 @@
     e.preventDefault();
     submit();
   });
+  form.addEventListener("input", (e) => {
+    if (e.target.name === "acceptance")
+      window.TaskPlan.syncCriteria(criteriaBox, field("acceptance"));
+  });
   form.addEventListener("change", (e) => {
     if (e.target.name !== "parent") return;
+    showCriteria();
     // 親を結果不明の PBI に切り替えたら、作らない理由を示す。
     if (finished) return sync();
     if (blocked.has(Number(e.target.value))) showBlocked();

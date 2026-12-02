@@ -67,5 +67,106 @@ window.TaskPlan = (() => {
     );
   }
 
-  return { HOURS, STEP_NAMES, messages, fill, body, unverified };
+  /* 親 PBI の受け入れ条件（#206）。プランニングで PBI をタスクに分解するとき、済みの条件に重ねて
+     作ったり、未達の条件を取りこぼしたりしないよう、Task を作る画面に ✓ / □ で並べる。
+     未の条件を押すと作業完了条件に「- 文」を書き足し、どの条件のためのタスクかを本文に残す。
+     取得済みの本文だけを読み、送る要求の形・GitHub への読み書きは変えない。 */
+  const criterionLine = (text) => `- ${text}`;
+  const hasCriterion = (field, text) =>
+    field.value.split("\n").some((l) => l.trim() === criterionLine(text));
+
+  /**
+   * box（hidden で出し入れする要素）に親 PBI の受け入れ条件を描く。親なし・本文を読めていない・
+   * チェックの無い PBI では box ごと隠す。
+   */
+  function criteria(box, parent, acceptance) {
+    const number = Number(parent);
+    let items = null;
+    try {
+      items =
+        Number.isSafeInteger(number) && number > 0
+          ? window.Whiteboard?.goalCheckList?.(number)
+          : null;
+    } catch {
+      items = null;
+    }
+    box.replaceChildren();
+    box.hidden = !items?.length;
+    if (box.hidden) return;
+    const done = items.filter((c) => c.done).length;
+    const head = document.createElement("p");
+    head.className = "task-criteria-head";
+    const label = document.createElement("span");
+    label.className = "note-issue-label";
+    label.textContent = `親 PBI #${number} の受け入れ条件`;
+    const count = document.createElement("span");
+    count.className = "task-criteria-count";
+    count.dataset.state = done === items.length ? "complete" : "open";
+    count.textContent = `✓ ${done}/${items.length}`;
+    count.setAttribute("aria-label", `${items.length} 件中 ${done} 件済み`);
+    head.append(label, count);
+    const hint = document.createElement("span");
+    hint.className = "note-issue-hint";
+    hint.textContent = "未の条件を押すと、作業完了条件に書き足します。";
+    const list = document.createElement("ul");
+    list.className = "task-criteria-list";
+    for (const c of items) {
+      const li = document.createElement("li");
+      li.dataset.check = c.done ? "done" : "open";
+      const mark = document.createElement("span");
+      mark.className = "task-criteria-mark";
+      mark.setAttribute("aria-hidden", "true");
+      mark.textContent = c.done ? "✓" : "□";
+      const text = document.createElement("span");
+      text.className = "task-criteria-text";
+      text.textContent = c.text;
+      if (c.done) {
+        const sr = document.createElement("span");
+        sr.className = "goal-checks-label";
+        sr.textContent = "済み:";
+        li.append(mark, sr, text);
+      } else {
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "task-criteria-add";
+        add.append(mark, text);
+        add.onclick = () => {
+          if (!hasCriterion(acceptance, c.text)) {
+            const v = acceptance.value.replace(/\s+$/, "");
+            acceptance.value = (v ? v + "\n" : "") + criterionLine(c.text);
+            acceptance.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          syncCriteria(box, acceptance);
+        };
+        li.append(add);
+      }
+      list.append(li);
+    }
+    box.append(head, hint, list);
+    syncCriteria(box, acceptance);
+  }
+
+  /** 作業完了条件を手で書き換えたとき、未の条件の「入っています」を合わせる。 */
+  function syncCriteria(box, acceptance) {
+    for (const add of box.querySelectorAll(".task-criteria-add")) {
+      const text = add.querySelector(".task-criteria-text").textContent;
+      const added = hasCriterion(acceptance, text);
+      add.dataset.added = added ? "true" : "false";
+      add.setAttribute(
+        "aria-label",
+        `未: ${text}（${added ? "作業完了条件に入っています" : "作業完了条件に足す"}）`,
+      );
+    }
+  }
+
+  return {
+    HOURS,
+    STEP_NAMES,
+    messages,
+    fill,
+    body,
+    unverified,
+    criteria,
+    syncCriteria,
+  };
 })();
