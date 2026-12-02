@@ -1323,6 +1323,7 @@ function assigneeTotals(login) {
 // PBI 列の見出しに置く。デイリーの集計を出している間は同じ場所をそちらへ譲る
 // （見出しは 44px で 2 つを並べると切れる。デイリーは明示的に ON にしたときだけ）。
 function paintBoardTotals() {
+  paintBoardVelocityCut();
   const head = $("#board").querySelector(".board-head .cell");
   if (!head) return;
   let badge = head.querySelector(".board-totals");
@@ -1350,6 +1351,121 @@ function paintBoardTotals() {
   );
   badge.setAttribute("aria-label", value.label);
   badge.title = value.label;
+}
+// ボードの平均に収まる線（#219）: プランニングの線（#216）と同じ数え方で、表示中の PBI を上から
+// 足し、目安（直近 Sprint の平均、出せなければ前回のベロシティ）に収まる最後の PBI 行の下辺に
+// 点線を引く。デイリーや全画面で「いつもの量はここまで、これより下は持ち越しの恐れ」を、picker を
+// 開かずに見るため。プランニングと違い Close 済みも足す（Sprint 中に終えた分も Sprint の量のうち
+// で、見出しの「計 N SP」と同じ範囲にそろえる）。見送り/取消・Task 行は足さない。
+// 途中に SP 未設定・確かめられない PBI がある・全部が収まる・最初の 1 件で超える・目安が断定
+// できないときは線を出さない（ボードは見る場所で、断定しない理由は picker の文で読める）。
+// 読み取りはレビュー用まとめ・picker と同じ /api/velocity（5 分使い回す）だけで、書き込みはない。
+let boardVelocity = { adapter: null, scope: "", sprints: null, math: null },
+  boardVelocityTried = { adapter: null, scope: "", until: 0 };
+function boardVelocityTarget(math, sprints) {
+  const average = math.averageVelocity(sprints);
+  if (average?.state === "ok" && !average.unpointed)
+    return {
+      value: average.average,
+      label: `直近 ${average.count} Sprint の平均`,
+    };
+  const last = sprints[0];
+  return last &&
+    typeof last.velocity === "number" &&
+    Number.isFinite(last.velocity) &&
+    !last.unpointed
+    ? { value: last.velocity, label: "前回のベロシティ" }
+    : null;
+}
+function loadBoardVelocity() {
+  const source = adapter,
+    scope = displayScope();
+  if (
+    boardVelocityTried.adapter === source &&
+    boardVelocityTried.scope === scope &&
+    Date.now() < boardVelocityTried.until
+  )
+    return;
+  boardVelocityTried = {
+    adapter: source,
+    scope,
+    until: Date.now() + 5 * 60000,
+  };
+  estimateInputModule ||= import("./estimate-input.js");
+  void Promise.allSettled([estimateInputModule, loadReviewVelocity()]).then(
+    ([module]) => {
+      if (source !== adapter || scope !== displayScope()) return;
+      if (module.status === "fulfilled" && reviewNotes.velocity.state === "ok")
+        boardVelocity = {
+          adapter: source,
+          scope,
+          sprints: reviewNotes.velocity.sprints,
+          math: module.value,
+        };
+      paintBoardVelocityCut();
+    },
+  );
+}
+function paintBoardVelocityCut() {
+  const root = $("#board");
+  for (const row of root.querySelectorAll(".board-row.velocity-cut")) {
+    row.classList.remove("velocity-cut");
+    delete row.dataset.cutLabel;
+    row.querySelector(".velocity-cut-text")?.remove();
+  }
+  if (
+    !adapter?.loadVelocity ||
+    snapshotPending ||
+    pointsSnapshot !== state ||
+    root.classList.contains("presenting")
+  )
+    return;
+  // SP の数値が 1 件も無い間は線を引けないので、/api/velocity も読まない（読み取りを増やさない）。
+  const lanes = selectedLanes();
+  if (
+    !lanes.some(
+      (l) =>
+        l.type === "PBI" &&
+        typeof pointsValues[l.number] === "number" &&
+        Number.isFinite(pointsValues[l.number]),
+    )
+  )
+    return;
+  loadBoardVelocity();
+  const scope = displayScope();
+  if (boardVelocity.adapter !== adapter || boardVelocity.scope !== scope)
+    return;
+  const { math, sprints } = boardVelocity;
+  if (!math?.velocityCut) return;
+  const target = boardVelocityTarget(math, sprints);
+  if (!target) return;
+  const points = new Map();
+  for (const lane of lanes)
+    if (lane.type === "PBI" && Object.hasOwn(pointsValues, lane.number))
+      points.set(lane.id, pointsValues[lane.number]);
+  const cut = math.velocityCut(
+    lanes.map((l) => ({
+      id: l.id,
+      skip: l.type !== "PBI" || canceledLane(l),
+    })),
+    points,
+    target.value,
+  );
+  if (!cut || cut.state !== "ok" || !cut.count) return;
+  const last = lanes[cut.count - 1],
+    cell = last
+      ? root.querySelector(`[data-pbi-row="${CSS.escape(last.id)}"]`)
+      : null,
+    row = cell?.closest(".board-row");
+  if (!row) return;
+  const label = `${target.label} ${hoursText(target.value)} SP はここまで（計 ${hoursText(cut.total)} SP）`;
+  row.classList.add("velocity-cut");
+  row.dataset.cutLabel = label;
+  // 線と文字は CSS の擬似要素で描くので、読み上げ向けに同じ文を PBI の見出しセルへ置く。
+  const text = document.createElement("span");
+  text.className = "velocity-cut-text visually-hidden";
+  text.textContent = `。${label}`;
+  cell.append(text);
 }
 function paintCardEstimates() {
   const tasks = new Map(state.tasks.map((task) => [task.id, task]));
@@ -2713,6 +2829,7 @@ function render() {
   $("#burndown-open").hidden = state.scope?.estimateHoursField !== true;
   renderHoursInput();
   fitCardTitles();
+  paintBoardVelocityCut();
   if (focused) document.querySelector(focused)?.focus({ preventScroll: true });
   $("#empty").hidden = !connectionError && tasks.length !== 0;
   $("#empty-message").textContent =

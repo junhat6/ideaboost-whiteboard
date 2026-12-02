@@ -112,6 +112,49 @@ main {
 .board-row + .board-row {
   border-top: 1px solid var(--line);
 }
+/* ボードの平均に収まる線（#219）: picker の線（#216）と同じ 2px の accent 点線を、収まる最後の
+   PBI 行の下辺に重ね、右端に「… はここまで（計 N SP）」を線の直上の白地の札で出す
+   （線にまたがると次の行の Demo goal の 1 行目を隠すため、収まる行の下端の余白に置く）。
+   線は行の間の罫線（次の行の border-top）に重ねるため、行の外へ 1px はみ出して描く。 */
+.board-row.velocity-cut {
+  position: relative;
+}
+.board-row.velocity-cut::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  z-index: 3;
+  border-top: 2px dashed var(--accent);
+  pointer-events: none;
+}
+.board-row.velocity-cut::after {
+  content: attr(data-cut-label);
+  position: absolute;
+  right: 8px;
+  bottom: 5px;
+  z-index: 3;
+  padding: 1px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: white;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .cell {
   min-width: 0;
   min-height: 0;
