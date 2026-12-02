@@ -339,6 +339,69 @@ test("note_propose は任意の見積 h の案（hours）を運び、notes_list 
   );
 });
 
+test("note_propose は任意の SP の案（points）を運び、notes_list で返す。選択肢に無い値は付箋を作らない（#250）", async () => {
+  const notes = notesDo();
+  const drafted = await call(notes, "note_propose", {
+    requestId: requestId(),
+    text: "受付を楽にする",
+    points: 3,
+  });
+  assert.equal(drafted.isError, false);
+  assert.equal(drafted.data.proposal.points, 3);
+  const posts = notes.seen.filter((x) => x.method === "POST");
+  assert.equal(posts[0].body.points, 3);
+  for (const points of [0, 4, 21, 0.5, "3", null]) {
+    const r = await call(notes, "note_propose", {
+      requestId: requestId(),
+      text: "不正",
+      points,
+    });
+    assert.ok(r.error || r.isError, String(points));
+  }
+  assert.equal(notes.seen.filter((x) => x.method === "POST").length, 1);
+  const list = await call(notes, "notes_list", {});
+  assert.deepEqual(
+    list.data.proposals.map((p: any) => [p.text, p.points]),
+    [["受付を楽にする", 3]],
+  );
+});
+
+test("note_propose は任意の体験の下書き（experience）を運び、notes_list で返す。上限を超えれば付箋を作らない（#251）", async () => {
+  const notes = notesDo();
+  const experience =
+    "- [ ] 受付で名前を言うだけで入れる\n- [ ] 待ち時間が分かる";
+  const drafted = await call(notes, "note_propose", {
+    requestId: requestId(),
+    text: "受付を楽にする",
+    experience,
+  });
+  assert.equal(drafted.isError, false);
+  assert.equal(drafted.data.proposal.experience, experience);
+  const posts = notes.seen.filter((x) => x.method === "POST");
+  assert.equal(posts[0].body.experience, experience);
+  for (const bad of ["あ".repeat(2001), 5, null]) {
+    const r = await call(notes, "note_propose", {
+      requestId: requestId(),
+      text: "不正",
+      experience: bad,
+    });
+    assert.ok(r.error || r.isError, String(bad).slice(0, 10));
+  }
+  assert.equal(notes.seen.filter((x) => x.method === "POST").length, 1);
+  // 添えない提案は本文に experience を入れない（以前の requestId の再送と同じ本文）。
+  await call(notes, "note_propose", { requestId: requestId(), text: "なし" });
+  const plain = notes.seen.filter((x) => x.method === "POST")[1].body;
+  assert.equal("experience" in plain, false);
+  const list = await call(notes, "notes_list", {});
+  assert.deepEqual(
+    list.data.proposals.map((p: any) => [p.text, p.experience]),
+    [
+      ["なし", undefined],
+      ["受付を楽にする", experience],
+    ],
+  );
+});
+
 test("同じ requestId の再送は前回の結果を返して二重に付けず、別の内容なら拒否する。before が古ければ競合を返す", async () => {
   const notes = notesDo();
   const note = await seed(notes);

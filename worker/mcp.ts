@@ -21,6 +21,7 @@ import {
   MEMO_MAX,
   NOTE_TEXT_MAX,
   NOTE_HOURS,
+  NOTE_POINTS,
   type TeamNote,
 } from "./team-notes";
 import { GOAL_HEADINGS, goalCheckItems } from "../web/goal-checks.js";
@@ -138,6 +139,10 @@ function view(note: TeamNote) {
     ...(note.memo ? { memo: note.memo } : {}),
     // 見積 h の案（#211）。採用後は人が選び直す・外す値。AI は読むだけ。
     ...(note.hours !== undefined ? { hours: note.hours } : {}),
+    // SP の案（#250）。採用後は人が選び直す・外す値。AI は読むだけ。
+    ...(note.points !== undefined ? { points: note.points } : {}),
+    // 体験の下書き（#251）。AI は読むだけ。
+    ...(note.experience ? { experience: note.experience } : {}),
   };
 }
 
@@ -149,6 +154,8 @@ function proposalView(p: TeamNote) {
     ...(p.pbi ? { pbi: p.pbi } : {}),
     ...(p.memo ? { memo: p.memo } : {}),
     ...(p.hours !== undefined ? { hours: p.hours } : {}),
+    ...(p.points !== undefined ? { points: p.points } : {}),
+    ...(p.experience ? { experience: p.experience } : {}),
   };
 }
 
@@ -165,6 +172,8 @@ const MESSAGES: Record<string, string> = {
   invalid_memo: `Why の下書き（memo）は ${MEMO_MAX} 文字までです。`,
   invalid_pbi: "pbi は関係する PBI の Issue 番号（1 以上の整数）です。",
   invalid_hours: `hours は見積 h の案で、${NOTE_HOURS.join(" / ")} のどれかです。`,
+  invalid_experience: `体験の下書き（experience）は ${MEMO_MAX} 文字までです。`,
+  invalid_points: `points は SP の案で、${NOTE_POINTS.join(" / ")} のどれかです。`,
   suggestion_unchanged: "after が今の本文と同じです。",
   suggestions_full:
     "この付箋には、人が採否を決めていない直し案がもう上限まであります。人が決めるのを待ってください。",
@@ -582,7 +591,7 @@ function server(env: McpEnv) {
       title: "付箋の一覧",
       description:
         "チームの付箋の一覧を返す。本文・済みかどうか・保留中の直し案・添付（採用待ち pending と残された kept）と、" +
-        "人の採用を待っている提案付箋（proposals）。人が付けた関係する PBI の Issue 番号（pbi、読むだけ）・人が書いた詳しいメモ（memo、読むだけ）・見積 h の案（hours、読むだけ）と、付箋から作った Issue（issue）も返す。済みの付箋の直し案は、人の画面には出ていない（済みを外すと出る）。 " +
+        "人の採用を待っている提案付箋（proposals）。人が付けた関係する PBI の Issue 番号（pbi、読むだけ）・人が書いた詳しいメモ（memo、読むだけ）・見積 h の案（hours、読むだけ）・SP の案（points、読むだけ）・体験の下書き（experience、読むだけ）と、付箋から作った Issue（issue）も返す。済みの付箋の直し案は、人の画面には出ていない（済みを外すと出る）。 " +
         DATA_NOTICE,
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -677,11 +686,13 @@ function server(env: McpEnv) {
       title: "提案付箋を出す",
       description:
         "新しい付箋を提案する。人が採用するまで通常の付箋には入らず、「AI の提案」の欄に出る。" +
-        "任意で、なぜ要るか（memo、Issue にするときの Why の下書き）と関係する PBI の Issue 番号（pbi）、タスクの見積 h の案（hours）を添えられる。" +
+        "任意で、なぜ要るか（memo、Issue にするときの Why の下書き）と関係する PBI の Issue 番号（pbi）、タスクの見積 h の案（hours）、PBI の SP の案（points）とユーザーに提供する体験の下書き（experience）を添えられる。" +
         "pbi は board_pbis が返す番号から選ぶ（推測で付けない。合うものが無ければ付けない）。" +
         "PBI のタスクを提案するときは、先に board_tasks で既存の子タスクを読み、同じ作業を重ねない。" +
         "hours は board_tasks で読める既存の子タスクの見積時間（estimateHours）を見本にして選ぶ。見本が無く大きさの見当が付かなければ付けない（推測で付けない）。担当者は添えない。" +
-        "人が採用すると付箋のメモ・関係する PBI・見積 h になり、Issue にする画面の Why・親 PBI・見積 h の初期値になる。人は画面で確かめて直す。 " +
+        "points は PBI を提案するときだけ、board_pbis の既存 PBI の SP（sp）を見本に選ぶ。見本が無く見当が付かなければ付けない（推測で付けない）。" +
+        "experience は PBI を提案するときだけ添える。`- [ ]` のチェックリストで書くと、ボードとレビューで ✓ / □ になる。" +
+        "人が採用すると付箋のメモ・関係する PBI・見積 h・SP・体験の下書きになり、Issue にする画面の Why・親 PBI・見積 h・Story points・ユーザーに提供する体験の初期値になる。人は画面で確かめて直す。 " +
         REQUEST_ID_NOTICE +
         " " +
         DATA_NOTICE,
@@ -713,6 +724,19 @@ function server(env: McpEnv) {
           .describe(
             `タスクの見積 h の案（任意。${NOTE_HOURS.join(" / ")} のどれか。board_tasks の既存の見積を見本にし、推測で付けない）`,
           ),
+        points: z
+          .literal([...NOTE_POINTS])
+          .optional()
+          .describe(
+            `PBI の SP の案（任意。${NOTE_POINTS.join(" / ")} のどれか。board_pbis の既存 PBI の SP を見本にし、見本が無く見当が付かなければ付けない。推測で付けない）`,
+          ),
+        experience: z
+          .string()
+          .max(MEMO_MAX)
+          .optional()
+          .describe(
+            `ユーザーに提供する体験の下書き（任意、${MEMO_MAX} 文字まで、複数行可）。PBI を提案するときだけ添える。\`- [ ]\` のチェックリストで書くと、ボードとレビューで ✓ / □ になる`,
+          ),
       }),
       annotations: {
         readOnlyHint: false,
@@ -721,8 +745,8 @@ function server(env: McpEnv) {
         openWorldHint: false,
       },
     },
-    // memo / pbi / hours が無ければ本文に入れない（以前の requestId の再送と同じ本文になる）。
-    ({ requestId, text, memo, pbi, hours }) =>
+    // memo / pbi / hours / points / experience が無ければ本文に入れない（以前の requestId の再送と同じ本文になる）。
+    ({ requestId, text, memo, pbi, hours, points, experience }) =>
       write(env, {
         requestId,
         op: "propose",
@@ -730,6 +754,8 @@ function server(env: McpEnv) {
         ...(memo !== undefined ? { memo } : {}),
         ...(pbi !== undefined ? { pbi } : {}),
         ...(hours !== undefined ? { hours } : {}),
+        ...(points !== undefined ? { points } : {}),
+        ...(experience !== undefined ? { experience } : {}),
       }),
   );
   mcp.registerTool(
