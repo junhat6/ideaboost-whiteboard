@@ -14,6 +14,7 @@ import {
   restoreNotes,
   reviewHtml,
   reviewMarkdown,
+  reviewCut,
   reviewModel,
   savedNotesKey,
   storeNotes,
@@ -1399,4 +1400,126 @@ test("reflection image draws both written fields, only the recorded sections and
   ).markup;
   assert.match(none, /data-reflection-record="stalls"/);
   assert.match(none, /data-reflection-record-line="">なし</);
+});
+
+// 平均に収まる線（#221）: ボードの線（#219）と同じ数え方で PBI 一覧の上から足し、線より上の完了件数を添える。
+// 目安はレビュー中の Sprint より前の Sprint だけで出し、断定できないときは線も文も出さない。
+test("review cut marks the last PBI within the average of earlier sprints and counts what finished above it", () => {
+  const sprint = (n: number, velocity: number, unpointed = 0) => ({
+    number: n,
+    title: `Sprint ${n}`,
+    velocity,
+    pbis: 3,
+    unpointed,
+  });
+  const lanes = [
+    lane("p0", 1, { status: "完了" }),
+    lane("p1", 2, { status: "完了" }),
+    lane("p2", 3, { status: "見送り" }),
+    lane("p3", 4),
+    lane("p4", 5, { status: "完了", state: "CLOSED" }),
+    lane("p5", 6),
+    lane("p6", 7),
+  ];
+  const sp: Record<string, number | null> = {
+    p0: 3,
+    p1: 5,
+    p2: 8,
+    p3: 2,
+    p4: 1,
+    p5: 8,
+    p6: 2,
+  };
+  const model = (values = sp) =>
+    reviewModel({
+      lanes,
+      tasks: [],
+      points: (l: any) => values[l.id],
+      goal,
+      sprint: "Sprint 10",
+    });
+  const m = model();
+  // Sprint 10（レビュー中・終わった扱い）の 40 SP は目安に入れない: (12 + 13 + 15) / 3 = 13.3。
+  const notes = {
+    reviewing: "Sprint 10",
+    velocity: {
+      state: "ok",
+      sprints: [sprint(10, 40), sprint(9, 12), sprint(8, 13), sprint(7, 15)],
+    },
+  };
+  // 見送りは足さない: 3 + 5 + 2 + 1 = 11 ≤ 13.3、次の 8 で超える → #5 の下。Close 済みも足す。
+  const cut = reviewCut(m, notes);
+  assert.deepEqual(
+    cut && {
+      id: cut.id,
+      number: cut.number,
+      index: cut.index,
+      total: cut.total,
+      count: cut.count,
+      done: cut.done,
+    },
+    { id: "p4", number: 5, index: 4, total: 11, count: 4, done: 3 },
+  );
+  const line =
+    "平均に収まる線: 直近 3 Sprint の平均 13.3 SP に収まるのは #5 まで（計 11 SP）・そのうち完了 3/4件（今の並び順と SP で数えた位置）";
+  assert.ok(reviewMarkdown(m, { cut }).includes(`- ${line}\n`));
+  assert.ok(reviewHtml(m, { cut }).includes(`<li>${line}</li>`));
+  assert.ok(!reviewMarkdown(m).includes("平均に収まる線"));
+  const image = pbiTableImageSvg(m, cut);
+  assert.match(image.markup, /data-pbi-cut="4"/);
+  assert.match(
+    image.markup,
+    /data-pbi-cut-text="">平均に収まる線: 直近 3 Sprint/,
+  );
+  assert.equal(image.height, pbiTableImageSvg(m).height + 34);
+
+  // 平均の Sprint に SP 未設定がある → 前回（9 SP）を目安にする: 3 + 5 = 8 ≤ 9。
+  const fallback = reviewCut(m, {
+    reviewing: "Sprint 10",
+    velocity: { state: "ok", sprints: [sprint(9, 9), sprint(8, 13, 1)] },
+  });
+  assert.equal(fallback?.id, "p1");
+  assert.equal(fallback?.target.label, "前回のベロシティ");
+
+  // 断定できないときは出さない。
+  const none = (values: Record<string, number | null>, v = notes) =>
+    reviewCut(model(values), v);
+  assert.equal(none({ ...sp, p1: null }), null, "途中の SP 未設定");
+  const { p1: _p1, ...unknown } = sp;
+  assert.equal(none(unknown), null, "途中の SP を確かめられない");
+  assert.equal(none({ ...sp, p0: 20 }), null, "最初の 1 件で超える");
+  assert.equal(
+    none(sp, {
+      reviewing: "",
+      velocity: { state: "ok", sprints: [sprint(9, 40), sprint(8, 40)] },
+    }),
+    null,
+    "全部が収まる",
+  );
+  assert.equal(
+    none(sp, {
+      reviewing: "",
+      velocity: { state: "ok", sprints: [sprint(9, 12, 1)] },
+    }),
+    null,
+    "目安を断定できない",
+  );
+  assert.equal(
+    none(sp, { reviewing: "", velocity: { state: "loading", sprints: [] } }),
+    null,
+    "読み込み中",
+  );
+  // Task 行は足さない（SP を持たないので、足すと途中で止まってしまう）。
+  const withTask = reviewModel({
+    lanes: [
+      lane("p0", 1),
+      lane("t9", 9, { type: "Task" }),
+      lane("p1", 2),
+      lane("p2", 3),
+    ],
+    tasks: [],
+    points: (l: any) => ({ p0: 3, p1: 5, p2: 8 })[l.id as string],
+    goal,
+  });
+  assert.equal(reviewCut(withTask, notes)?.id, "p1");
 });

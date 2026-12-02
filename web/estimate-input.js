@@ -152,3 +152,24 @@ export function velocityCut(lanes, points, target) {
   }
   return { state: "short", count: list.length, total: round(total) };
 }
+
+// 線の目安（#219・#221）。直近 Sprint の平均（SP 未設定の Sprint を含まないとき）、出せなければ
+// 前回のベロシティ（SP 未設定が無いとき）。どちらも断定できなければ null（線を引かない）。
+// sprints は /api/velocity の新しい順。ボードの線とレビュー用まとめの線が同じ選び方をするため 1 つにする。
+/** @param {any[]} sprints */
+export function velocityTarget(sprints) {
+  const list = Array.isArray(sprints) ? sprints : [];
+  const average = averageVelocity(list);
+  if (average?.state === "ok" && !average.unpointed)
+    return {
+      value: average.average,
+      label: `直近 ${average.count} Sprint の平均`,
+    };
+  const last = list[0];
+  return last &&
+    typeof last.velocity === "number" &&
+    Number.isFinite(last.velocity) &&
+    !last.unpointed
+    ? { value: last.velocity, label: "前回のベロシティ" }
+    : null;
+}

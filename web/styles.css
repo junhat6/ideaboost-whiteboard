@@ -3539,6 +3539,18 @@ input[type="checkbox"] {
   width: 160px;
   overflow-wrap: anywhere;
 }
+/* 平均に収まる線（#221）: ボードの線（#219）と同じ 2px の accent 点線を、収まる最後の PBI 行の下辺に引き、
+   文は表の直下に置く（表の中に札を置くと次の行の題を隠すため）。 */
+.review-table tr.review-cut td {
+  border-bottom: 2px dashed var(--accent);
+}
+.sprint-review-dialog .review-cut-text {
+  margin: 6px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
 .sprint-review-dialog .review-unset {
   color: var(--muted);
 }

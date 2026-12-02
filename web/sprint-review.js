@@ -13,6 +13,9 @@
 // Sprint の目標（#122）は現在 Sprint の milestone の説明（#119 と同じ原文）を写すだけで、要約・推測はしない。
 // デモゴール（#185）は PBI 本文に体験と受け入れ条件の両方の見出しがあれば両方を小見出し付きで並べ、
 // 受け入れ条件のチェック（- [x] / - [ ]）は ✓ / □ で Markdown・画面・画像にそろえる。
+// 平均に収まる線（#221）はボードの線（#219）と同じ velocityCut と目安で、PBI 一覧の画面・コピー・画像に出す。
+
+import { velocityCut, velocityTarget } from "./estimate-input.js";
 
 // 体験に当たる見出しと受け入れ条件に当たる見出し（ボードの goal() と同じ名前。優先順もそろえる）。
 const EXPERIENCE_HEADINGS = [
@@ -130,6 +133,8 @@ export function reviewModel({
     return {
       id: lane.id,
       number: lane.number ?? null,
+      // 平均に収まる線（#221）はボードと同じく PBI 行だけを足す。
+      type: lane.type ?? null,
       title: lane.title,
       url: lane.url || "",
       // PBI 自身の担当者（ボードの PBI 行と同じ）。読めていない（配列が無い）なら null で、未割り当てと断定しない。
@@ -553,6 +558,7 @@ export function reviewMarkdown(
     history = [],
     reflection = {},
     carried = null,
+    cut = null,
   } = {},
 ) {
   const out = [`## ${heading(m)}`, ""];
@@ -560,6 +566,7 @@ export function reviewMarkdown(
   out.push(
     `- PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）`,
     `- 計画: ${plannedText(m)}`,
+    ...(cut ? [`- ${CUT_LABEL}: ${cutText(cut)}（${CUT_NOTE}）`] : []),
     `- 今回のベロシティ（完了した PBI の SP）: ${spTotal(m, m.completedSp)}`,
     `- 前回のベロシティ: ${previous.trim() ? `${previous.trim()} SP` : "（記入）"}`,
     ...(trend ? [`- これまでのベロシティ: ${trend}`] : []),
@@ -687,6 +694,7 @@ export function reviewHtml(
     history = [],
     reflection = {},
     carried = null,
+    cut = null,
   } = {},
 ) {
   const trend = trendText(history);
@@ -751,7 +759,7 @@ export function reviewHtml(
       return `<h4>${escHtml(label)}</h4><p>${text ? lines(text) : "（記入）"}</p>`;
     },
   ).join("")}`;
-  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li><li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（${escHtml(addedHow(m.added))}）: ${escHtml(addedText(m.added))}</li>` : ""}${m.left ? `<li>${LEFT_LABEL}（${escHtml(leftHow(m.left))}）: ${escHtml(leftText(m.left))}</li>` : ""}</ul>${hasSprintGoal(m) ? `<h3>${SPRINT_GOAL_LABEL}</h3><p>${m.sprintGoal ? lines(m.sprintGoal) : `（${SPRINT_GOAL_UNSET}）`}</p>` : ""}<h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
+  return `<h2>${escHtml(heading(m))}</h2><ul><li>PBI: ${m.pbis.length}件（完了 ${m.donePbis}件）</li><li>計画: ${escHtml(plannedText(m))}</li>${cut ? `<li>${CUT_LABEL}: ${escHtml(`${cutText(cut)}（${CUT_NOTE}）`)}</li>` : ""}<li>今回のベロシティ: ${escHtml(spTotal(m, m.completedSp))}</li><li>前回のベロシティ: ${previous.trim() ? `${escHtml(previous.trim())} SP` : "（記入）"}</li>${trend ? `<li>これまでのベロシティ: ${escHtml(trend)}</li>` : ""}${m.added ? `<li>${ADDED_LABEL}（${escHtml(addedHow(m.added))}）: ${escHtml(addedText(m.added))}</li>` : ""}${m.left ? `<li>${LEFT_LABEL}（${escHtml(leftHow(m.left))}）: ${escHtml(leftText(m.left))}</li>` : ""}</ul>${hasSprintGoal(m) ? `<h3>${SPRINT_GOAL_LABEL}</h3><p>${m.sprintGoal ? lines(m.sprintGoal) : `（${SPRINT_GOAL_UNSET}）`}</p>` : ""}<h3>PBI 一覧</h3><table border="1"><thead><tr>${tableHeads(
     m,
   )
     .map((h) => `<th>${escHtml(h)}</th>`)
@@ -1092,6 +1100,8 @@ export function renderReview(root, m, notes) {
       : []),
     el("h3", {}, "PBI 一覧"),
     table,
+    // 平均に収まる線（#221）。ベロシティが届いてから renderCut が埋める。
+    el("p", { id: "review-cut", class: "review-cut-text", hidden: true }),
     el("h3", {}, "デモゴールと受け入れ基準"),
     goals,
     el("h3", {}, `残ったタスク（${m.remainingTasks}件）`),
@@ -1142,6 +1152,72 @@ function lastSprint(notes) {
   const reviewing = notes.reviewing || "";
   const index = sprints.findIndex((s) => reviewing && s.title === reviewing);
   return sprints[index + 1] || null;
+}
+
+// 平均に収まる線（#221）。スライドの「PBI 一覧と SP」で、いつもの量の内側がどこまでで、その内側を
+// どれだけ終えたかを、人が数え直さずに言えるようにする。ボードの線（#219）と同じ velocityCut と目安
+// （平均→前回）で、表の PBI（ボードで表示中の順）を上から足す。Close 済みも足し、見送り/取消・Task 行は
+// 足さない。目安はレビュー中の Sprint より前に終わった Sprint から出す（前回のベロシティと同じ選び方。
+// 終わった Sprint を開いたとき、その Sprint 自身の結果で線を引かない）。
+// 途中に SP 未設定・確かめられない PBI がある・全部が収まる・最初の 1 件で超える・目安を断定できない
+// ときは null（線も文も出さない）。計画時点の記録ではなく、今の並び順と SP で数えた位置。
+export const CUT_LABEL = "平均に収まる線";
+export const CUT_NOTE = "今の並び順と SP で数えた位置";
+/**
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {{reviewing?: string, velocity: {state: string, sprints?: any[]}}} notes
+ * @returns {{id: string, number: number|null, index: number, total: number,
+ *   target: {value: number, label: string}, count: number, done: number}|null}
+ */
+export function reviewCut(m, notes) {
+  const { state, sprints = [] } = notes?.velocity || {};
+  if (state !== "ok" || !m?.pbis?.length) return null;
+  const reviewing = notes.reviewing || "";
+  const index = sprints.findIndex((s) => reviewing && s.title === reviewing);
+  const target = velocityTarget(sprints.slice(index + 1));
+  if (!target) return null;
+  const points = new Map();
+  // 確かめられない SP は入れない（velocityCut が "unknown" で止める）。未設定は null で入れる。
+  for (const p of m.pbis) if (!p.spUnknown) points.set(p.id, p.sp);
+  const counted = (p) => p.type === "PBI" && !p.canceled;
+  const cut = velocityCut(
+    m.pbis.map((p) => ({ id: p.id, skip: !counted(p) })),
+    points,
+    target.value,
+  );
+  if (!cut || cut.state !== "ok" || !cut.count) return null;
+  const last = m.pbis[cut.count - 1],
+    above = m.pbis.slice(0, cut.count).filter(counted);
+  return {
+    id: last.id,
+    number: last.number,
+    index: cut.count - 1,
+    total: cut.total,
+    target,
+    count: above.length,
+    done: above.filter((p) => p.done).length,
+  };
+}
+/** @param {NonNullable<ReturnType<typeof reviewCut>>} c */
+export function cutText(c) {
+  return `${c.target.label} ${c.target.value} SP に収まるのは ${ref(c.number)} まで（計 ${c.total} SP）・そのうち完了 ${c.done}/${c.count}件`;
+}
+/**
+ * 画面の PBI 一覧に線と文を付け替える（ベロシティが届いたら呼ぶ）。表は作り直さない。
+ * @param {HTMLElement} root renderReview と同じ root
+ * @param {ReturnType<typeof reviewCut>} cut
+ */
+export function renderCut(root, cut) {
+  for (const row of root.querySelectorAll(".review-table tr.review-cut"))
+    row.classList.remove("review-cut");
+  const line = root.querySelector("#review-cut");
+  if (!line) return;
+  const row = cut
+    ? root.querySelector(`[data-review-pbi="${CSS.escape(cut.id)}"]`)
+    : null;
+  line.hidden = !row;
+  line.textContent = row ? `${CUT_LABEL}: ${cutText(cut)}（${CUT_NOTE}）` : "";
+  row?.classList.add("review-cut");
 }
 
 /**
@@ -1707,6 +1783,8 @@ export function velocityImageSvg(m, notes) {
 // 題が長い行は「…」で切り、表を画像の外へはみ出させない。白地の明るい配色（ボード画像と同じ）。
 export const PBI_TABLE_IMAGE_WIDTH = 1200;
 const pbiTablePalette = { done: "#1f7a4d", canceled: "#7b8290" };
+// 線の色はボードの線と同じ accent（ベロシティ画像の今回の棒と同じ青）。
+const cutColor = "#3159c9";
 // 画像の「状態」は発表で読み上げる 3 択（完了・未完・見送り）。見送りは計画にも合計にも数えない。
 const doneText = (p) => (p.done ? "完了" : p.canceled ? "見送り" : "未完");
 
@@ -1714,7 +1792,7 @@ const doneText = (p) => (p.done ? "完了" : p.canceled ? "見送り" : "未完"
  * @param {ReturnType<typeof reviewModel>} m
  * @returns {{markup: string, width: number, height: number}}
  */
-export function pbiTableImageSvg(m) {
+export function pbiTableImageSvg(m, cut = null) {
   const W = PBI_TABLE_IMAGE_WIDTH,
     pad = 32,
     top = 112,
@@ -1725,7 +1803,7 @@ export function pbiTableImageSvg(m) {
     stateWidth = 130,
     titleWidth = W - pad * 2 - numberWidth - spWidth - stateWidth,
     tableBottom = top + headHeight + rowHeight * m.pbis.length,
-    H = tableBottom + 108;
+    H = tableBottom + 108 + (cut ? 34 : 0);
   const x = {
     number: pad,
     title: pad + numberWidth,
@@ -1830,12 +1908,30 @@ export function pbiTableImageSvg(m) {
       ' data-pbi-total=""',
     ),
   );
+  // 平均に収まる線（#221）: 収まる最後の PBI 行の下辺に、ボードと同じ accent の点線を引き、文は合計の下に置く
+  // （表の中に札を置くと次の行の題を隠すため）。
+  if (cut && cut.index >= 0 && cut.index < m.pbis.length) {
+    const y = top + headHeight + rowHeight * (cut.index + 1);
+    out.push(
+      `<line x1="${pad}" x2="${W - pad}" y1="${y}" y2="${y}" stroke="${cutColor}" stroke-width="3" stroke-dasharray="10 6" data-pbi-cut="${cut.index}"/>`,
+      text(
+        pad,
+        tableBottom + 80,
+        16,
+        700,
+        cutColor,
+        fit(`${CUT_LABEL}: ${cutText(cut)}（${CUT_NOTE}）`, W - pad * 2, 16)
+          .line,
+        ' data-pbi-cut-text=""',
+      ),
+    );
+  }
   const note = spNotes(m);
   if (note)
     out.push(
       text(
         pad,
-        tableBottom + 80,
+        tableBottom + 80 + (cut ? 34 : 0),
         15,
         400,
         boardPalette.muted,

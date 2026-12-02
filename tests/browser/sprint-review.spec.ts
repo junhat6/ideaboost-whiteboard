@@ -1442,3 +1442,73 @@ test("save-all writes the seven slide images in slide order and names what it sk
   await expect(status).not.toContainText("保存しました");
   expect(f.posts()).toBe(before);
 });
+
+// 平均に収まる線（#221）: ボードの線（#219）と同じ PBI の下に、まとめの PBI 一覧でも点線と文を出し、
+// コピーにも 1 行で載せる。ベロシティが読めないときは出さない。GitHub へは書かない。
+test("review PBI list marks the same average-velocity cut as the board and copies it", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  const sprint = (n: number, velocity: number) => ({
+    number: n,
+    title: `Sprint ${n}`,
+    startAt: "2026-10-13T15:00:00.000Z",
+    endAt: "2026-10-20T15:00:00.000Z",
+    velocity,
+    pbis: 3,
+    unpointed: 0,
+  });
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: 5, 3: 2, 4: 1, 5: 8, 6: 2 },
+  };
+  f.velocity.json = {
+    ok: true,
+    sprints: [sprint(9, 12), sprint(8, 13), sprint(7, 15)],
+    checkedAt: "2026-10-26T00:00:00Z",
+  };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await expect(
+    page.locator('#board .board-row.velocity-cut [data-pbi-row="p3"]'),
+  ).toHaveCount(1);
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  // 3 + 5 + 2 + 1 = 11 ≤ 13.3 → ボードと同じ 4 件目（p3）の下。
+  await expect(dialog.locator("tr.review-cut")).toHaveCount(1);
+  await expect(
+    dialog.locator('tr.review-cut[data-review-pbi="p3"]'),
+  ).toHaveCount(1);
+  const line = dialog.locator("#review-cut");
+  await expect(line).toBeVisible();
+  await expect(line).toContainText(
+    "平均に収まる線: 直近 3 Sprint の平均 13.3 SP に収まるのは #",
+  );
+  await expect(line).toContainText("（計 11 SP）・そのうち完了");
+  const text = (await line.textContent()) || "";
+  await dialog.locator("#sprint-review-copy").click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "コピーしました",
+  );
+  const markdown = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return (await item.getType("text/plain")).text();
+  });
+  expect(markdown).toContain(`- ${text}\n`);
+  await page.keyboard.press("Escape");
+
+  // ベロシティが読めないときは線も文も出さない。
+  f.velocity.status = 503;
+  f.velocity.json = { ok: false, error: "story_points_unavailable" };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openReview(page);
+  await expect(dialog.locator("#review-previous-hint")).toHaveText(
+    "取得できません（手入力）",
+  );
+  await expect(dialog.locator("tr.review-cut")).toHaveCount(0);
+  await expect(dialog.locator("#review-cut")).toBeHidden();
+  expect(f.posts()).toBe(before);
+});
