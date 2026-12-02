@@ -194,3 +194,94 @@ test("PBI picker adds the recent 3-sprint average velocity and never asserts unr
   await expect(velocity).toHaveText("前回のベロシティ 12 SP（Sprint 9）（+9）");
   await expect(average).toHaveCount(0);
 });
+
+// 平均に収まる線（#216）: 共有手動順の上から SP を足し、平均に収まる最後の PBI の下に線を引き、
+// 「上位 N 件にする」で上位から自動で選ぶ下書きをその件数にする（GitHub へは書かない）。
+// 未設定の PBI があればそこから先を断定せず、平均が出せなければ前回のベロシティを目安にする。
+test("PBI picker draws the average-velocity cut line and selects the top N up to it", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: 5, 3: 2, 4: 1, 5: 8, 6: 2 },
+  };
+  const sprint = (n: number, velocity: number) => ({
+    number: n,
+    title: `Sprint ${n}`,
+    startAt: "2026-10-13T15:00:00.000Z",
+    endAt: "2026-10-20T15:00:00.000Z",
+    velocity,
+    pbis: 3,
+    unpointed: 0,
+  });
+  const serve = (sprints: unknown[]) => {
+    f.velocity.json = { ok: true, sprints, checkedAt: "2026-10-26T00:00:00Z" };
+  };
+  serve([sprint(9, 12), sprint(8, 13), sprint(7, 15)]);
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const before = f.posts();
+  const picker = page.locator("#pbi-picker");
+  await openPicker(page);
+  const cut = picker.locator("[data-plan-cut]");
+  // 3 + 5 + 2 + 1 = 11 ≤ 13.3、次の 8 で超える。
+  await expect(cut).toContainText(
+    "上から 4 件（計 11 SP）が直近 3 Sprint の平均 13.3 SP に収まります",
+  );
+  const line = picker.locator(".pbi-option.velocity-cut");
+  await expect(line).toHaveCount(1);
+  await expect(line.locator('[data-select-pbi="p3"]')).toHaveCount(1);
+  await expect(line).toHaveAttribute("data-cut-label", "ここまで 計 11 SP");
+  // 線は色だけでなく文字でも示し、点線は次の候補に重ならない。
+  const [lineBox, nextBox] = await Promise.all([
+    line.boundingBox(),
+    picker
+      .locator('[data-select-pbi="p4"]')
+      .locator("xpath=ancestor::label")
+      .boundingBox(),
+  ]);
+  expect(lineBox!.y + lineBox!.height).toBeLessThanOrEqual(nextBox!.y + 1);
+
+  const apply = cut.getByRole("button", { name: "上位 4 件にする" });
+  await apply.click();
+  await expect(picker.locator("#pbi-mode-top")).toBeChecked();
+  await expect(picker.locator("#pbi-top-count")).toHaveValue("4");
+  await expect(picker.locator("#pbi-top-count")).toBeFocused();
+  await expect(picker.locator("#pbi-selection-count")).toHaveText("4 PBI");
+  await expect(picker.locator("[data-plan-total]")).toHaveText(
+    "選択中 計 11 SP",
+  );
+  await expect(
+    cut.getByRole("button", { name: "上位 4 件にする" }),
+  ).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+  expect(f.posts()).toBe(before);
+
+  // 途中に SP 未設定の PBI があれば、そこから先に線を引かない。
+  (f.board as any).storyPoints = {
+    values: { 1: 3, 2: null, 3: 2, 4: 1, 5: 8, 6: 2 },
+  };
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openPicker(page);
+  await expect(cut).toHaveText(
+    "#2 の SP が未設定のため、直近 3 Sprint の平均 13.3 SP に収まる位置を出せません（上から 1 件で計 3 SP）",
+  );
+  await expect(cut.getByRole("button")).toHaveCount(0);
+  await expect(picker.locator(".velocity-cut")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // 平均が出せない（終わった Sprint が 1 つ）なら前回のベロシティを目安にする。最初の PBI だけで超える場合も文で出す。
+  (f.board as any).storyPoints = {
+    values: { 1: 13, 2: 5, 3: 2, 4: 1, 5: 8, 6: 2 },
+  };
+  serve([sprint(9, 12)]);
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await openPicker(page);
+  await expect(cut).toHaveText(
+    "最初の #1（13 SP）だけで前回のベロシティ 12 SP を超えます",
+  );
+  await expect(picker.locator(".velocity-cut")).toHaveCount(0);
+});
