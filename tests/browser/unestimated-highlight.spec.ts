@@ -801,7 +801,14 @@ test("Uの強調で受け入れ条件 未記入のPBIのDemo goal欄だけに静
     goalCell(1)
       .locator(".goal-text")
       .evaluate((n) => JSON.stringify(n.getBoundingClientRect()));
-  const before = await rect();
+  // 再描画の途中に測ると 0 の矩形を拾うため（昇格 PR #245 の CI で一度起きた）、
+  // 幅を持ち、続けて測っても同じになるまで待ってから基準にする。
+  let before = "";
+  await expect(async () => {
+    before = await rect();
+    expect(JSON.parse(before).width).toBeGreaterThan(0);
+    expect(await rect()).toEqual(before);
+  }).toPass();
   const posts = f.posts();
   await shortcut(page);
   await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
