@@ -25,6 +25,7 @@
 - port は worktree ごとに分離済み（`npm run worktree:ports`）。固定 port を書かない
 - typecheck が依存の不在（Cannot find module）で落ちたら worktree の node_modules が古いので `npm ci`。prettier は変更したファイルだけに掛ける（ディレクトリに掛けると無関係な差分が出る）
 - 実 GitHub への書き込み・本番 deploy を手元から行わない
+- push・PR の前に `git diff origin/develop --stat` を見て、触っていないファイルの差分（特に削除）が無いか確かめる。古い手元のファイルで上書きすると、間に入った他の周回の変更を黙って消す（#247: #241 が #239 の `board_comments` を消した）
 
 ## 4. 閉じる
 - commit 本文に `Loop: finish`・`Risk: R0|R1|R2`・`Closes #N`。`git rebase origin/develop` してから develop へ push（force push しない）
