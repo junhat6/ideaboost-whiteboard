@@ -46,6 +46,9 @@ export function fixture({
   closeFailure = false,
   closeUncertain = false,
   closeReadbackReason = null,
+  // 再開（#253）の既知失敗・結果不明。
+  reopenFailure = false,
+  reopenUncertain = false,
   milestones = null,
   commentTotals = null,
   createdAts = null,
@@ -248,13 +251,19 @@ export function fixture({
       const target = url.endsWith("/1") ? parent : issue;
       if (body.state === "closed" && closeFailure)
         return Response.json({ message: "Close denied" }, { status: 403 });
+      if (body.state === "open" && reopenFailure)
+        return Response.json({ message: "Reopen denied" }, { status: 403 });
       Object.assign(target, body);
       if (body.state) target.state = body.state.toUpperCase();
       if (body.state_reason)
         target.stateReason =
           closeReadbackReason ?? body.state_reason.toUpperCase();
+      // GitHub は開き直した Issue の state_reason を reopened にする。
+      if (body.state === "open") target.stateReason = "REOPENED";
       if (body.state === "closed" && closeUncertain)
         throw Error("Close response lost");
+      if (body.state === "open" && reopenUncertain)
+        throw Error("Reopen response lost");
       target.updatedAt = "2026-10-26T00:00:01Z";
       if (networkPatch) throw Error("connection lost");
       return Response.json(issue);
