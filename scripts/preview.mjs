@@ -67,6 +67,7 @@ const teamNotesSample = JSON.stringify({
   proposals: [
     sampleNote("当日の受付係を決める", 100, {
       proposal: true,
+      hours: 1,
       memo: "受付が決まっていないと、開場の 10 分前に人が足りなくなる。\n去年は受付が 1 人で列が伸びた。",
     }),
   ],

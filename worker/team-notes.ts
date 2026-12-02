@@ -47,6 +47,11 @@ export interface TeamNote {
   pbi?: number;
   /** 人が書く詳しいメモ（ADR 021）。一言とは別の複数行。AI は書き換えない（提案付箋に Why の下書きを添えられるだけで、人の採用で付箋のメモになる、#117）。 */
   memo?: string;
+  /**
+   * 見積 h の案（#211）。AI が提案付箋に添え、人の採用で付箋の値になる。人は付箋の上で選び直す・外せる。
+   * 付箋から Task を作る画面の見積 h の初期値になるだけで、人が確定するまで GitHub へは書かない。
+   */
+  hours?: number;
 }
 export interface NoteIssueLink {
   number: number;
@@ -81,6 +86,8 @@ export const ATTACHMENT_TEXT_MAX = 2000;
 export const ATTACHMENT_URL_MAX = 2000;
 export const ATTACHMENT_LABEL_MAX = 100;
 export const MEMO_MAX = 2000;
+/** 見積 h の案に使える値。Task を作る画面（web/task-plan.js）の見積 h の選択肢と同じ。 */
+export const NOTE_HOURS = [0.5, 1, 2, 3, 4, 5, 6, 8, 12] as const;
 const REMOVED_KEEP = 50;
 const REQUESTS_KEEP = 500;
 const BODY_MAX = 16000;
@@ -151,6 +158,10 @@ export function normalizeAttachmentUrl(value: unknown): string | null {
 /** 関係する PBI の番号。正の安全な整数だけ。 */
 const validPbi = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 1;
+/** 見積 h の案。NOTE_HOURS のどれかだけ（文字列や 7 などは拒否）。 */
+export const validHours = (value: unknown): value is number =>
+  typeof value === "number" &&
+  (NOTE_HOURS as readonly number[]).includes(value);
 
 type Op =
   | { op: "create"; texts: string[]; pbi?: number }
@@ -170,13 +181,16 @@ type Op =
       label?: string;
     }
   // AI は Why の下書き（memo）と関係する PBI を添えられる。人が採用するまで通常の付箋にならない。
-  | { op: "propose"; text: string; memo?: string; pbi?: number }
+  // 見積 h の案（hours）も添えられる（#211）。
+  | { op: "propose"; text: string; memo?: string; pbi?: number; hours?: number }
   // 人だけ: 付箋から作った Issue を結び付け、済みにする（ADR 019）。
   | { op: "issue"; id: string; number: number; url: string }
   // 人だけ: 関係する PBI の付け替え・外し（null）。rev で競合を検出する（ADR 020）。
   | { op: "pbi"; id: string; rev: number; pbi: number | null }
   // 人だけ: 詳しいメモを書く・消す（空文字）。rev で競合を検出する（ADR 021）。
-  | { op: "memo"; id: string; rev: number; memo: string };
+  | { op: "memo"; id: string; rev: number; memo: string }
+  // 人だけ: 見積 h の案の選び直し・外し（null）。rev で競合を検出する（#211）。
+  | { op: "hours"; id: string; rev: number; hours: number | null };
 
 /** AI（Worker の内部の入口）だけが使える op。それ以外は人だけ。 */
 export const AI_OPS = new Set(["suggest", "attach", "propose"]);
@@ -280,6 +294,15 @@ export function parseOp(data: unknown): Op | string {
         rev: rev as number,
         pbi: d.pbi as number | null,
       };
+    case "hours":
+      if (!validId || !validRev) return "invalid_fields";
+      if (d.hours !== null && !validHours(d.hours)) return "invalid_hours";
+      return {
+        op: "hours",
+        id: d.id as string,
+        rev: rev as number,
+        hours: d.hours as number | null,
+      };
     case "memo": {
       if (!validId || !validRev) return "invalid_fields";
       const memo = normalizeMemo(d.memo);
@@ -295,12 +318,14 @@ export function parseOp(data: unknown): Op | string {
         if (memo === null) return "invalid_memo";
       }
       if (d.pbi !== undefined && !validPbi(d.pbi)) return "invalid_pbi";
+      if (d.hours !== undefined && !validHours(d.hours)) return "invalid_hours";
       return {
         op: "propose",
         text,
         // 空のメモは付けない（無いのと同じ）。
         ...(memo ? { memo } : {}),
         ...(d.pbi !== undefined ? { pbi: d.pbi as number } : {}),
+        ...(d.hours !== undefined ? { hours: d.hours as number } : {}),
       };
     }
     default:
@@ -437,9 +462,10 @@ export class TeamNotesStore {
           createdAt: at,
           updatedAt: at,
           proposal: true,
-          // 採用すると、そのまま付箋の pbi / memo になり、Issue 化の初期値になる（ADR 020・021）。
+          // 採用すると、そのまま付箋の pbi / memo / hours になり、Issue 化の初期値になる（ADR 020・021、#211）。
           ...(op.pbi !== undefined ? { pbi: op.pbi } : {}),
           ...(op.memo ? { memo: op.memo } : {}),
+          ...(op.hours !== undefined ? { hours: op.hours } : {}),
         };
         changed.push(note);
         next.proposals!.unshift(note.id);
@@ -620,7 +646,8 @@ export class TeamNotesStore {
       op.op === "remove" ||
       op.op === "restore" ||
       op.op === "pbi" ||
-      op.op === "memo"
+      op.op === "memo" ||
+      op.op === "hours"
     ) {
       const current = await this.storage.get<TeamNote>("note:" + op.id);
       const isRemoved = meta.removed.includes(op.id);
@@ -645,6 +672,10 @@ export class TeamNotesStore {
         if (op.op === "pbi") {
           if (op.pbi === null) delete note.pbi;
           else note.pbi = op.pbi;
+        }
+        if (op.op === "hours") {
+          if (op.hours === null) delete note.hours;
+          else note.hours = op.hours;
         }
         if (op.op === "done") note.done = op.done;
         if (op.op === "remove") {

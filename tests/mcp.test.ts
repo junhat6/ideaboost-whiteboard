@@ -305,6 +305,34 @@ test("note_propose は任意の Why の下書きと関係する PBI を運び、
   assert.equal((await listed(notes)).proposals.length, 2);
 });
 
+test("note_propose は任意の見積 h の案（hours）を運び、notes_list で返す。選択肢に無い値は付箋を作らない（#211）", async () => {
+  const notes = notesDo();
+  const drafted = await call(notes, "note_propose", {
+    requestId: requestId(),
+    text: "受付表を作る",
+    pbi: 7,
+    hours: 0.5,
+  });
+  assert.equal(drafted.isError, false);
+  assert.equal(drafted.data.proposal.hours, 0.5);
+  const posts = notes.seen.filter((x) => x.method === "POST");
+  assert.equal(posts[0].body.hours, 0.5);
+  for (const hours of [0, 7, 13, "2", null]) {
+    const r = await call(notes, "note_propose", {
+      requestId: requestId(),
+      text: "不正",
+      hours,
+    });
+    assert.ok(r.error || r.isError, String(hours));
+  }
+  assert.equal(notes.seen.filter((x) => x.method === "POST").length, 1);
+  const list = await call(notes, "notes_list", {});
+  assert.deepEqual(
+    list.data.proposals.map((p: any) => [p.text, p.hours]),
+    [["受付表を作る", 0.5]],
+  );
+});
+
 test("同じ requestId の再送は前回の結果を返して二重に付けず、別の内容なら拒否する。before が古ければ競合を返す", async () => {
   const notes = notesDo();
   const note = await seed(notes);

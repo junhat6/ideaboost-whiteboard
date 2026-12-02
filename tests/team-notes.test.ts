@@ -790,6 +790,90 @@ test("提案付箋に AI が添えた Why の下書きと関係する PBI は、
   );
 });
 
+test("提案付箋の見積 h の案（#211）は採用で付箋に移り、人だけが rev を確かめて選び直し・外しをする。不正な値は保存しない", async () => {
+  const s = store();
+  const p = (
+    await send(s, aiPost({ op: "propose", text: "電源を確認", hours: 2 }))
+  ).body.proposal;
+  assert.equal(p.hours, 2);
+  assert.deepEqual(
+    (await list(s)).proposals.map((n: any) => n.hours),
+    [2],
+  );
+  // hours なしは今までどおり（キーも付かない）。
+  const plain = (await send(s, aiPost({ op: "propose", text: "なし" }))).body
+    .proposal;
+  assert.equal("hours" in plain, false);
+  // 選択肢に無い値・文字列・null は付箋を作らずに拒否する。
+  const before = await list(s);
+  for (const hours of [0, -1, 7, 13, 1.5, "2", null, true])
+    assert.equal(
+      (await send(s, aiPost({ op: "propose", text: "提案", hours }))).body
+        .error,
+      "invalid_hours",
+      String(hours),
+    );
+  assert.deepEqual(await list(s), before);
+  const accepted = await send(s, humanPost({ op: "accept", id: p.id }));
+  assert.equal(accepted.body.note.hours, 2);
+  const note = accepted.body.note;
+  const changed = await send(
+    s,
+    humanPost({ op: "hours", id: note.id, rev: note.rev, hours: 0.5 }),
+  );
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.note.hours, 0.5);
+  const stale = await send(
+    s,
+    humanPost({ op: "hours", id: note.id, rev: note.rev, hours: 4 }),
+  );
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.note.hours, 0.5);
+  for (const hours of [7, "1", undefined])
+    assert.equal(
+      (
+        await send(
+          s,
+          humanPost({
+            op: "hours",
+            id: note.id,
+            rev: changed.body.note.rev,
+            hours,
+          }),
+        )
+      ).body.error,
+      "invalid_hours",
+      String(hours),
+    );
+  // AI は付箋の見積 h の案を書き換えられない（提案に添えるだけ）。
+  const ai = await send(
+    s,
+    aiPost({ op: "hours", id: note.id, rev: changed.body.note.rev, hours: 1 }),
+  );
+  assert.equal(ai.status, 403);
+  const cleared = await send(
+    s,
+    humanPost({
+      op: "hours",
+      id: note.id,
+      rev: changed.body.note.rev,
+      hours: null,
+    }),
+  );
+  assert.equal(cleared.status, 200);
+  assert.equal("hours" in cleared.body.note, false);
+  // 却下した提案の見積 h は残らない。
+  const second = (
+    await send(s, aiPost({ op: "propose", text: "不要", hours: 3 }))
+  ).body.proposal;
+  await send(s, humanPost({ op: "reject", id: second.id }));
+  const after = await list(s);
+  assert.equal(
+    [...after.notes, ...after.proposals].some((n: any) => n.id === second.id),
+    false,
+  );
+});
+
 test("提案の不正な PBI・上限を超えたメモは付箋を作らずに検証エラーを返す", async () => {
   const s = store();
   for (const pbi of [0, -1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1])

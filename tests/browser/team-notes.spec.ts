@@ -621,6 +621,56 @@ test("AI が添えた Why の下書きと関係する PBI は、提案欄で AI 
   expect((await server.list()).proposals).toEqual([]);
 });
 
+// #211: AI は見積 h の案も添えられる。採用で付箋の値になり、人が選び直し・外しでき、Task を作る画面の初期値になる。
+test("AI が添えた見積 h の案は、提案欄と付箋で読め、人が選び直せて、付箋から Task を作る画面の初期値になる", async ({
+  page,
+}) => {
+  const server = await realNotes(page);
+  await server.ai({ op: "propose", text: "受付表を作る", hours: 2 });
+  const { board } = await setup(page);
+  (board.scope as any).estimateHoursField = true;
+  await page.evaluate(() => (window as any).Whiteboard.refreshAfterNoteIssue());
+  const proposal = proposalsList(page).locator(".team-note.proposal");
+  await expect(proposal.locator(".team-note-proposal-hours")).toHaveText(
+    "見積 2h（AI の案）",
+  );
+  await noOverflow(page);
+  await proposal
+    .getByRole("button", { name: "提案を採用: 受付表を作る" })
+    .focus();
+  await page.keyboard.press("Enter");
+  const card = noteCard(page).first();
+  await expect(card).toBeFocused();
+  await expect(card.locator(".team-note-hours")).toHaveText("見積 2h（案）");
+  expect((await server.list()).notes[0].hours).toBe(2);
+
+  await page.keyboard.press("i");
+  await expect(page.locator("#note-issue-dialog")).toBeVisible();
+  await expect(
+    page.locator('#note-issue-form select[name="estimateHours"]'),
+  ).toHaveValue("2");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#note-issue-dialog")).toBeHidden();
+
+  // 付箋の上で選び直す（Enter で保存）。Escape は取り消し。
+  await card.locator(".team-note-hours").click();
+  const select = card.locator(".team-note-hours-edit");
+  await expect(select).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(card.locator(".team-note-hours")).toHaveText("見積 2h（案）");
+  await card.locator(".team-note-hours").click();
+  await select.selectOption("0.5");
+  await page.keyboard.press("Enter");
+  await expect(card.locator(".team-note-hours")).toHaveText("見積 0.5h（案）");
+  await expect(card).toBeFocused();
+  expect((await server.list()).notes[0].hours).toBe(0.5);
+  await card.locator(".team-note-hours").click();
+  await select.selectOption("");
+  await page.keyboard.press("Enter");
+  await expect(card.locator(".team-note-hours")).toHaveCount(0);
+  expect((await server.list()).notes[0]).not.toHaveProperty("hours");
+});
+
 test("却下は案を消すだけで本文を変えない。案の後に本文が変わっていれば採用を止める", async ({
   page,
 }) => {
