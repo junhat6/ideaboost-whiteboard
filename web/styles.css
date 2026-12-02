@@ -1754,6 +1754,19 @@ dialog dt,
 .detail-dialog #detail-assignee {
   min-height: 120px;
 }
+/* 再開した Issue の Status の選び直し（#257）。ステータスの直下に、Close 前の残り（#244）と
+   同じ橙の左線の 1 行で出す。ラベルの下余白（24px）に食い込ませて、どの欄の話かを近さで示す。 */
+.detail-dialog .form-row .status-reselect {
+  margin: -16px 8px 24px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink);
+  border-left: 3px solid var(--status-orange);
+  padding-left: 8px;
+}
+.detail-dialog .form-row .status-reselect[hidden] {
+  display: none;
+}
 .detail-dialog .form-row .body-hint,
 .detail-dialog .form-row .local-note {
   max-width: 100%;

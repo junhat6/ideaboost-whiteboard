@@ -283,6 +283,8 @@ test("学校日程POSTも固定path・Origin・rate後に既存History DOだけ�
     // デイリーの時間の記録（#156）は POST だけ。Origin が違えば DO に届かない。
     ["/api/burndown/daily", "POST", 200],
     ["/api/burndown/daily", "GET", 405],
+    // 学校日程の GET は DO の内部の読み取り（#252 の board_sprint 用）。ブラウザからは閉じたまま。
+    ["/api/burndown/schedule?milestone=9", "GET", 405],
     ["/api/burndown/daily?comments=1", "POST", 400],
   ] as const)
     assert.equal(

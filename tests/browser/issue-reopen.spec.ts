@@ -39,6 +39,8 @@ test("Close済みのIssueを再開し、stateだけを送ってOpenの表示へ�
   await expect(reopen(page)).toBeVisible();
   await expect(reopen(page)).toHaveText("Issueを再開");
   await expect(reopen(page).locator("svg")).toHaveCount(1);
+  // Close 済みの間は、完了の Status が正しいので選び直しを促さない（#257）。
+  await expect(page.locator("#status-reselect")).toBeHidden();
   await reopen(page).click();
   await expect.poll(() => payloads.length).toBe(1);
   const sent = payloads[0];
@@ -59,6 +61,24 @@ test("Close済みのIssueを再開し、stateだけを送ってOpenの表示へ�
     ),
   ).toMatchObject({ state: "OPEN", status: "完了" });
   expect(payloads.length).toBe(1);
+  // 再開後は Status の選び直しを促し（#257）、フォーカスは選択中の Status にある。
+  const hint = page.locator("#status-reselect");
+  await expect(hint).toBeVisible();
+  await expect(hint).toContainText("Status は「完了」のまま");
+  await expect(
+    page.locator('#status-choices [data-status="完了"]'),
+  ).toBeFocused();
+  // キーボードのまま選び直せる。選び直せば案内は消え、送信は保存まで増えない。
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    page.locator('#status-choices [data-status="レビュー中"]'),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.locator('#status-choices [data-status="レビュー中"]'),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(hint).toBeHidden();
+  expect(payloads.length).toBe(1);
 });
 
 test("OpenのIssueと全画面の閲覧モードには再開を出さない", async ({ page }) => {
@@ -66,12 +86,14 @@ test("OpenのIssueと全画面の閲覧モードには再開を出さない", as
   await page.locator('[data-open="t0-0-1"]').click();
   await expect(page.locator("#issue-state")).toHaveText("Open");
   await expect(reopen(page)).toBeHidden();
+  await expect(page.locator("#status-reselect")).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(page.locator("#details")).not.toHaveAttribute("open");
   await page.keyboard.press("f");
   await page.locator('[data-open="t0-0-0"]').click();
   await expect(page.locator("#issue-state")).toHaveText("Closed · 完了");
   await expect(reopen(page)).toBeHidden();
+  await expect(page.locator("#status-reselect")).toBeHidden();
 });
 
 test("再開の結果不明は自動再送せず、取り直してもClosedなら止めたままにする", async ({

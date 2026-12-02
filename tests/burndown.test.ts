@@ -1845,3 +1845,28 @@ test("レビューの理由・反省の検証と上限: 欄名・長さ・余分
     change: { text: "残す", revision: "r" },
   });
 });
+test("学校日程だけの GET は保存済みの日程を返し、GitHub の観測を走らせない（#252 の board_sprint 用）", async () => {
+  const f = fixture();
+  const read = (query: string) =>
+    f.history.fetch(new Request(`https://test/api/burndown/schedule${query}`));
+  const initial: any = await (await read("?milestone=9")).json();
+  assert.equal(initial.ok, true);
+  assert.equal(initial.schedule.schoolDays.length, 6);
+  assert.equal(f.reads, 0);
+  const saved: any = await (
+    await f.history.fetch(settingsRequest(["2026-10-22", "2026-10-28"]))
+  ).json();
+  // 保存（POST）は公開確認のために観測を読む。ここから先の GET だけを数える。
+  const before = f.reads;
+  assert.deepEqual(
+    (await (await read("?milestone=9")).json()).schedule,
+    saved.schedule,
+  );
+  assert.deepEqual((await (await read("?milestone=12")).json()).schedule, {
+    schoolDays: [],
+    revision: "0",
+  });
+  assert.equal((await read("")).status, 400);
+  assert.equal((await read("?milestone=x")).status, 400);
+  assert.equal(f.reads, before);
+});
