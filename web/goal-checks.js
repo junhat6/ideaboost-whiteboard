@@ -8,6 +8,19 @@
 // 済み数と付け外しできる項目が食い違わないよう、見出しの一覧は app.js の GOAL_HEADINGS を受け取る。
 // 書き換えるのは印の 1 文字（` ` ↔ `x`）だけで、改行コード・字下げ・箇条の記号・他の行は変えない。
 
+// Demo goal の見出し。ボードの済み数（app.js の GOAL_HEADINGS）と同じ一覧で、リモート MCP の
+// board_pbis・board_tasks（worker/mcp.ts、#203）もこれで数える。app.js は classic script で
+// 同期に描くので同じ一覧を持ち、tests/goal-checks.test.ts で一致を確かめる。
+export const GOAL_HEADINGS = [
+  "ユーザーに提供する体験",
+  "受け入れ条件・デモ確認内容",
+  "受け入れ条件",
+  "デモゴール",
+  "提供したい体験",
+  "Demo goal",
+  "デモのゴール",
+];
+
 // 文の無い項目は数えない（ボードの GOAL_CHECK_LINE と同じ。節の末尾の空白の有無で揺れないように）。
 const CHECK_LINE = /^(\s*[-*+]\s+\[)([ xX])\]\s+\S/;
 

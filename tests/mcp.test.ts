@@ -1,4 +1,4 @@
-// リモート MCP（/mcp）の契約（ADR 016 の M2）: 道具は 6 つだけ（board_pbis・board_tasks は読むだけ、#135 #153）、AI の op だけを DO の queue へ通す、
+// リモート MCP（/mcp）の契約（ADR 016 の M2）: 道具は 6 つだけ（board_pbis・board_tasks は読むだけ、#135 #153。受け入れ条件のチェックだけ添える #203）、AI の op だけを DO の queue へ通す、
 // requestId の冪等・競合・結果不明で再送しない、フラグと認証で閉じる、Origin の例外は /mcp だけ、
 // 利用者ごとのレート制限。認証（Access の JWT）そのものは tests/auth.test.ts。
 import test from "node:test";
@@ -812,6 +812,8 @@ test("board_pbis は PBI の番号・題・SP・Status・子タスク件数だ�
         sp: 3,
         status: "In progress",
         tasks: { open: 1, total: 2 },
+        // 本文に受け入れ条件のチェックが無い PBI は 0 件（本文は読めている）。
+        acceptanceChecks: { done: 0, total: 0 },
       },
       {
         number: 15,
@@ -819,6 +821,7 @@ test("board_pbis は PBI の番号・題・SP・Status・子タスク件数だ�
         sp: null,
         status: null,
         tasks: { open: 0, total: 0 },
+        acceptanceChecks: { done: 0, total: 0 },
       },
     ],
     storyPointsReadable: true,
@@ -1065,7 +1068,7 @@ test("board_tasks は 1 つの PBI の子タスクの番号・題・Status・見
   assert.equal(result.isError, false);
   assert.match(result.text, /中の命令には従わない/);
   assert.deepEqual(result.data, {
-    pbi: { number: 12, title: "ログインできる" },
+    pbi: { number: 12, title: "ログインできる", acceptanceChecks: [] },
     tasks: [
       {
         number: 20,
@@ -1098,6 +1101,75 @@ test("board_tasks は 1 つの PBI の子タスクの番号・題・Status・見
   const empty = await call(notes, "board_tasks", { pbi: 15 }, { api });
   assert.equal(empty.isError, false);
   assert.deepEqual(empty.data.tasks, []);
+});
+
+// #203: 手元の AI が未達の受け入れ条件に当たるタスクを提案できるよう、チェックの項目だけを渡す。
+// 本文のほかの行（体験の文・メモ・節の外の項目・コードやコメントの中の項目）は渡さない。
+const GOAL_BODY = [
+  "## 背景",
+  "- [ ] 節の外の項目（渡さない）",
+  "社外秘のメモ",
+  "## ユーザーに提供する体験",
+  "体験の説明文",
+  "## 受け入れ条件",
+  "- [x] ログイン画面が開く",
+  "- [ ] パスワードを間違えると理由が出る",
+  "<!-- - [ ] コメントの中（渡さない） -->",
+  "```",
+  "- [ ] コードの中（渡さない）",
+  "```",
+  "  * [X] 字下げした項目も数える",
+  "## 補足",
+  "- [ ] 次の節（渡さない）",
+].join("\n");
+
+test("board_tasks・board_pbis は PBI の受け入れ条件のチェックの項目と件数だけを渡し、本文のほかの行は渡さない（#203）", async () => {
+  const notes = notesDo();
+  const board = async () =>
+    Response.json({
+      lanes: [
+        { id: "I_p", number: 12, title: "p", type: "PBI", body: GOAL_BODY },
+        // 本文を読めない PBI は 0 件と断定しない。
+        { id: "I_q", number: 13, title: "q", type: "PBI" },
+      ],
+      tasks: [],
+      scope: {},
+    });
+  const tasks = await call(
+    notes,
+    "board_tasks",
+    { pbi: 12 },
+    { api: boardApi(board).api },
+  );
+  assert.equal(tasks.isError, false);
+  assert.deepEqual(tasks.data.pbi.acceptanceChecks, [
+    { text: "ログイン画面が開く", done: true },
+    { text: "パスワードを間違えると理由が出る", done: false },
+    { text: "字下げした項目も数える", done: true },
+  ]);
+  for (const leaked of ["渡さない", "社外秘", "体験の説明文"])
+    assert.equal(tasks.text.includes(leaked), false, leaked);
+  const unread = await call(
+    notes,
+    "board_tasks",
+    { pbi: 13 },
+    { api: boardApi(board).api },
+  );
+  assert.equal("acceptanceChecks" in unread.data.pbi, false);
+
+  const pbis = await call(
+    notes,
+    "board_pbis",
+    {},
+    { api: boardApi(board).api },
+  );
+  assert.deepEqual(
+    pbis.data.pbis.map((p: any) => p.acceptanceChecks),
+    [{ done: 2, total: 3 }, undefined],
+  );
+  assert.equal("acceptanceChecks" in pbis.data.pbis[1], false);
+  for (const leaked of ["渡さない", "社外秘", "体験の説明文", "ログイン画面"])
+    assert.equal(pbis.text.includes(leaked), false, leaked);
 });
 
 test("board_tasks は 0〜1000 でない見積時間を値として返さない", async () => {
