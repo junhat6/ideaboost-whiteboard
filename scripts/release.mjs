@@ -132,7 +132,11 @@ async function watchMainRun(sha) {
   const runId = await waitFor(
     `main ${sha.slice(0, 7)} の run`,
     () => {
-      const runs = ghJson("run", "list", "--workflow", WORKFLOW, "--branch", PROD, "--event", "push", "--commit", sha, "--json", "databaseId,status,conclusion", "-L", "5") || [];
+      // branch・event・commit の絞り込みを API に任せると、新しい run が長く（v1.0.78 では 1 時間近く）返らない。
+      // workflow だけで新しい順に読み、main への push の run を手元で選ぶ。
+      const runs = (ghJson("run", "list", "--workflow", WORKFLOW, "--json", "databaseId,headSha,headBranch,event", "-L", "30") || []).filter(
+        (r) => r.headSha === sha && r.headBranch === PROD && r.event === "push",
+      );
       return runs.length ? { done: true, value: runs[0].databaseId } : { done: false, note: "run の作成待ち" };
     },
     { timeoutMin: 10, everySec: 10 },

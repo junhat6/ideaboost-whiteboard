@@ -4163,6 +4163,71 @@ function canCloseIssue() {
     (!job || (job.retryReady && job.patch.close === true))
   );
 }
+// PBI を閉じる前の残り（#244）。完了で閉じた PBI は SP がベロシティに入り（バーンダウン・まとめと
+// 同じ完了の定義）、残った子タスクは親が閉じたまま Sprint に残る。スプリントレビューで気づかずに
+// 閉じないよう、ボードにある Open の子タスク（Done・見送り以外、Sprint の持ち越し #200 と同じ数え方）と、
+// 受け入れ条件の節の未チェック（ボードの済み数 #191 と同じ数え方）を Close の上に出し、押したら確かめる。
+// 取得済みの本文（保存前の下書きではなく editorLatest）とボードの状態だけを読み、送信は増やさない。
+function closeReadiness() {
+  if (
+    editing?.kind !== "PBI" ||
+    editorLatest?.state !== "OPEN" ||
+    !adapter ||
+    viewOnly()
+  )
+    return null;
+  const tasks = state.tasks.filter(
+    (t) =>
+      t.lane === editing.id &&
+      t.state === "OPEN" &&
+      ["ToDo", "Doing", "Wait"].includes(statusColumn(t.status)),
+  );
+  const checks =
+    typeof editorLatest.body === "string"
+      ? goalChecks(editorLatest.body)
+      : { done: 0, total: 0 };
+  const unchecked = checks.total - checks.done;
+  return tasks.length || unchecked ? { tasks, unchecked } : null;
+}
+const CLOSE_READINESS_NUMBERS = 5;
+function closeReadinessTasksText(tasks) {
+  const numbers = tasks
+    .filter((t) => Number.isSafeInteger(t.number))
+    .map((t) => `#${t.number}`);
+  const shown = numbers.slice(0, CLOSE_READINESS_NUMBERS).join(" "),
+    rest = numbers.length - CLOSE_READINESS_NUMBERS;
+  return `未完了の子タスク ${tasks.length} 件${shown ? `（${shown}${rest > 0 ? ` ほか ${rest} 件` : ""}）` : ""}`;
+}
+function closeReadinessText(r) {
+  const parts = [];
+  if (r.tasks.length) parts.push(closeReadinessTasksText(r.tasks));
+  if (r.unchecked) parts.push(`未チェックの受け入れ条件 ${r.unchecked} 件`);
+  return `${parts.join("と")}が残っています。`;
+}
+function renderCloseReadiness() {
+  const note = $("#close-readiness"),
+    r = $("#close-issue").hidden ? null : closeReadiness();
+  note.hidden = !r;
+  note.textContent = r
+    ? `${closeReadinessText(r)}完了で Close すると、この PBI の SP がベロシティに入ります。`
+    : "";
+}
+function confirmCloseReadiness(reason) {
+  const job = activeSave();
+  // 確かめて押した Close の再試行では、同じことを聞き直さない。
+  if (job?.retryReady && job.patch.close === true) return true;
+  const r = closeReadiness();
+  if (!r) return true;
+  if (reason === "completed")
+    return confirm(
+      `${closeReadinessText(r)}\n完了で Close すると、この PBI の SP がベロシティに入ります。\n\nそれでも完了として Close しますか？`,
+    );
+  if (!r.tasks.length) return true;
+  const label = reason === "duplicate" ? "重複" : "見送り";
+  return confirm(
+    `${closeReadinessTasksText(r.tasks)}が、親の PBI を閉じた後も Sprint に残ります。\n\nそれでも${label}として Close しますか？`,
+  );
+}
 function dismissCloseMenu(returnFocus = false) {
   $("#close-issue-menu").hidden = true;
   $("#close-issue-options").setAttribute("aria-expanded", "false");
@@ -4190,6 +4255,7 @@ function renderIssueState() {
     button.disabled = true;
     buttonLabel.textContent = "IssueをClose";
     button.setAttribute("aria-busy", "false");
+    renderCloseReadiness();
     return;
   }
   const open = item?.state === "OPEN",
@@ -4222,6 +4288,7 @@ function renderIssueState() {
         ? "Closeを再試行"
         : "IssueをClose";
   button.title = "完了としてCloseします。Project Statusは変更しません。";
+  renderCloseReadiness();
   button.setAttribute(
     "aria-busy",
     String(job?.patch.close === true && job.phase === "posting"),
@@ -7246,6 +7313,7 @@ function submitIssueClose(reason = "completed") {
     !canCloseIssue()
   )
     return;
+  if (!confirmCloseReadiness(reason) || !canCloseIssue()) return;
   void startIssueSave(
     { ...editing },
     clone(editorLatest),
