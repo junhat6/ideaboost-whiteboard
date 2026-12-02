@@ -80,3 +80,34 @@ export function pointExamples(sprints, exclude, perPoint = 2) {
     partial,
   };
 }
+
+// プランニングの平均ベロシティ（#209）。終わった Sprint（/api/velocity の新しい順、最大 3 件）の平均。
+// 1 Sprint の値は休みや持ち越しで振れるので、前回の値と並べて目安にする。
+// - 終わった Sprint が 1 つ以下なら平均は出さない（前回と同じ値を「平均」と呼ばない）→ null。
+// - 読めない Sprint（velocity が null）が 1 つでもあれば平均を出さない（state: "unavailable"）。
+//   読めた Sprint だけで割ると「直近 N Sprint」の N が黙って変わり、どの Sprint の平均か分からなくなるため。
+// - SP 未設定の完了 PBI がある Sprint は、その Sprint の合計（未設定を 0 として数えない部分和）を
+//   含めて平均を出すが、unpointed に件数を返し、画面では差を出さず件数を添える（前回のベロシティと
+//   同じ扱い）。その Sprint を外すと残りの Sprint に偏り、含めると低めに出る。どちらも断定できないので、
+//   値は見せつつ「確かではない」ことを件数で示し、計画との差（判断の決め手になる数）は出さない。
+// average は小数 1 桁に丸める（3 で割り切れない値の桁を並べても判断は変わらないため）。
+export function averageVelocity(sprints, limit = 3) {
+  const recent = (Array.isArray(sprints) ? sprints : []).slice(0, limit);
+  if (recent.length < 2) return null;
+  let total = 0,
+    unpointed = 0;
+  for (const sprint of recent) {
+    const value = sprint?.velocity;
+    if (typeof value !== "number" || !Number.isFinite(value))
+      return { state: "unavailable", count: recent.length };
+    total += value;
+    if (Number.isSafeInteger(sprint.unpointed) && sprint.unpointed > 0)
+      unpointed += sprint.unpointed;
+  }
+  return {
+    state: "ok",
+    count: recent.length,
+    average: Math.round((total / recent.length) * 10) / 10,
+    unpointed,
+  };
+}

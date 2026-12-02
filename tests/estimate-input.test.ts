@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  averageVelocity,
   parseEstimateInput,
   pointExamples,
   STORY_POINT_SCALE,
@@ -93,4 +94,47 @@ test("point examples group by SP, newest sprint first, without the edited PBI", 
   );
   assert.deepEqual(pointExamples([], 1), { groups: [], partial: false });
   assert.deepEqual(pointExamples(null, 1), { groups: [], partial: false });
+});
+
+// 契約: プランニングの平均ベロシティ（#209）は、終わった Sprint が 2 つ以上あるときだけ出し、
+// 読めない Sprint があれば平均を断定せず、SP 未設定の件数を落とさない。
+test("averageVelocity averages up to 3 ended sprints and never asserts unreadable ones", () => {
+  const s = (velocity: number | null, unpointed = 0) => ({
+    title: "S",
+    velocity,
+    unpointed,
+  });
+  assert.equal(averageVelocity([]), null);
+  assert.equal(averageVelocity(undefined), null);
+  // 1 つだけなら前回と同じ値なので平均と呼ばない。
+  assert.equal(averageVelocity([s(12)]), null);
+  assert.deepEqual(averageVelocity([s(12), s(8)]), {
+    state: "ok",
+    count: 2,
+    average: 10,
+    unpointed: 0,
+  });
+  // 3 で割り切れない値は小数 1 桁。4 件目以降（サーバーは最大 3 件）は使わない。
+  assert.deepEqual(averageVelocity([s(12), s(13), s(15), s(100)]), {
+    state: "ok",
+    count: 3,
+    average: 13.3,
+    unpointed: 0,
+  });
+  // 読めない Sprint が 1 つでもあれば、残りだけで割らない。
+  assert.deepEqual(averageVelocity([s(12), s(null), s(15)]), {
+    state: "unavailable",
+    count: 3,
+  });
+  assert.deepEqual(averageVelocity([s(12), { title: "S" }]), {
+    state: "unavailable",
+    count: 2,
+  });
+  // SP 未設定の完了 PBI は件数を合わせて返す（画面は差を出さず件数を添える）。
+  assert.deepEqual(averageVelocity([s(12, 1), s(9), s(6, 2)]), {
+    state: "ok",
+    count: 3,
+    average: 9,
+    unpointed: 3,
+  });
 });

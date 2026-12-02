@@ -143,7 +143,9 @@ let pickerDraft = null,
   pickerLanes = [],
   pickerMode = "manual",
   pickerPoints = null,
-  pickerSession = 0;
+  pickerSession = 0,
+  // 平均ベロシティ（#209）の計算は estimate-input.js にある。読み終えるまでは平均の行を出さない。
+  pickerVelocityMath = null;
 function displayScope() {
   const s = state.scope || {};
   return JSON.stringify([
@@ -465,7 +467,12 @@ function pickerPlan(selected) {
     !last.unpointed
       ? last.velocity
       : null;
-  return { total, unset, unknown, counted, loaded, last, velocity };
+  // 直近 3 Sprint の平均（#209）。同じ /api/velocity の値から計算するだけで、読み取りは増やさない。
+  const average =
+    loaded === "ok" && pickerVelocityMath
+      ? pickerVelocityMath.averageVelocity(sprints)
+      : null;
+  return { total, unset, unknown, counted, loaded, last, velocity, average };
 }
 function renderPickerPlan(selected) {
   const box = $("#pbi-plan"),
@@ -500,6 +507,24 @@ function renderPickerPlan(selected) {
           : `（${diff > 0 ? "+" : "−"}${hoursText(Math.abs(diff))}）`;
     previous = `前回のベロシティ ${hoursText(plan.velocity)} SP（${plan.last.title}）${delta}`;
   }
+  // 計画との差は前回と同じ条件（未設定・確認できない PBI が無い）で出す。
+  const comparable = !plan.unknown && !plan.unset && !!plan.counted;
+  let averageText = "";
+  if (plan.average?.state === "unavailable")
+    averageText = `直近 ${plan.average.count} Sprint の平均: 取得できない Sprint があります`;
+  else if (plan.average?.state === "ok") {
+    const { average, count, unpointed } = plan.average;
+    const diff = Math.round((plan.total - average) * 1000) / 1000;
+    averageText = unpointed
+      ? `直近 ${count} Sprint の平均 ${hoursText(average)} SP・SP 未設定 ${unpointed}件`
+      : `直近 ${count} Sprint の平均 ${hoursText(average)} SP${
+          !comparable
+            ? ""
+            : diff === 0
+              ? "（同じ）"
+              : `（${diff > 0 ? "+" : "−"}${hoursText(Math.abs(diff))}）`
+        }`;
+  }
   const sumEl = document.createElement("span"),
     prevEl = document.createElement("span");
   sumEl.dataset.planTotal = "";
@@ -511,7 +536,18 @@ function renderPickerPlan(selected) {
     "plan-unset",
     plan.loaded === "ok" && !!plan.last && plan.velocity === null,
   );
-  box.replaceChildren(sumEl, prevEl);
+  if (!averageText) {
+    box.replaceChildren(sumEl, prevEl);
+    return;
+  }
+  const averageEl = document.createElement("span");
+  averageEl.dataset.planAverage = "";
+  averageEl.textContent = averageText;
+  averageEl.classList.toggle(
+    "plan-unset",
+    plan.average.state !== "ok" || !!plan.average.unpointed,
+  );
+  box.replaceChildren(sumEl, prevEl, averageEl);
 }
 // プランニングの負荷（#158）: 選んでいる PBI の作業を担当者ごとに足した残り見積時間と、
 // 6 登校日分の稼働の目安を並べる。載せすぎの人を Sprint を始める前に見つけるため。
@@ -665,9 +701,14 @@ function openPicker() {
       if (pickerDraft && session === pickerSession)
         renderPickerPlan(pickerSelectedIds());
     };
-    void loadReviewVelocity()
-      .catch(() => {})
-      .finally(paint);
+    estimateInputModule ||= import("./estimate-input.js");
+    // 片方が失敗しても、もう片方を待ってから描き直す（平均が出せないだけで前回は出す）。
+    void Promise.allSettled([
+      estimateInputModule.then((m) => {
+        pickerVelocityMath = m;
+      }),
+      loadReviewVelocity(),
+    ]).then(paint);
     paint();
   }
   $("#pbi-picker").showModal();
