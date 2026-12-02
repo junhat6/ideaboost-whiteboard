@@ -1,4 +1,9 @@
-import { validateComment, validateCommentEdit } from "../server/comments.mjs";
+import {
+  REACTION_KEYS,
+  validateComment,
+  validateCommentEdit,
+  validateCommentReaction,
+} from "../server/comments.mjs";
 import { validateMutation } from "../server/github.mjs";
 import {
   validateNoteIssue,
@@ -15,6 +20,19 @@ const PBI_CREATE_PATH = /^\/api\/pbi-drafts\/(d_[a-z0-9]{16,32})\/issue$/;
 /** 自分のコメントの編集（#184）。この DO は Issue ごとに 1 つ。 */
 const COMMENT_EDIT_PATH =
   /^\/api\/issues\/[1-9]\d{0,8}\/comments\/([1-9]\d{0,14})$/;
+/** コメントのリアクションの付け外し（#232）。この DO は Issue ごとに 1 つ。 */
+const COMMENT_REACTION_PATH =
+  /^\/api\/issues\/[1-9]\d{0,8}\/comments\/([1-9]\d{0,14})\/reactions$/;
+/** リアクションを記録するコメントの上限（Issue ごと。古いものから外す）と、1 種類あたりの人数の上限。 */
+const REACTION_COMMENTS_MAX = 300;
+const REACTION_USERS_MAX = 100;
+/**
+ * ボードから付けたリアクション（#232）。GitHub 上は GitHub App 名義の 1 件にまとまるため、
+ * 「誰が付けたか」は利用者の digest だけを種類ごとに残す（login・メールは残さない）。
+ * reactionId は GitHub 上の App のリアクション。最後の 1 人が外すときだけ DELETE に使う。
+ */
+type ReactionRecord = Record<string, { users: string[]; reactionId?: number }>;
+const reactionKey = (comment: number) => "reactions:" + comment;
 /** この Issue でボードから投稿したコメント id を、投稿者ごとに覚える上限（古いものから外す）。 */
 const OWNED_COMMENTS_MAX = 200;
 /** 匿名（public-temporary）は全員が同じ主体なので、投稿者として扱わない。 */
@@ -96,6 +114,35 @@ export class MutationCoordinator {
     if (!user || user === ANONYMOUS) return [];
     return (await this.storage.get<number[]>(await ownedKey(user))) ?? [];
   }
+  /**
+   * ボードから付けたリアクション（#232）。コメント id ごとに、種類ごとの「ボードで付けている人数」と
+   * 「この利用者が付けているか」だけを返す（誰が付けたかは返さない）。匿名には mine を返さない。
+   */
+  async reactionsFor(
+    user: string,
+    ids: number[],
+  ): Promise<Record<number, Record<string, { count: number; mine: boolean }>>> {
+    const me = user && user !== ANONYMOUS ? await digest(user) : null;
+    const out: Record<
+      number,
+      Record<string, { count: number; mine: boolean }>
+    > = {};
+    for (const id of ids.slice(0, 100)) {
+      const record = await this.storage.get<ReactionRecord>(reactionKey(id));
+      if (!record) continue;
+      const row: Record<string, { count: number; mine: boolean }> = {};
+      for (const content of REACTION_KEYS) {
+        const users = record[content]?.users ?? [];
+        if (users.length)
+          row[content] = {
+            count: users.length,
+            mine: !!me && users.includes(me),
+          };
+      }
+      if (Object.keys(row).length) out[id] = row;
+    }
+    return out;
+  }
   fetch(request: Request): Promise<Response> {
     if (this.waiting >= 32)
       return Promise.resolve(json("mutation_queue_full", 429));
@@ -122,6 +169,7 @@ export class MutationCoordinator {
     // 作った Issue を「この DO の 1 件」として持つ経路（付箋 1 枚・下書き 1 つから 1 件だけ）。
     const once = !!(noteIssue || pbiCreate);
     const commentEdit = COMMENT_EDIT_PATH.exec(path);
+    const commentReaction = COMMENT_REACTION_PATH.exec(path);
     // 作成の受領（番号・URL）を requestId ごとに残す経路。
     const creates = !!(noteIssue || pbiTask || pbiCreate);
     if (
@@ -129,6 +177,7 @@ export class MutationCoordinator {
       request.method !== "POST" ||
       (!creates &&
         !commentEdit &&
+        !commentReaction &&
         !/^\/api\/issues\/[1-9]\d{0,8}(?:\/comments|\/position)?$/.test(path))
     )
       return json("not_found", 404);
@@ -157,6 +206,7 @@ export class MutationCoordinator {
       } else if (pbiTask) validatePbiTask(data, Number(pbiTask[1]));
       else if (pbiCreate) validatePbiCreate(data, pbiCreate[1]);
       else if (commentEdit) validateCommentEdit(data);
+      else if (commentReaction) validateCommentReaction(data);
       else if (path.endsWith("/comments")) validateComment(data);
       else if (path.endsWith("/position")) validateLaneMove(data);
       else validateMutation(data);
@@ -172,6 +222,9 @@ export class MutationCoordinator {
       if (!(await this.ownedComments(user)).includes(Number(commentEdit[1])))
         return json("comment_not_owned", 403);
     }
+    // リアクションは利用者ごとに記録するので、匿名（全員が同じ主体）では付け外ししない（#232）。
+    if (commentReaction && user === ANONYMOUS)
+      return json("sign_in_required", 401);
     const key = "request:" + (await digest(user + ":" + data.requestId));
     const hash = await digest(new URL(request.url).pathname + ":" + body);
     const prior = await this.storage.get<RecordEntry>(key);
@@ -233,6 +286,37 @@ export class MutationCoordinator {
           { status: 409 },
         );
     }
+    // リアクションの持ち主の確認は、同じ requestId の再送に前の結果を返した後で行う（外した後は持ち主でなくなるため）。
+    let reaction: {
+      id: number;
+      me: string;
+      record: ReactionRecord;
+      forward: Record<string, unknown>;
+    } | null = null;
+    if (commentReaction) {
+      if (user === ANONYMOUS) return json("sign_in_required", 401);
+      const id = Number(commentReaction[1]);
+      const me = await digest(user);
+      const record =
+        (await this.storage.get<ReactionRecord>(reactionKey(id))) ?? {};
+      const entry = record[data.content] ?? { users: [] };
+      const has = entry.users.includes(me);
+      // 自分が付けていないものは外せない（他の人の分・GitHub で直接付いた分を消さない）。
+      if (!data.on && !has) return json("reaction_not_owned", 403);
+      if (data.on && !has && entry.users.length >= REACTION_USERS_MAX)
+        return json("reaction_capacity", 503);
+      const last = !data.on && entry.users.length === 1;
+      reaction = {
+        id,
+        me,
+        record,
+        // 最後の 1 人が外すときだけ、GitHub 上の App のリアクションを消す。
+        forward:
+          last && entry.reactionId
+            ? { ...data, reactionId: entry.reactionId }
+            : data,
+      };
+    }
     if (await this.storage.get<string>("active"))
       return json("mutation_outcome_unresolved", 409, true);
     const count = (await this.storage.get<number>("count")) ?? 0;
@@ -247,11 +331,16 @@ export class MutationCoordinator {
       await tx.put("active", key);
       await tx.put("count", count + 1);
     });
-    const response = await this.api(new Request(request, { body }));
+    const response = await this.api(
+      new Request(request, {
+        body: reaction ? JSON.stringify(reaction.forward) : body,
+      }),
+    );
     if (!response) throw new Error("missing mutation response");
     const outcome = (await response.clone().json()) as {
       ambiguous?: boolean;
       comment?: { id: number; url: string };
+      reaction?: { id: number; content: string } | null;
       issue?: IssueReceipt;
       error?: string;
       failed?: unknown;
@@ -312,6 +401,31 @@ export class MutationCoordinator {
             outcome.comment!.id,
           ].slice(-OWNED_COMMENTS_MAX),
         );
+      }
+      // ボードから付けた人を種類ごとに足す・外す（#232）。GitHub が成功を返したときだけ。
+      if (reaction && response.ok) {
+        const { id, me, record } = reaction;
+        const entry = record[data.content] ?? { users: [] };
+        const users = data.on
+          ? [...entry.users.filter((u) => u !== me), me]
+          : entry.users.filter((u) => u !== me);
+        const reactionId =
+          data.on && Number.isSafeInteger(outcome.reaction?.id)
+            ? outcome.reaction!.id
+            : entry.reactionId;
+        if (users.length) record[data.content] = { users, reactionId };
+        else delete record[data.content];
+        if (Object.keys(record).length) await tx.put(reactionKey(id), record);
+        else await tx.delete(reactionKey(id));
+        const order = (await tx.get<number[]>("reaction-comments")) ?? [];
+        const next = [...order.filter((n) => n !== id)];
+        if (Object.keys(record).length) next.push(id);
+        for (const old of next.splice(
+          0,
+          Math.max(0, next.length - REACTION_COMMENTS_MAX),
+        ))
+          await tx.delete(reactionKey(old));
+        await tx.put("reaction-comments", next);
       }
       await tx.delete("active");
     });

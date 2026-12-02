@@ -34,6 +34,14 @@ export class HistoryCoordinator extends DurableObject<Env> {
     return this.history.alarm();
   }
 }
+/** 内部の照会で渡すコメント id の列（"1,2,3"）。数でないものは捨てる。 */
+function commentIds(value: string | null) {
+  return (value ?? "")
+    .split(",")
+    .slice(0, 100)
+    .map(Number)
+    .filter((id) => Number.isSafeInteger(id) && id > 0);
+}
 export class IssueCoordinator extends DurableObject<Env> {
   private coordinator: MutationCoordinator;
   private reader: BoardReader;
@@ -72,12 +80,17 @@ export class IssueCoordinator extends DurableObject<Env> {
     if (path === "/internal/note-issued" && request.method === "GET")
       return Response.json({ issued: await this.coordinator.issued() });
     // 自分が投稿したコメント id（#184）。Worker の内部からだけ届く（外の経路は転送しない）。
-    if (path === "/internal/comments-owned" && request.method === "GET")
+    // ボードから付けたリアクション（#232）も、表示中のコメント id（ids、最大 100）について一緒に返す。
+    if (path === "/internal/comments-owned" && request.method === "GET") {
+      const user = request.headers.get("x-verified-user-id") ?? "";
       return Response.json({
-        ids: await this.coordinator.ownedComments(
-          request.headers.get("x-verified-user-id") ?? "",
+        ids: await this.coordinator.ownedComments(user),
+        reactions: await this.coordinator.reactionsFor(
+          user,
+          commentIds(new URL(request.url).searchParams.get("ids")),
         ),
       });
+    }
     const reader = this.env.MUTATIONS!.getByName(
       "engineer-first/idea-boost:board-reader",
     );

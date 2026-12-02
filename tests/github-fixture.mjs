@@ -52,7 +52,10 @@ export function fixture({
   // コメント単体の読み書き（#184）。id ごとの GitHub 上のコメント。
   issueComments = {},
   commentEditFailure = false,
+  // コメントのリアクション（#232）。POST は App の 1 件（種類ごと）を返し、DELETE で外す。
+  reactionFailure = false,
 } = {}) {
+  const appReactions = new Map();
   const parent = makeIssue(1, "PBI");
   const issue = makeIssue(2, "Task", parent);
   if (commentTotals) {
@@ -182,6 +185,30 @@ export function fixture({
           avatar_url: "https://avatars.githubusercontent.com/a",
         },
       ]);
+    const reaction = url.match(
+      /\/issues\/comments\/(\d+)\/reactions(?:\/(\d+))?$/,
+    );
+    if (reaction) {
+      if (!issueComments[reaction[1]])
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      if (reactionFailure) throw Error("uncertain network");
+      if (opt.method === "POST") {
+        const key = reaction[1] + ":" + body.content;
+        const existing = appReactions.get(key);
+        if (existing) return Response.json(existing);
+        const created = { id: 500 + appReactions.size, content: body.content };
+        appReactions.set(key, created);
+        return Response.json(created, { status: 201 });
+      }
+      if (opt.method === "DELETE") {
+        for (const [key, value] of appReactions)
+          if (String(value.id) === reaction[2]) {
+            appReactions.delete(key);
+            return new Response(null, { status: 204 });
+          }
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+    }
     const single = url.match(/\/issues\/comments\/(\d+)$/);
     if (single) {
       const current = issueComments[single[1]];
@@ -504,6 +531,7 @@ export function fixture({
     fetch,
     calls,
     issue,
+    appReactions,
   };
 }
 export function req(path = "/api/board", data = null, headers = {}) {

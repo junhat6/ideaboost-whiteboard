@@ -2012,7 +2012,8 @@ dialog dt,
 .issue-comment header .comment-edit:focus-visible {
   color: var(--accent);
 }
-/* GitHub で付いたリアクション（#231）。本文の下に小さな丸い札で数を並べる。読むだけなので押せる見た目にしない。 */
+/* GitHub で付いたリアクション（#231）。本文の下に小さな丸い札で数を並べる。付け外しできない接続・閲覧モードでは
+   押せる見た目にしない（付け外しは #232 のボタン）。 */
 .comment-reactions {
   display: flex;
   flex-wrap: wrap;
@@ -2034,6 +2035,104 @@ dialog dt,
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.8;
+}
+/* リアクションの付け外し（#232）。付け外しできる接続では札をボタンにし、自分が付けた札は accent の枠と
+   selected の面で示す（aria-pressed と同じ状態。色だけに頼らず読み上げは「押されている」）。 */
+.comment-reactions li:has(> .comment-reaction-toggle) {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.comment-reaction-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.comment-reaction-toggle:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.comment-reaction-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.comment-reaction-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+  color: var(--accent);
+}
+.comment-reaction-toggle:disabled {
+  cursor: default;
+}
+.issue-comment header .comment-react {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.issue-comment header .comment-react:hover:not(:disabled),
+.issue-comment header .comment-react:focus-visible,
+.issue-comment header .comment-react[aria-expanded="true"] {
+  color: var(--accent);
+}
+/* 8 種の選択。開いたコメントの見出しの下に差し込み、本文を覆わない。 */
+.reaction-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0 0 12px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.reaction-picker[hidden] {
+  display: none;
+}
+.reaction-picker-options {
+  display: flex;
+  gap: 4px;
+}
+.reaction-picker-options button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.reaction-picker-options button:hover:not(:disabled) {
+  background: var(--soft);
+}
+.reaction-picker-options button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.reaction-picker-options button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.reaction-picker-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+#comment-reaction-state {
+  margin: 0;
+  font-size: 13px;
+}
+#comment-reaction-state:not(:empty) {
+  margin: 8px 0;
 }
 .issue-comment.comment-editing {
   padding-left: 12px;
@@ -6249,6 +6348,8 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .detail-dialog.view-only #comment-form,
 .detail-dialog.view-only .comment-quote,
 .detail-dialog.view-only .comment-edit,
+.detail-dialog.view-only .comment-react,
+.detail-dialog.view-only .reaction-picker,
 .detail-dialog.view-only .detail-footer {
   display: none;
 }

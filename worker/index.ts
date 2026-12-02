@@ -335,7 +335,7 @@ export function createWorker(
           );
         }
         const issue = new URL(request.url).pathname.match(
-          /^\/api\/issues\/([1-9]\d{0,8})(\/comments(?:\/[1-9]\d{0,14})?|\/position)?$/,
+          /^\/api\/issues\/([1-9]\d{0,8})(\/comments(?:\/[1-9]\d{0,14}(?:\/reactions)?)?|\/position)?$/,
         );
         if (request.method === "POST" && issue) {
           // dev から実チームの Issue へ書かせない。DO の queue・記録にも入れずに止める。
@@ -377,32 +377,56 @@ export function createWorker(
           const result = await api(internal, env);
           if (!result?.ok)
             return secure(result ?? new Response(null, { status: 404 }));
-          let mine: number[] = [];
-          try {
-            const owned = await env.MUTATIONS.getByName(
-              `engineer-first/idea-boost:${issue[1]}`,
-            ).fetch(
-              new Request("https://internal/internal/comments-owned", {
-                headers: { "x-verified-user-id": user.id },
-              }),
-            );
-            const ids = owned.ok
-              ? ((await owned.json()) as { ids?: unknown }).ids
-              : null;
-            if (Array.isArray(ids))
-              mine = ids.filter((id): id is number => Number.isSafeInteger(id));
-          } catch {
-            // 記録を読めなければ編集を出さないだけ（fail closed）。一覧は返す。
-          }
           const data = (await result.json()) as {
             comments?: { id?: unknown }[];
           };
           const shown = new Set(data.comments?.map((c) => c.id));
+          let mine: number[] = [];
+          // ボードから付けたリアクション（#232）。種類ごとの人数と自分が付けているかだけ。
+          let boardReactions: Record<string, unknown> = {};
+          try {
+            const shownIds = [...shown].filter(
+              (id): id is number =>
+                Number.isSafeInteger(id) && (id as number) > 0,
+            );
+            const owned = await env.MUTATIONS.getByName(
+              `engineer-first/idea-boost:${issue[1]}`,
+            ).fetch(
+              new Request(
+                "https://internal/internal/comments-owned?ids=" +
+                  shownIds.slice(0, 100).join(","),
+                { headers: { "x-verified-user-id": user.id } },
+              ),
+            );
+            const read = owned.ok
+              ? ((await owned.json()) as { ids?: unknown; reactions?: unknown })
+              : null;
+            if (Array.isArray(read?.ids))
+              mine = read.ids.filter((id): id is number =>
+                Number.isSafeInteger(id),
+              );
+            if (
+              read?.reactions &&
+              typeof read.reactions === "object" &&
+              !Array.isArray(read.reactions)
+            )
+              boardReactions = Object.fromEntries(
+                Object.entries(read.reactions).filter(([id]) =>
+                  shown.has(Number(id)),
+                ),
+              );
+          } catch {
+            // 記録を読めなければ編集・自分の印を出さないだけ（fail closed）。一覧は返す。
+          }
           const headers = new Headers(result.headers);
           headers.delete("content-length");
           return secure(
             Response.json(
-              { ...data, mine: mine.filter((id) => shown.has(id)) },
+              {
+                ...data,
+                mine: mine.filter((id) => shown.has(id)),
+                boardReactions,
+              },
               { status: result.status, headers },
             ),
           );

@@ -20,9 +20,11 @@ import {
 import { normalizeLinkedPrs } from "./linked-prs.mjs";
 import {
   createCommentEdit,
+  createCommentReaction,
   createComments,
   validateComment,
   validateCommentEdit,
+  validateCommentReaction,
 } from "./comments.mjs";
 import {
   buildNoteIssueBody,
@@ -2481,6 +2483,25 @@ export function createHandler({
         }),
     });
   }
+  function commentReactionHandler(env) {
+    return createCommentReaction({
+      scope: (number) => commentScope(env, number),
+      visibility: () => assertPublic(env),
+      readOne: (id) =>
+        api(env, `/repos/${OWNER}/${REPO}/issues/comments/${id}`),
+      add: (id, content) =>
+        api(env, `/repos/${OWNER}/${REPO}/issues/comments/${id}/reactions`, {
+          method: "POST",
+          body: { content },
+        }),
+      remove: (id, reactionId) =>
+        api(
+          env,
+          `/repos/${OWNER}/${REPO}/issues/comments/${id}/reactions/${reactionId}`,
+          { method: "DELETE" },
+        ),
+    });
+  }
   // GitHub への送り口。経路を通らずに save()・コメントの write を呼ぶ将来の呼び出しも、
   // この api()/gql() を通る。試験はここで送り先の書き込み停止を確かめる。
   const github = Object.freeze({ api, gql });
@@ -3068,13 +3089,18 @@ export function createHandler({
       const commentEdit = url.pathname.match(
         /^\/api\/issues\/([1-9]\d{0,8})\/comments\/([1-9]\d{0,14})$/,
       );
+      // コメントのリアクションの付け外し（#232）。POST だけ。利用者ごとの記録は Issue の DO が先に行う。
+      const commentReaction = url.pathname.match(
+        /^\/api\/issues\/([1-9]\d{0,8})\/comments\/([1-9]\d{0,14})\/reactions$/,
+      );
       const match =
         commentMatch ||
         commentEdit ||
+        commentReaction ||
         url.pathname.match(/^\/api\/issues\/([1-9]\d{0,8})$/);
       if (request.method !== "POST" || !match || url.search)
         throw new ApiError(404, "not_found");
-      // GitHub への書き込みは全てこの POST /api/issues/:n(/comments(/:id)) から入る。停止中は GitHub を読む前に止める。
+      // GitHub への書き込みは全てこの POST /api/issues/:n(/comments(/:id(/reactions))) から入る。停止中は GitHub を読む前に止める。
       assertGithubWritable(env);
       if (
         !/^application\/json(?:;|$)/i.test(
@@ -3109,6 +3135,21 @@ export function createHandler({
         v = JSON.parse(new TextDecoder().decode(buf));
       } catch {
         throw new ApiError(400, "invalid_json");
+      }
+      if (commentReaction) {
+        try {
+          validateCommentReaction(v, { internal: true });
+        } catch {
+          throw new ApiError(400, "invalid_reaction");
+        }
+        const id = Number(commentReaction[2]);
+        if (!Number.isSafeInteger(id))
+          throw new ApiError(400, "invalid_reaction");
+        return await commentReactionHandler(env)(
+          Number(commentReaction[1]),
+          id,
+          v,
+        );
       }
       if (commentEdit) {
         try {
