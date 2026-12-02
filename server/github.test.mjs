@@ -557,6 +557,50 @@ test("simultaneous cold board requests share one installation token exchange", a
   );
 });
 
+// 親 PBI の無いタスク（#238）。今後守る契約: Sprint にあり Project にも入っているのに PBI の祖先が
+// 無い作業は、行の組み立てで落ちても別枠で返る（行・tasks には混ぜない）。読めないときは 0 件と断定しない。
+test("type:PBI view returns Sprint tasks without a PBI ancestor separately instead of dropping them", async () => {
+  const f = fixture({ viewFilter: "type:PBI is:open", extraTasks: true });
+  const d = await (await f.handler(req("/api/board?milestone=1"), env)).json();
+  assert.deepEqual(
+    d.tasks.map((i) => i.id),
+    ["I2", "I3"],
+  );
+  assert.equal(d.unparented.complete, true);
+  assert.deepEqual(
+    d.unparented.tasks.map((t) => [t.number, t.lane, t.parentId, t.status]),
+    [[4, null, null, "作業中"]],
+  );
+  // 詳細から既存の親付け替えへ進めるよう、Project 項目と競合検出の前提を持つ。
+  assert.equal(d.unparented.tasks[0].projectItemId, "ITEM4");
+  assert.equal(
+    d.unparented.tasks[0].fingerprint,
+    await fingerprint(makeIssue(4)),
+  );
+  // 候補は行にも子にも出なかった Project 項目だけ（PBI の子孫は読み直さない）。
+  const query = f.calls.find((c) => c.parsed?.query?.includes("Unparented"));
+  assert.deepEqual(query.parsed.variables.ids, ["I4"]);
+
+  const other = await (
+    await f.handler(req("/api/board?milestone=2"), env)
+  ).json();
+  assert.deepEqual(other.unparented, { complete: true, tasks: [] });
+
+  const broken = fixture({
+    viewFilter: "type:PBI is:open",
+    extraTasks: true,
+    unparentedFailure: true,
+  });
+  const res = await broken.handler(req("/api/board?milestone=1"), env);
+  assert.equal(res.status, 200);
+  const partial = await res.json();
+  assert.deepEqual(partial.unparented, { complete: false, tasks: [] });
+  assert.deepEqual(
+    partial.tasks.map((i) => i.id),
+    ["I2", "I3"],
+  );
+});
+
 test("focused PBI path matches full-scan hierarchy, full editor data and milestone semantics", async () => {
   const fast = fixture({
     viewFilter: "type:PBI",

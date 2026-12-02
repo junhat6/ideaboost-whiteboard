@@ -54,6 +54,8 @@ export function fixture({
   commentEditFailure = false,
   // コメントのリアクション（#232）。POST は App の 1 件（種類ごと）を返し、DELETE で外す。
   reactionFailure = false,
+  // 親 PBI の無いタスク（#238）の読み取りを失敗させる。
+  unparentedFailure = false,
 } = {}) {
   const appReactions = new Map();
   const parent = makeIssue(1, "PBI");
@@ -347,6 +349,36 @@ export function fixture({
           ],
         },
       });
+    if (body.query.includes("Unparented")) {
+      if (unparentedFailure)
+        return Response.json({ errors: [{ message: "failed" }] });
+      const known = {
+        I2: issue,
+        I3: makeIssue(3, "Task", issue),
+        I4: makeIssue(4, "Task"),
+      };
+      const ancestry = (i) =>
+        i?.parent
+          ? {
+              ...i.parent,
+              parent:
+                i.parent.id === "I2"
+                  ? { ...parent, parent: null }
+                  : (i.parent.parent ?? null),
+            }
+          : null;
+      return Response.json({
+        data: {
+          nodes: body.variables.ids.map((id) =>
+            known[id] ? { ...known[id], parent: ancestry(known[id]) } : null,
+          ),
+          statuses: body.variables.items.map((id) => ({
+            id,
+            fieldValueByName: id === "ITEM4" ? { name: "作業中" } : null,
+          })),
+        },
+      });
+    }
     if (body.query.includes("ParentDetails"))
       return Response.json({ data: { nodes: [parent] } });
     if (body.query.includes("ParentMembership"))

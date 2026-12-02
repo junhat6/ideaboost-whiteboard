@@ -213,6 +213,14 @@
                 目標
               </button>
             </div>
+            <button
+              id="unparented-open"
+              class="unparented-open"
+              type="button"
+              aria-haspopup="dialog"
+              hidden
+            ></button>
+            <span id="unparented-note" class="unparented-note" hidden></span>
             <div
               id="type-legend"
               class="type-legend"
@@ -1294,6 +1302,24 @@
         </button>
       </div>
       <div id="issue-list"></div>
+    </dialog>
+    <dialog
+      id="unparented-dialog"
+      class="unparented-dialog"
+      aria-labelledby="unparented-heading"
+    >
+      <div class="dialog-top">
+        <h2 id="unparented-heading">親 PBI の無いタスク</h2>
+        <button class="icon-button close-dialog" aria-label="一覧を閉じる">
+          ×
+        </button>
+      </div>
+      <p class="unparented-help">
+        Sprint（選んでいればその Sprint）と Project にあるのに、親 PBI
+        が付いていない開いたタスクです。行を開き、詳細の「親 PBI」で表示中の PBI
+        を選ぶと、その PBI の行に移ります。
+      </p>
+      <div id="unparented-list"></div>
     </dialog>
     <dialog
       id="sprint-goal-dialog"

@@ -846,7 +846,11 @@ function applyPicker() {
   return true;
 }
 function issue(kind, id) {
-  return (kind === "PBI" ? state.lanes : state.tasks).find((t) => t.id === id);
+  return (
+    (kind === "PBI" ? state.lanes : state.tasks).find((t) => t.id === id) ||
+    // 親 PBI の無いタスク（#238）も詳細から開いて親を付けられるようにする。
+    (kind === "PBI" ? undefined : unparentedTasks().find((t) => t.id === id))
+  );
 }
 // PBI 本文から Demo goal の見出しの節を取り出す（コードフェンスとコメントの中は見ない）。
 // 同じ見出しが複数あれば本文の順につなぐ。ボードの goal() とレビュー用まとめ（#185）が同じ読み方をするため。
@@ -1552,6 +1556,112 @@ function paintCurrentSprint() {
   $("#current-sprint-goal").hidden = status !== "current";
   paintSprintGoal();
 }
+// 親 PBI の無いタスク（#238）。Sprint に入っているのに PBI の祖先が無い作業は、PBI 行から子をたどる
+// ボードには出ず、デイリーでもバーンダウンでも気づけなかった。サーバーが別枠（unparented）で返した
+// ものを件数のボタンにし、一覧から詳細を開いて既存の親 PBI 付け替え（#65）で付ける。親は推測しない。
+// 読みきれなかったときは 0 件と言わず「確認できません」。全画面（閲覧モード）は件数の文字だけ。
+function validUnparentedTask(t) {
+  return (
+    t &&
+    typeof t.id === "string" &&
+    Number.isSafeInteger(t.number) &&
+    t.number > 0 &&
+    typeof t.title === "string" &&
+    typeof t.body === "string" &&
+    (t.status == null || typeof t.status === "string") &&
+    t.lane == null
+  );
+}
+function unparentedTasks() {
+  const v = state?.unparented;
+  return v?.complete === true && Array.isArray(v.tasks)
+    ? v.tasks.filter(validUnparentedTask)
+    : [];
+}
+function unparentedState() {
+  const v = state?.unparented;
+  if (!adapter || v == null) return null;
+  if (v.complete !== true || !Array.isArray(v.tasks)) return { unknown: true };
+  return { tasks: unparentedTasks() };
+}
+function paintUnparented() {
+  const view = unparentedState(),
+    button = $("#unparented-open"),
+    note = $("#unparented-note"),
+    dialog = $("#unparented-dialog");
+  const count = view?.tasks?.length ?? 0;
+  const label = `親 PBI の無いタスク ${count} 件`;
+  const showButton = !!view && !view.unknown && count > 0 && !viewOnly();
+  button.hidden = !showButton;
+  note.hidden = !view || !(view.unknown || (count > 0 && viewOnly()));
+  note.textContent = view?.unknown
+    ? "親 PBI の無いタスク: 確認できません"
+    : label;
+  if (button.textContent !== label) button.textContent = label;
+  // 0 件になった・閲覧モードに入ったら一覧を閉じる（古い行から書き込みへ進ませない）。
+  if (dialog.open && showButton) renderUnparentedList();
+  else if (dialog.open) dialog.close();
+}
+function renderUnparentedList() {
+  const tasks = unparentedState()?.tasks ?? [];
+  const focused = document.activeElement?.dataset?.unparentedTask;
+  $("#unparented-heading").textContent =
+    `親 PBI の無いタスク · ${tasks.length} 件`;
+  const list = $("#unparented-list");
+  const key = JSON.stringify(
+    tasks.map((t) => [t.id, t.number, t.title, t.status]),
+  );
+  if (list.dataset.key !== key) {
+    list.dataset.key = key;
+    list.innerHTML =
+      tasks
+        .map(
+          (t) =>
+            `<button type="button" class="list-item" data-unparented-task="${esc(t.id)}"><strong>${esc(issueLabel(t))} ${esc(t.title)}</strong><span>${esc(person(t))} · ${esc(t.status || "Status未設定")}</span></button>`,
+        )
+        .join("") || "<p>親 PBI の無いタスクはありません。</p>";
+  }
+  if (focused)
+    (
+      document.querySelector(
+        `[data-unparented-task="${CSS.escape(focused)}"]`,
+      ) || $("#unparented-dialog .close-dialog")
+    ).focus();
+}
+function openUnparented() {
+  const dialog = $("#unparented-dialog");
+  if (dialog.open || $("#unparented-open").hidden) return;
+  renderUnparentedList();
+  dialog.showModal();
+  (
+    $("#unparented-list [data-unparented-task]") ||
+    dialog.querySelector(".close-dialog")
+  ).focus();
+}
+$("#unparented-open").onclick = openUnparented;
+$("#unparented-list").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-unparented-task]");
+  if (!b) return;
+  $("#unparented-dialog").close();
+  openIssue("Task", b.dataset.unparentedTask);
+  // 詳細を閉じたら一覧の入口へ戻る（ボードに付箋が無いため）。
+  if ($("#details").open && !$("#unparented-open").hidden)
+    returnFocus = $("#unparented-open");
+});
+// ↑↓ で一覧の行を移る（Tab でも移れる）。
+$("#unparented-list").addEventListener("keydown", (e) => {
+  if (!["ArrowDown", "ArrowUp"].includes(e.key)) return;
+  const rows = [...$("#unparented-list").querySelectorAll("button")];
+  const at = rows.indexOf(document.activeElement);
+  if (at < 0) return;
+  e.preventDefault();
+  rows[
+    Math.max(
+      0,
+      Math.min(rows.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)),
+    )
+  ].focus();
+});
 // Sprint の目標（#119）: 現在 Sprint の milestone の説明（割当メタデータを除いた原文）を読むだけ。
 // 要約・推測はせず、書くのは GitHub の milestone。デイリーで目標を見るために別タブを開いていたため。
 function sprintGoalState() {
@@ -2666,6 +2776,7 @@ function render() {
   syncUnestimatedToggle();
   renderTypeLegend();
   paintCurrentSprint();
+  paintUnparented();
   if (!adapter) {
     renderInitial();
     return;
@@ -3586,7 +3697,16 @@ async function moveParent() {
   if (confirmed) {
     // 行の割り当ては次の再取得で正本から作り直す。それまでも新しい親の行に置く。
     const current = issue(item.kind, item.id);
-    if (current && current.parentId === lane.id) current.lane = lane.id;
+    if (current && current.parentId === lane.id) {
+      current.lane = lane.id;
+      // 親 PBI の無いタスク（#238）は、付けたらその PBI の行へ移し、一覧から外す。
+      const orphans = state.unparented?.tasks;
+      const at = Array.isArray(orphans) ? orphans.indexOf(current) : -1;
+      if (at >= 0) {
+        orphans.splice(at, 1);
+        state.tasks.push(current);
+      }
+    }
     renderAfterAsyncChange();
   }
   announce(

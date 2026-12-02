@@ -2447,6 +2447,37 @@ dialog dt,
 .current-sprint-goal[hidden] {
   display: none;
 }
+/* 親 PBI の無いタスク（#238）。Sprint の情報の横に、気づくための小さな文字ボタン。0 件なら出さない。 */
+.unparented-open {
+  min-height: 0;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.unparented-note {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.unparented-open[hidden],
+.unparented-note[hidden] {
+  display: none;
+}
+.unparented-dialog {
+  width: min(640px, calc(100vw - 48px));
+}
+.unparented-dialog .unparented-help {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
 /* デイリーの画面共有で読み上げるので、本文はボードより大きく、原文の改行を保つ。 */
 .sprint-goal-dialog {
   width: min(760px, calc(100vw - 48px));

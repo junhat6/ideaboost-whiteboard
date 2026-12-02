@@ -67,7 +67,7 @@ const ISSUE = `id repository { nameWithOwner } issueType { name } milestone { nu
 const VISIBILITY = `query PublicScope { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate } organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { public } } }`;
 // Project-wide shared manual order, not a view sort or a legacy priority field.
 const PROJECT_ORDER = "orderBy:{field:POSITION,direction:ASC}";
-const INDEX = `nodes { id isArchived content { ... on Issue { id repository { nameWithOwner } milestone { number title state dueOn } } } } pageInfo { hasNextPage endCursor }`;
+const INDEX = `nodes { id isArchived content { ... on Issue { id state issueType { name } repository { nameWithOwner } milestone { number title state dueOn } } } } pageInfo { hasNextPage endCursor }`;
 const META_FIELDS = `id public url field(name:"Status") { ... on ProjectV2SingleSelectField { id name options { id name color } } } view(number:16) { filter }`;
 const BOOTSTRAP = `query BoardBootstrap { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate } organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { ${META_FIELDS} items(first:100,${PROJECT_ORDER}) { ${INDEX} } } } }`;
 // Closed PBIs leave view 16 (`is:open`). Sprint reviews still need recently
@@ -95,6 +95,17 @@ export function activeSprintClosedFilter(filter, milestones, at) {
   const since = new Date(Math.min(...starts)).toISOString().slice(0, 10);
   return filter.replace(OPEN_QUALIFIER, `$1is:closed closed:>=${since}`);
 }
+// 親 PBI の無いタスク（#238）を見分けるための祖先の鎖。assertWorkScope と同じ 8 段まで読み、
+// 9 段目に親が残っていれば「分からない」とする（PBI が無いと断定しない）。
+const ANCESTRY = (() => {
+  let fields = "parent { id }";
+  for (let n = 0; n < 8; n++)
+    fields = `parent { id issueType { name } repository { nameWithOwner } ${fields} }`;
+  return fields;
+})();
+// 一覧の候補（表示中の Sprint の Project 項目のうち、行にも子にも出なかったもの）の上限。
+// 越えたら読みきらずに「分からない」と返す（45 秒更新ごとの読み取りを抑える）。
+export const UNPARENTED_LIMIT = 200;
 const ITEMS = `query BoardItems($after:String) { organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { items(first:100,after:$after,${PROJECT_ORDER}) { ${INDEX} } } } }`;
 // Reject incomplete/obviously inconsistent scans instead of silently inventing an
 // order. GitHub does not promise a snapshot across cursor requests: this detects
@@ -1243,8 +1254,10 @@ export function createHandler({
       }
       throw new ApiError(502, "project_too_large");
     }
+    const itemIds = new Map();
     async function index() {
       const result = new Map();
+      itemIds.clear();
       const validatePage = projectPages();
       let after = null;
       for (let page = 0; page < 100; page++) {
@@ -1265,8 +1278,10 @@ export function createHandler({
           throw new ApiError(502, "project_items_unavailable");
         validatePage(c);
         for (const item of c.nodes)
-          if (!item.isArchived && own(item.content))
+          if (!item.isArchived && own(item.content)) {
             result.set(item.content.id, item.content);
+            itemIds.set(item.content.id, item.id);
+          }
         if (!c.pageInfo.hasNextPage) return result;
         if (!c.pageInfo.endCursor || c.pageInfo.endCursor === after)
           throw new ApiError(502, "pagination_error");
@@ -1392,6 +1407,80 @@ export function createHandler({
       )
     )
       throw new ApiError(503, "observation_incomplete");
+    // Sprint に入っているのに PBI の祖先が無い作業（#238）。view の PBI 行から子をたどる読み方では
+    // 何も言わずに落ちるので、別枠で返して画面から親を付けられるようにする。観測（バーンダウン）は
+    // 数え方を変えないよう読まない。読めない・上限を越えたときは 0 件と断定せず complete: false。
+    async function unparentedTasks() {
+      const ids = ordered.filter((id) => {
+        const i = order.get(id),
+          m = i?.milestone;
+        // 開いた作業だけを候補にする（過去の Sprint の Close 済みで上限を埋めない）。
+        return (
+          i.state === "OPEN" &&
+          i.issueType?.name !== "PBI" &&
+          !roots.has(id) &&
+          !found.has(id) &&
+          m &&
+          (milestone === null || m.number === milestone)
+        );
+      });
+      if (ids.length > UNPARENTED_LIMIT) return { complete: false, tasks: [] };
+      const tasks = [];
+      for (let offset = 0; offset < ids.length; offset += 50) {
+        const group = ids.slice(offset, offset + 50);
+        const data = await gql(
+          env,
+          `query Unparented($ids:[ID!]!,$items:[ID!]!) { nodes(ids:$ids) { ... on Issue { ${core} ${ANCESTRY} } } statuses:nodes(ids:$items) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`,
+          { ids: group, items: group.map((id) => itemIds.get(id)) },
+        );
+        for (const id of group) {
+          const node = data?.nodes?.find((n) => n?.id === id);
+          if (
+            !own(node) ||
+            typeof node.title !== "string" ||
+            typeof node.body !== "string" ||
+            !Number.isSafeInteger(node.number) ||
+            !node.assignees?.nodes
+          )
+            throw new ApiError(502, "issue_details_unavailable");
+          if (node.issueType?.name === "PBI" || node.state !== "OPEN") continue;
+          let hasPbi = false,
+            p = node.parent;
+          const seen = new Set([node.id]);
+          while (p) {
+            // 鎖が切れた（8 段を越えた）・循環は判断できないので読みきれなかった扱い。
+            if (!p.repository || seen.has(p.id))
+              throw new ApiError(502, "hierarchy_limit");
+            seen.add(p.id);
+            if (
+              p.repository.nameWithOwner === `${OWNER}/${REPO}` &&
+              p.issueType?.name === "PBI"
+            ) {
+              hasPbi = true;
+              break;
+            }
+            p = p.parent;
+          }
+          if (hasPbi) continue;
+          const statusNode = data.statuses?.find(
+            (n) => n?.id === itemIds.get(id),
+          );
+          if (!statusNode) throw new ApiError(502, "issue_status_unavailable");
+          const task = normalize(node, statusNode);
+          // 行には置かない。parentId は直接の親（別リポジトリなど PBI でない親も含む）のまま。
+          task.lane = null;
+          task.fingerprint = await fingerprint(node);
+          tasks.push(task);
+        }
+      }
+      return { complete: true, tasks };
+    }
+    const unparented = observation
+      ? null
+      : await read("unparented", unparentedTasks).catch((e) => {
+          if (e.code === "scope_not_public") throw e;
+          return { complete: false, tasks: [] };
+        });
     const endMeta = await read("visibilityEnd", () => assertPublic(env, true));
     const hourChecks = [
       hoursVisibility(meta.hoursField, env),
@@ -1437,6 +1526,7 @@ export function createHandler({
           : {}),
         lanes,
         tasks: visibleTasks,
+        ...(unparented ? { unparented } : {}),
         assigneeOptions: options,
         scope: {
           ...(env.STORY_POINTS_READ_ENABLED === "true"
