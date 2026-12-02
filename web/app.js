@@ -9435,7 +9435,7 @@ $("#sprint-review-copy-reflection").onclick = () => {
     "反省を画像でコピーしました。スライドに貼り付けられます。",
   );
 };
-// スプリントレビュー用まとめの画像 7 枚をスライドの順に PNG で保存する（#169）。
+// スプリントレビュー用まとめの画像 8 枚（表紙 #235 を含む）をスライドの順に PNG で保存する（#169）。
 // 各画像は「画像でコピー」と同じ描画（sprint-review.js と burndown.js）から作り、見た目を二重に持たない。
 // 作れない画像は飛ばして状態表示で知らせる。zip などのライブラリは足さず、1 枚ずつのダウンロードにする。
 let reviewSaving = false;
@@ -9486,11 +9486,12 @@ async function reviewBurndownImage(model, burn) {
     ) || { skip: "図がありません" }
   );
 }
-// まとめの画像 7 枚を、スライドの順（ボード → バーンダウン → ベロシティ → PBI 一覧 → デモゴール →
+// まとめの画像 8 枚を、スライドの順（表紙 → ボード → バーンダウン → ベロシティ → PBI 一覧 → デモゴール →
 // 残ったタスク → 反省）に [名前, 作る関数] で返す。「画像をまとめて保存」（#169）と「スライドで映す」（#223）
 // が同じ並びと同じ描画を使い、順番や飛ばす条件を二重に持たない。作る関数は SVG か { skip: 理由 } を返す。
 function reviewSlideImages(model, burn) {
   return [
+    ["表紙", () => reviewModule.coverImageSvg(model)],
     [
       "ボード",
       () =>
@@ -9611,7 +9612,7 @@ async function saveReviewImages() {
     }, 4000);
 }
 $("#sprint-review-save-images").onclick = () => void saveReviewImages();
-// まとめの画像 7 枚を、保存せずにそのまま全画面のスライドとして 1 枚ずつ映す（#223）。
+// まとめの画像 8 枚を、保存せずにそのまま全画面のスライドとして 1 枚ずつ映す（#223）。
 // 画像は「画像をまとめて保存」と同じ並び・同じ描画の SVG を <img> で映す（拡大しても文字がつぶれず、
 // PNG への変換を待たない）。作れない画像は飛ばして status に理由を残す。GitHub へは書かない。
 function updateReviewSlidesButton() {
