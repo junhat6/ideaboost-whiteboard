@@ -879,6 +879,14 @@
             <select id="note-issue-hours" name="estimateHours"></select>
           </label>
         </div>
+        <div data-for="Task">
+          <section
+            id="note-issue-criteria"
+            class="task-criteria"
+            aria-label="親 PBI の受け入れ条件"
+            hidden
+          ></section>
+        </div>
         <label class="note-issue-field" data-for="PBI" hidden>
           <span class="note-issue-label"
             >ユーザーストーリー<em class="note-issue-required">必須</em></span
@@ -1025,6 +1033,12 @@
             <select id="pbi-task-hours" name="estimateHours"></select>
           </label>
         </div>
+        <section
+          id="pbi-task-criteria"
+          class="task-criteria"
+          aria-label="親 PBI の受け入れ条件"
+          hidden
+        ></section>
         <label class="note-issue-field">
           <span class="note-issue-label"
             >Why<em class="note-issue-required">必須</em></span

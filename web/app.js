@@ -8552,6 +8552,31 @@ window.Whiteboard = {
       type: l.type,
       state: l.state,
     })),
+  /**
+   * 親 PBI の受け入れ条件のチェック項目（#206）。Task を作る画面で ✓ / □ を並べるため、ボードの
+   * 済み数（#191）と同じ節・同じ数え方で本文の順に返す。本文を読めていない・見送り/取消の PBI・
+   * ボードに無い番号は null（0 件と断定しない）。取得済みの本文だけを読む。
+   * @returns {{done: boolean, text: string}[] | null}
+   */
+  goalCheckList(number) {
+    const lane = (state?.lanes || []).find(
+      (l) => l.type === "PBI" && l.number === number,
+    );
+    if (!lane || typeof lane.body !== "string" || canceledLane(lane))
+      return null;
+    const items = [];
+    for (const s of goalSections(lane.body))
+      for (const line of s.text.split("\n")) {
+        if (!GOAL_CHECK_LINE.test(line)) continue;
+        const m = line.match(GOAL_CHECK_TEXT);
+        if (m)
+          items.push({
+            done: !!m[2].trim(),
+            text: line.slice(m[0].length).trim(),
+          });
+      }
+    return items;
+  },
   /** 今ボードに出している PBI の ID（付箋の Issue 化で親 PBI の候補を並べる順に使う）。 */
   visibleLaneIds: () => [...selectedIds()],
   /** 画面下の短い通知（読み上げ対象）。 */
