@@ -1320,6 +1320,18 @@
     fillParents(draft.parent);
     window.TaskPlan?.fill(issuePlan, draft);
     setIssueType(draft.type);
+    showIssueCriteria();
+  }
+
+  // 親 PBI の受け入れ条件（#206）。部品は「＋タスク」と共通（task-plan.js）。
+  const issueCriteria = document.getElementById("note-issue-criteria");
+  function showIssueCriteria() {
+    if (issueCriteria)
+      window.TaskPlan?.criteria(
+        issueCriteria,
+        issueField("parent").value,
+        issueField("acceptance"),
+      );
   }
 
   // 閉じた後や別の付箋を開いている間に結果が返ったら、ダイアログではなく棚の状態行に出す。
@@ -1557,6 +1569,12 @@
   if (issueDialog && issueForm) {
     issueForm.addEventListener("change", (e) => {
       if (e.target.name === "type") setIssueType(issueType());
+      if (e.target.name === "parent") showIssueCriteria();
+    });
+    // 作業完了条件を手で書き換えたら、受け入れ条件の「入っています」を合わせる（#206）。
+    issueForm.addEventListener("input", (e) => {
+      if (e.target.name === "acceptance" && issueCriteria)
+        window.TaskPlan?.syncCriteria(issueCriteria, issueField("acceptance"));
     });
     issueForm.addEventListener("submit", (e) => {
       e.preventDefault();

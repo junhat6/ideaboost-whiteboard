@@ -312,3 +312,79 @@ test("見積 h を書けない接続では見積 h を出さず送らない。�
   expect(posts[0].body).not.toHaveProperty("estimateHours");
   await expect(page.locator("#pbi-task-submit")).toBeDisabled();
 });
+
+// #206: プランニングで PBI をタスクに分解するとき、済みの条件に重ねて作ったり未達の条件を
+// 取りこぼしたりしないよう、親 PBI の受け入れ条件を ✓ / □ で見せ、未の条件を作業完了条件へ引用する。
+test("親 PBI の受け入れ条件を ✓ / □ で並べ、未の条件をキーボードで作業完了条件へ足し、親の選び直しに追従する", async ({
+  page,
+}) => {
+  const s = await setup(page);
+  s.board.lanes[1].body =
+    "## ユーザーに提供する体験\n電源が足りる\n\n## 受け入れ条件\n- [x] 会場の図がある\n- [ ] 電源の数を数えた\n\n## 詳細\n- [ ] 節の外は出さない";
+  s.board.lanes[2].body = "## 受け入れ条件\n- [x] 見積が出る";
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  const posts = await fakeCreate(page, (route) =>
+    route.fulfill({ json: { ok: true, issue: created(902) } }),
+  );
+  await clickAdd(page, 2);
+  const box = page.locator("#pbi-task-criteria");
+  await expect(box).toBeVisible();
+  await expect(box).toContainText("親 PBI #2 の受け入れ条件");
+  await expect(box.locator(".task-criteria-count")).toHaveText("✓ 1/2");
+  await expect(box.locator(".task-criteria-count")).toHaveAttribute(
+    "data-state",
+    "open",
+  );
+  const items = box.locator(".task-criteria-list li");
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toHaveAttribute("data-check", "done");
+  await expect(items.nth(0)).toHaveText("✓済み:会場の図がある");
+  // 済みは押せない（ボタンは未の条件だけ）。
+  await expect(box.getByRole("button")).toHaveCount(1);
+  // 読み上げ名は足した後に変わるので、押す前に名前で確かめ、以後は同じボタンを指す。
+  await expect(
+    box.getByRole("button", {
+      name: "未: 電源の数を数えた（作業完了条件に足す）",
+    }),
+  ).toHaveCount(1);
+  const add = box.locator(".task-criteria-add");
+  const acceptance = page.locator('#pbi-task-form textarea[name="acceptance"]');
+  await acceptance.fill("- 既存の条件");
+  await add.focus();
+  await page.keyboard.press("Enter");
+  await expect(acceptance).toHaveValue("- 既存の条件\n- 電源の数を数えた");
+  await expect(add).toHaveAttribute("data-added", "true");
+  await expect(add).toHaveAccessibleName(
+    "未: 電源の数を数えた（作業完了条件に入っています）",
+  );
+  // 二重には足さない。
+  await page.keyboard.press("Space");
+  await expect(acceptance).toHaveValue("- 既存の条件\n- 電源の数を数えた");
+  // 手で消すと、また足せる表示に戻る。
+  await acceptance.fill("- 既存の条件");
+  await expect(add).toHaveAttribute("data-added", "false");
+  await add.click();
+
+  // 親を選び直すと追従し、チェックの無い PBI では囲みごと出さない。
+  await page.locator("#pbi-task-parent").selectOption("3");
+  await expect(box.locator(".task-criteria-count")).toHaveText("✓ 1/1");
+  await expect(box.locator(".task-criteria-count")).toHaveAttribute(
+    "data-state",
+    "complete",
+  );
+  await page.locator("#pbi-task-parent").selectOption("1");
+  await expect(box).toBeHidden();
+  await page.locator("#pbi-task-parent").selectOption("2");
+
+  // 送る要求は従来の形のまま（作業完了条件の文として届く）。
+  await page.locator("#pbi-task-title").fill("電源を数える");
+  await page.locator('#pbi-task-form textarea[name="why"]').fill("理由");
+  await page.locator("#pbi-task-submit").click();
+  await expect(dialog(page)).toBeHidden();
+  expect(posts).toHaveLength(1);
+  expect(posts[0].body.acceptance).toBe("- 既存の条件\n- 電源の数を数えた");
+  expect(Object.keys(posts[0].body).sort()).toEqual(
+    ["acceptance", "requestId", "status", "title", "why"].sort(),
+  );
+});

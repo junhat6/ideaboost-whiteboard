@@ -331,3 +331,36 @@ test("見積 h を書けない接続では、付箋からの Task でも見積 h
   expect(posts[0].body).not.toHaveProperty("assignees");
   expect(posts[0].body).not.toHaveProperty("estimateHours");
 });
+
+// #206: 付箋（AI の提案を含む）を Task にするときも、親 PBI の受け入れ条件と結びつけて見る。
+test("付箋から Task にするとき親 PBI の受け入れ条件が出て、PBI を選ぶと隠れる", async ({
+  page,
+}) => {
+  await fakeShelf(page, [{ ...NOTE, pbi: 2 } as Note]);
+  const s = await setup(page);
+  s.board.lanes[1].body =
+    "## 受け入れ条件\n- [x] 会場の図がある\n- [ ] 電源の数を数えた";
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  const card = page.locator('#team-note-list [data-note-id="n_fake000001"]');
+  await card.focus();
+  await page.keyboard.press("i");
+  await expect(dialog(page)).toBeVisible();
+  await expect(page.locator("#note-issue-parent")).toHaveValue("2");
+  const box = page.locator("#note-issue-criteria");
+  await expect(box).toBeVisible();
+  await expect(box.locator(".task-criteria-count")).toHaveText("✓ 1/2");
+  await box
+    .getByRole("button", { name: "未: 電源の数を数えた（作業完了条件に足す）" })
+    .click();
+  await expect(
+    page.locator('#note-issue-form textarea[name="acceptance"]'),
+  ).toHaveValue("- 電源の数を数えた");
+  // 親なしでは出さない。PBI の種類では Task の欄ごと隠す。
+  await page.locator("#note-issue-parent").selectOption("");
+  await expect(box).toBeHidden();
+  await page.locator("#note-issue-parent").selectOption("2");
+  await expect(box).toBeVisible();
+  await page.locator('input[name="type"][value="PBI"]').check();
+  await expect(box).toBeHidden();
+});

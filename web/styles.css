@@ -5154,6 +5154,91 @@ main > #board-scroll {
 .task-plan:has(> .task-plan-hours[hidden]) {
   grid-template-columns: 1fr;
 }
+/* 親 PBI の受け入れ条件（#206）。✓ は進捗ゲージの完了色、□ は muted（発表中の行 #197 と同じ）。 */
+.task-criteria {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.task-criteria[hidden] {
+  display: none;
+}
+.task-criteria-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+}
+.task-criteria-count {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.task-criteria-count[data-state="complete"] {
+  color: var(--progress-complete);
+}
+.task-criteria-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+.task-criteria-list li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.task-criteria-list li[data-check="done"] {
+  padding: 2px 6px;
+  color: var(--muted);
+}
+.task-criteria-mark {
+  flex: none;
+  width: 1em;
+  text-align: center;
+  color: var(--muted);
+}
+.task-criteria-list li[data-check="done"] .task-criteria-mark {
+  color: var(--progress-complete);
+}
+.task-criteria-add {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.task-criteria-add:hover {
+  background: var(--selected);
+}
+.task-criteria-add[data-added="true"] {
+  color: var(--muted);
+}
+.task-criteria-add[data-added="true"]::after {
+  content: "作業完了条件に入っています";
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
 .note-issue-field {
   display: grid;
   gap: 4px;
