@@ -1902,7 +1902,14 @@ function confirmedNoUnestimated() {
     );
   });
 }
+// ツールバーの「＋PBI」（#225、ADR 027）。GitHub に接続し、作成に対応した接続先でだけ出す（サンプル表示では
+// 出さない）。全画面の閲覧モード（#100）では CSS で隠す。
+function syncPbiCreateButton() {
+  const button = $("#pbi-create-open");
+  if (button) button.hidden = !(typeof adapter?.createPbi === "function");
+}
 function syncUnestimatedToggle() {
+  syncPbiCreateButton();
   const available = !!adapter && state.scope?.estimateHoursField === true;
   if (
     !available ||
@@ -3767,7 +3774,11 @@ function loadMilestoneOptions(force = false) {
       if (milestoneOptionsLoading === run) {
         milestoneOptionsAt = Date.now();
         milestoneOptionsLoading = null;
-        if (source === adapter) renderMilestoneEditor();
+        if (source === adapter) {
+          renderMilestoneEditor();
+          // ツールバーの「＋PBI」の Sprint 候補も同じ読み取りを使う（#225）。
+          window.PbiCreate?.milestonesChanged?.();
+        }
       }
     }
   })();
@@ -9459,6 +9470,69 @@ window.Whiteboard = {
     typeof adapter?.createTask === "function"
       ? adapter.createTask(pbi, body)
       : null,
+  /** ツールバーから付箋を経ずに PBI を作る（#225、ADR 027）。接続先が作成に対応していなければ null。 */
+  createPbi: (draftId, body) =>
+    typeof adapter?.createPbi === "function"
+      ? adapter.createPbi(draftId, body)
+      : null,
+  /**
+   * 「＋PBI」の Sprint 候補（開いた milestone、詳細の付け替えと同じ読み取りを 5 分使い回す）。
+   * 読めていなければ list は null。読み終わると PbiCreate.milestonesChanged が呼ばれる。
+   */
+  pbiMilestones() {
+    loadMilestoneOptions();
+    return {
+      list: milestoneOptions
+        ? milestoneOptions.map((m) => ({ number: m.number, title: m.title }))
+        : null,
+      loading: !!milestoneOptionsLoading,
+      error: milestoneOptionsError,
+    };
+  },
+  /**
+   * 「＋PBI」の Sprint の初期値。ボードを Sprint で絞り込んでいればそれ、なければ現在の Sprint。
+   * どちらも分からなければ null（Sprint なし）。作った PBI が今見ている範囲に入るようにするため。
+   */
+  defaultPbiMilestone() {
+    const filtered = Number(selectedMilestone);
+    if (Number.isSafeInteger(filtered) && filtered > 0) return filtered;
+    const data =
+      currentSprintAdapter === adapter &&
+      currentSprintKey === currentSprintContext()
+        ? currentSprintResult
+        : null;
+    const n = data?.status === "current" ? data.currentSprint?.number : null;
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  },
+  /**
+   * 作った PBI をボードの表示範囲に入れて、その行の題へフォーカスする（#225）。再取得の後に呼ぶ。
+   * 読み取りに無い（絞り込みの外など）なら false。表示範囲を勝手に広げすぎないよう、足すのはその 1 行だけ。
+   */
+  revealPbi(number) {
+    const lane = (state?.lanes || []).find(
+      (l) => l.type === "PBI" && l.number === number,
+    );
+    if (!lane) return false;
+    const ids = selectedIds();
+    if (!ids.includes(lane.id)) {
+      const selection = displaySelection();
+      // 上位 N 件の表示で外にあれば、今の N 件にこの 1 行を足した手動の選択にする。
+      saveDisplay(displayScope(), {
+        mode: "manual",
+        ids: [...ids, lane.id],
+        topN: selection.topN,
+      });
+    }
+    displayLayout().anchorId = lane.id;
+    render();
+    const title = document.querySelector(
+      `.pbi-title[data-pbi="${CSS.escape(lane.id)}"]`,
+    );
+    if (!title) return false;
+    title.focus();
+    title.scrollIntoView({ block: "nearest" });
+    return true;
+  },
   /** 付箋から Issue を作った後に、ボードへ早めに出すための静かな再取得。 */
   refreshAfterNoteIssue: () =>
     adapter ? refreshBoard(undefined, { silent: true }) : null,

@@ -258,6 +258,21 @@
             signal: AbortSignal.timeout(90000),
           });
         },
+        // ツールバーから付箋を経ずに PBI を作る（#225、ADR 027）。下書きごとの DO を通る。待ち方は
+        // ＋タスクと同じ（GitHub を数回続けて呼ぶので長く待ち、待ちきれなければ結果不明）。
+        async createPbi(draftId, body) {
+          if (
+            typeof draftId !== "string" ||
+            !/^d_[a-z0-9]{16,32}$/.test(draftId)
+          )
+            throw new Error("下書きを確認できません。開き直してください。");
+          return request(`/api/pbi-drafts/${draftId}/issue`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(90000),
+          });
+        },
         // PBI の優先順を 1 つ動かす（ADR 023）。expectedOrder は表示中の PBI の順（Project 内のものだけ）。
         async moveLane({ number, direction, expectedOrder, requestId }) {
           if (!Number.isSafeInteger(number) || number < 1)

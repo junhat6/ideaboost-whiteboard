@@ -5374,6 +5374,11 @@ main > #board-scroll {
 .note-issue-row:has(> [data-for="Task"][hidden]) {
   grid-template-columns: 180px;
 }
+/* ツールバーの「＋PBI」（#225）は Status を狭く、Sprint の題を広く。Sprint の注記で Status 欄を縦に伸ばさない。 */
+.pbi-create-row {
+  grid-template-columns: 180px 1fr;
+  align-items: start;
+}
 /* 見積 h を書けない接続では、担当者だけを全幅で出す（#194・#196）。 */
 .task-plan:has(> .task-plan-hours[hidden]) {
   grid-template-columns: 1fr;
@@ -5757,7 +5762,8 @@ main > #board-scroll {
   ~ #board-scroll
   .pbi-note-add,
 :root:fullscreen .pbi-note-add,
-:root:fullscreen .pbi-task-add {
+:root:fullscreen .pbi-task-add,
+:root:fullscreen #pbi-create-open {
   display: none;
 }
 

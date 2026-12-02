@@ -58,6 +58,15 @@
           ><button id="show-unmapped">
             未分類 <span id="unmapped-count">0</span></button
           ><button
+            id="pbi-create-open"
+            type="button"
+            aria-haspopup="dialog"
+            aria-keyshortcuts="B"
+            data-tooltip="PBI を作る（B）"
+            hidden
+          >
+            ＋PBI</button
+          ><button
             id="choose-pbis"
             aria-label="管理するPBI"
             data-tooltip="管理するPBI"
@@ -1143,6 +1152,127 @@
         </div>
       </form>
     </dialog>
+    <dialog
+      id="pbi-create-dialog"
+      class="note-issue-dialog"
+      aria-labelledby="pbi-create-heading"
+      aria-describedby="pbi-create-lead"
+    >
+      <form id="pbi-create-form" method="dialog" novalidate>
+        <div class="dialog-top">
+          <h2 id="pbi-create-heading">PBI を作る</h2>
+          <button
+            type="button"
+            class="icon-button"
+            id="pbi-create-close"
+            aria-label="閉じる（書いた内容はこの画面を開いている間残ります）"
+          >
+            ×
+          </button>
+        </div>
+        <p id="pbi-create-lead" class="note-issue-lead">
+          Project 3 に PBI を作り、選んだ Status と Sprint
+          を付けます。作ったらボードのその行へ移ります。
+        </p>
+        <div
+          id="pbi-create-error"
+          class="note-issue-error"
+          role="alert"
+          hidden
+        ></div>
+        <label class="note-issue-field">
+          <span class="note-issue-label"
+            >タイトル<em class="note-issue-required">必須</em></span
+          >
+          <input
+            id="pbi-create-title"
+            name="title"
+            maxlength="256"
+            required
+            autocomplete="off"
+          />
+          <span class="note-issue-hint"
+            >「取り組み：できるようになること」。PBI-
+            やジャンルは付けません。</span
+          >
+        </label>
+        <div class="note-issue-row pbi-create-row">
+          <label class="note-issue-field">
+            <span class="note-issue-label">Status</span>
+            <select id="pbi-create-status" name="status">
+              <option>未整理</option>
+              <option>壁打ち中</option>
+              <option>着手可能</option>
+              <option>作業中</option>
+              <option>レビュー中</option>
+            </select>
+          </label>
+          <label class="note-issue-field">
+            <span class="note-issue-label">Sprint</span>
+            <select
+              id="pbi-create-milestone"
+              name="milestone"
+              aria-describedby="pbi-create-milestone-note"
+            ></select>
+            <span id="pbi-create-milestone-note" class="note-issue-hint"></span>
+          </label>
+        </div>
+        <label class="note-issue-field">
+          <span class="note-issue-label"
+            >ユーザーストーリー<em class="note-issue-required">必須</em></span
+          >
+          <textarea
+            name="story"
+            rows="2"
+            placeholder="参加者として、入力を中断せず案を書き続けたい。なぜなら、思いついた内容を忘れる前に残したいからだ。"
+          ></textarea>
+          <span class="note-issue-hint"
+            >誰が・何をしたいか・なぜ必要か。本文の冒頭に見出しなしで入ります。</span
+          >
+        </label>
+        <label class="note-issue-field">
+          <span class="note-issue-label"
+            >Why<em class="note-issue-required">必須</em></span
+          >
+          <textarea
+            name="why"
+            rows="3"
+            placeholder="現状の問題、誰がどんな場面で困っているか、どう変わるとよいか。"
+          ></textarea>
+        </label>
+        <label class="note-issue-field">
+          <span class="note-issue-label">ユーザーに提供する体験</span>
+          <textarea
+            name="experience"
+            rows="2"
+            placeholder="参加者が個人作業画面で付箋を追加すると、そのまま本文を書き始められる。"
+          ></textarea>
+        </label>
+        <label class="note-issue-field">
+          <span class="note-issue-label">補足</span>
+          <textarea name="notes" rows="2"></textarea>
+        </label>
+        <p class="note-issue-guide">
+          書き方は
+          <a
+            href="https://github.com/engineer-first/idea-boost/blob/develop/docs/team/issue-writing.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            referrerpolicy="no-referrer"
+            >Issue記述ルール</a
+          >。Story points と受け入れ条件は、作った後に PBI
+          の詳細で書けます。⌘/Ctrl+Enter で作成、Escape で閉じます。
+        </p>
+        <div class="note-issue-actions">
+          <button type="button" id="pbi-create-cancel" class="secondary">
+            キャンセル
+          </button>
+          <button type="submit" id="pbi-create-submit" class="primary">
+            PBI を作る
+          </button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="list-dialog" aria-labelledby="list-heading">
       <div class="dialog-top">
         <h2 id="list-heading"></h2>
@@ -1272,6 +1402,9 @@
           <kbd>U</kbd>
           で、見積時間の無い付箋、Story points 未設定・受け入れ条件 未記入の PBI
           を枠で強調します。
+        </p>
+        <p>
+          「＋PBI」（<kbd>B</kbd>）で付箋を経ずに PBI を作り、その行へ移ります。
         </p>
         <p>
           子タスクが 1 件も無い PBI
@@ -1546,6 +1679,7 @@
     <script src="task-plan.js"></script>
     <script src="team-notes.js"></script>
     <script src="pbi-task.js"></script>
+    <script src="pbi-create.js"></script>
     <script src="meeting.js"></script>
   </body>
 </html>

@@ -23,6 +23,7 @@ const allowed = new Map([
   ["/task-plan.js", "task-plan.js"],
   ["/team-notes.js", "team-notes.js"],
   ["/pbi-task.js", "pbi-task.js"],
+  ["/pbi-create.js", "pbi-create.js"],
   ["/meeting.js", "meeting.js"],
   ["/styles.css", "styles.css"],
 ]);

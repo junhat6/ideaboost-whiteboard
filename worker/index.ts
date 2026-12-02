@@ -454,6 +454,53 @@ export function createWorker(
             );
           }
         }
+        const pbiCreate = new URL(request.url).pathname.match(
+          /^\/api\/pbi-drafts\/(d_[a-z0-9]{16,32})\/issue$/,
+        );
+        if (pbiCreate) {
+          // ツールバーから付箋を経ずに PBI を作る（#225、ADR 027）。付箋の Issue 化と同じ水準で守る。
+          // 付箋の棚とは独立（TEAM_NOTES_ENABLED に依らない、＋タスクと同じ）。
+          if (request.method !== "POST")
+            throw new AccessError(405, "method_not_allowed");
+          if (githubWritesDisabled(env))
+            throw new AccessError(403, "github_writes_disabled");
+          if (!env.MUTATIONS)
+            throw new AccessError(503, "mutation_coordinator_not_configured");
+          // 作成専用の枠は付箋の Issue 化・＋タスクと同じ binding・同じ key で数える（入口を増やして
+          // 作成の枠を増やさない）。binding が無い構成では閉じる。
+          if (!env.NOTE_ISSUE_LIMITER)
+            throw new AccessError(503, "rate_limit_not_configured");
+          if (
+            !(
+              await env.NOTE_ISSUE_LIMITER.limit({
+                key:
+                  env.AUTH_MODE === "public-temporary"
+                    ? "public-note-issue"
+                    : "note-issue:" + user.id,
+              })
+            ).success
+          )
+            throw new AccessError(429, "rate_limited");
+          // 下書きごとの DO で直列化し、requestId ごとの受領・「この下書きの PBI」・結果不明の fence を持つ。
+          const coordinator = env.MUTATIONS.getByName(
+            `engineer-first/idea-boost:pbi-create:${pbiCreate[1]}`,
+          );
+          try {
+            return secure(await coordinator.fetch(internal));
+          } catch {
+            // 転送で失敗しても Issue はできているかもしれない。再送を促さない。
+            return secure(
+              Response.json(
+                {
+                  ok: false,
+                  error: "mutation_outcome_unresolved",
+                  ambiguous: true,
+                },
+                { status: 503 },
+              ),
+            );
+          }
+        }
         const noteIssue = new URL(request.url).pathname.match(
           /^\/api\/team-notes\/(n_[a-z0-9]{8,32})\/issue$/,
         );

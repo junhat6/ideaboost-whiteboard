@@ -1,11 +1,17 @@
 import { validateComment, validateCommentEdit } from "../server/comments.mjs";
 import { validateMutation } from "../server/github.mjs";
-import { validateNoteIssue, validatePbiTask } from "../server/note-issue.mjs";
+import {
+  validateNoteIssue,
+  validatePbiCreate,
+  validatePbiTask,
+} from "../server/note-issue.mjs";
 import { validateLaneMove } from "../server/lane-order.mjs";
 /** 付箋の Issue 化（ADR 019）。この DO は付箋ごとに 1 つ（名前に付箋 ID を含む）。 */
 const NOTE_ISSUE_PATH = /^\/api\/team-notes\/(n_[a-z0-9]{8,32})\/issue$/;
 /** PBI からの子タスク作成（ADR 025）。この DO は PBI ごとに 1 つ。1 つの PBI から何件でも作れる。 */
 const PBI_TASK_PATH = /^\/api\/issues\/([1-9]\d{0,8})\/tasks$/;
+/** ツールバーからの PBI 作成（#225、ADR 027）。この DO は画面の下書きごとに 1 つ。1 つの下書きから 1 件だけ。 */
+const PBI_CREATE_PATH = /^\/api\/pbi-drafts\/(d_[a-z0-9]{16,32})\/issue$/;
 /** 自分のコメントの編集（#184）。この DO は Issue ごとに 1 つ。 */
 const COMMENT_EDIT_PATH =
   /^\/api\/issues\/[1-9]\d{0,8}\/comments\/([1-9]\d{0,14})$/;
@@ -112,9 +118,12 @@ export class MutationCoordinator {
     const path = new URL(request.url).pathname;
     const noteIssue = NOTE_ISSUE_PATH.exec(path);
     const pbiTask = PBI_TASK_PATH.exec(path);
+    const pbiCreate = PBI_CREATE_PATH.exec(path);
+    // 作った Issue を「この DO の 1 件」として持つ経路（付箋 1 枚・下書き 1 つから 1 件だけ）。
+    const once = !!(noteIssue || pbiCreate);
     const commentEdit = COMMENT_EDIT_PATH.exec(path);
     // 作成の受領（番号・URL）を requestId ごとに残す経路。
-    const creates = !!(noteIssue || pbiTask);
+    const creates = !!(noteIssue || pbiTask || pbiCreate);
     if (
       new URL(request.url).search ||
       request.method !== "POST" ||
@@ -146,6 +155,7 @@ export class MutationCoordinator {
         if (validateNoteIssue(data).noteId !== noteIssue[1])
           throw new Error("invalid_note");
       } else if (pbiTask) validatePbiTask(data, Number(pbiTask[1]));
+      else if (pbiCreate) validatePbiCreate(data, pbiCreate[1]);
       else if (commentEdit) validateCommentEdit(data);
       else if (path.endsWith("/comments")) validateComment(data);
       else if (path.endsWith("/position")) validateLaneMove(data);
@@ -210,11 +220,16 @@ export class MutationCoordinator {
     // A crash after writing intent cannot be distinguished from a successful remote write.
     // Fence subsequent mutations until an operator reconciles it; never expire/replay it automatically.
     // 1 枚の付箋から Issue は 1 件だけ。別の requestId で押し直しても二重に作らず、前の Issue を返す。
-    if (noteIssue) {
+    // ツールバーの下書きも同じ（「作成」の押し直しで 2 件目を作らない）。
+    if (once) {
       const issued = await this.storage.get<IssueReceipt>("issued");
       if (issued)
         return Response.json(
-          { ok: false, error: "note_already_issued", issue: issued },
+          {
+            ok: false,
+            error: noteIssue ? "note_already_issued" : "draft_already_issued",
+            issue: issued,
+          },
           { status: 409 },
         );
     }
@@ -280,7 +295,7 @@ export class MutationCoordinator {
       });
       // 部分保存（Project への追加の失敗など）でも Issue はできているので、受領を残す。
       // 「この付箋の Issue」は付箋だけ。PBI からは何件でも作るので requestId ごとの受領だけ残す。
-      if (noteIssue && issued) await tx.put("issued", issued);
+      if (once && issued) await tx.put("issued", issued);
       // 投稿したコメントを投稿者の記録に足す（編集の可否はこの記録だけで決める、#184）。
       if (
         response.ok &&

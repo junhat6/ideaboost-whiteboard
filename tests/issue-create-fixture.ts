@@ -1,4 +1,4 @@
-// Issue を作る経路（付箋からの Issue 化 ADR 019・PBI からのタスク作成 ADR 025）の試験で共有する偽物。
+// Issue を作る経路（付箋からの Issue 化 ADR 019・PBI からのタスク作成 ADR 025・ツールバーからの PBI 作成 ADR 027）の試験で共有する偽物。
 import { webcrypto } from "node:crypto";
 import { createHandler } from "../server/github.mjs";
 import type { Ledger, LedgerValues } from "../worker/coordinator.ts";
@@ -37,6 +37,9 @@ export function github({
   hoursPrivate = false,
   dropAssignees = false,
   assignable = ["alice", "bob"],
+  // Sprint（milestone、#225）の段の偽物。番号 → state。dropMilestone は作成で黙って落ちる。
+  milestones = { 3: "OPEN", 2: "CLOSED" } as Record<number, string>,
+  dropMilestone = false,
 } = {}) {
   const calls: { url: string; method: string; body: any }[] = [];
   let created: any = null;
@@ -60,6 +63,7 @@ export function github({
         type: body.type,
         parent: body.parent_issue_id === 1001 ? 7 : null,
         assignees: dropAssignees ? [] : (body.assignees ?? []),
+        milestone: dropMilestone ? null : (body.milestone ?? null),
       };
       return Response.json(
         { number: 42, node_id: "I_new", html_url: "x" },
@@ -125,6 +129,18 @@ export function github({
           },
         },
       });
+    if (q.includes("MilestoneTarget")) {
+      const n = body.variables.number;
+      return Response.json({
+        data: {
+          repository: {
+            milestone: milestones[n]
+              ? { number: n, state: milestones[n] }
+              : null,
+          },
+        },
+      });
+    }
     if (q.includes("AddNoteIssue")) {
       if (projectFailure)
         return Response.json({ errors: [{ message: "nope" }] });
@@ -146,6 +162,9 @@ export function github({
               id: created.node_id,
               issueType: dropType ? null : { name: created.type },
               parent: created.parent ? { number: created.parent } : null,
+              milestone: created.milestone
+                ? { number: created.milestone }
+                : null,
               assignees: {
                 nodes: created.assignees.map((login: string) => ({ login })),
               },

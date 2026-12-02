@@ -28,6 +28,7 @@ import {
   buildNoteIssueBody,
   validateNoteIssue,
   validatePbiTask,
+  validatePbiCreate,
 } from "./note-issue.mjs";
 import {
   currentSprintAssignmentWindow,
@@ -2184,6 +2185,21 @@ export function createHandler({
       if (input.assignees.some((a) => !allowed.has(a.toLowerCase())))
         throw new ApiError(400, "assignee_not_assignable");
     }
+    // ツールバーからの PBI（#225）は Sprint（milestone）も作成と同じ要求で付ける。付け替え（ADR 026）と
+    // 同じく、このリポジトリの開いた milestone だけ。無い・閉じていれば作る前に断る。
+    const setMilestone = Object.hasOwn(input, "milestone");
+    if (setMilestone) {
+      const target = (
+        await gql(
+          env,
+          `query MilestoneTarget($number:Int!) { repository(owner:"${OWNER}",name:"${REPO}") { milestone(number:$number) { number state } } }`,
+          { number: input.milestone },
+        )
+      )?.repository?.milestone;
+      if (target?.number !== input.milestone)
+        throw new ApiError(400, "milestone_not_found");
+      if (target.state !== "OPEN") throw new ApiError(400, "milestone_closed");
+    }
     let created;
     try {
       created = await api(env, `/repos/${OWNER}/${REPO}/issues`, {
@@ -2197,6 +2213,7 @@ export function createHandler({
             : { parent_issue_id: parentDatabaseId }),
           // 担当者は作成と同じ要求で付ける（下の読み直しで確かめる）。
           ...(setAssignees ? { assignees: input.assignees } : {}),
+          ...(setMilestone ? { milestone: input.milestone } : {}),
         },
       });
     } catch (e) {
@@ -2278,7 +2295,7 @@ export function createHandler({
       const back = await gql(
         env,
         `query NoteIssueReadback($number:Int!) { repository(owner:"${OWNER}",name:"${REPO}") { issue(number:$number) {
-          id issueType { name } parent { number } ${setAssignees ? "assignees(first:10) { nodes { login } }" : ""}
+          id issueType { name } parent { number } ${setAssignees ? "assignees(first:10) { nodes { login } }" : ""} ${setMilestone ? "milestone { number }" : ""}
           projectItems(first:20,includeArchived:false) { nodes { isArchived project { id } fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }
         } } }`,
         { number: created.number },
@@ -2300,6 +2317,8 @@ export function createHandler({
           !equalUsers(input.assignees, actual.assignees.nodes))
       )
         failed.push("assignees");
+      if (setMilestone && actual.milestone?.number !== input.milestone)
+        failed.push("milestone");
     } catch {
       return {
         status: 502,
@@ -2986,6 +3005,32 @@ export function createHandler({
           throw new ApiError(400, e.code ?? "invalid_json");
         }
         // 作成・Project・Status・親の確かめは付箋からの作成と同じ処理を使う。
+        const result = await createFromNote(env, input);
+        return reply(result.data, result.status);
+      }
+      const pbiCreate = url.pathname.match(
+        /^\/api\/pbi-drafts\/(d_[a-z0-9]{16,32})\/issue$/,
+      );
+      if (pbiCreate) {
+        if (request.method !== "POST" || url.search)
+          throw new ApiError(404, "not_found");
+        // ツールバーからの PBI 作成（#225、ADR 027）も GitHub への書き込み。停止中（dev）は GitHub を読む前に止める。
+        assertGithubWritable(env);
+        if (
+          !/^application\/json(?:;|$)/i.test(
+            request.headers.get("content-type") ?? "",
+          )
+        )
+          throw new ApiError(415, "json_required");
+        const raw = await request.text();
+        if (raw.length > 70000) throw new ApiError(413, "body_too_large");
+        let input;
+        try {
+          input = validatePbiCreate(JSON.parse(raw), pbiCreate[1]);
+        } catch (e) {
+          throw new ApiError(400, e.code ?? "invalid_json");
+        }
+        // 作成・Project・Status・読み直しは付箋からの PBI と同じ処理を使う。
         const result = await createFromNote(env, input);
         return reply(result.data, result.status);
       }
