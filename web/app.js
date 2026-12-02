@@ -4252,6 +4252,29 @@ function confirmCloseReadiness(reason) {
     `${closeReadinessTasksText(r.tasks)}が、親の PBI を閉じた後も Sprint に残ります。\n\nそれでも${label}として Close しますか？`,
   );
 }
+// 再開した Issue の Status の選び直し（#257）。再開は Project Status を推測で変えない（#253）ため、
+// 再開後の付箋は Open なのに完了列に残る。詳細で Open なのに選んでいる Status が完了のとき、
+// ステータスの直下で選び直しを促す。選んでいる値（下書き）で判定し、選び直せばその場で消える。
+// 表示だけで送信は増やさない。閲覧モード・Project 外（Status を変えられない）では出さない。
+let reopenFocusFor = null;
+function statusReselect() {
+  return !!(
+    editing &&
+    adapter &&
+    !viewOnly() &&
+    editorLatest?.state === "OPEN" &&
+    editorLatest.projectItemId !== null &&
+    statusColumn(editorDraft().status) === "Done"
+  );
+}
+function renderStatusReselect() {
+  const note = $("#status-reselect"),
+    show = statusReselect();
+  note.hidden = !show;
+  note.textContent = show
+    ? `Issue は Open ですが、Status は「${editorDraft().status}」のままです。続ける作業に合わせて選び直してください。`
+    : "";
+}
 function dismissCloseMenu(returnFocus = false) {
   $("#close-issue-menu").hidden = true;
   $("#close-issue-options").setAttribute("aria-expanded", "false");
@@ -4278,6 +4301,7 @@ function renderIssueState() {
     button.hidden = true;
     button.disabled = true;
     $("#reopen-issue").hidden = true;
+    renderStatusReselect();
     buttonLabel.textContent = "IssueをClose";
     button.setAttribute("aria-busy", "false");
     renderCloseReadiness();
@@ -4317,6 +4341,15 @@ function renderIssueState() {
     : "Issueを再開";
   reopen.title = "IssueをOpenに戻します。Project Statusは変更しません。";
   reopen.setAttribute("aria-busy", String(reopening));
+  renderStatusReselect();
+  // 再開を押した後、Open と確かめられたら、送信中に押せなくなって body へ落ちたフォーカスを
+  // 選び直す Status へ移す（#257）。利用者がほかの欄へ移っていれば奪わない。
+  if (reopenFocusFor !== null && reopenFocusFor === editing?.id && open) {
+    reopenFocusFor = null;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === reopen)
+      $('#status-choices [aria-pressed="true"]')?.focus();
+  }
   buttonLabel.textContent =
     job?.patch.close && job.phase === "posting"
       ? "Close中…"
@@ -7366,6 +7399,7 @@ $("#reopen-issue").onclick = () => {
     !canReopenIssue()
   )
     return;
+  reopenFocusFor = editing.id;
   void startIssueSave(
     { ...editing },
     clone(editorLatest),
