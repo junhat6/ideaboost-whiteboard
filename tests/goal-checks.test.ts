@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { goalCheckItems, toggleGoalCheck } from "../web/goal-checks.js";
+import { readFileSync } from "node:fs";
+import {
+  GOAL_HEADINGS,
+  goalCheckItems,
+  toggleGoalCheck,
+} from "../web/goal-checks.js";
 
 // 詳細で受け入れ条件のチェックを付け外しするとき（#195）、本文のどの 1 文字を書き換えるかを固定する。
 // 押した項目以外・原文の書式を変えると、レビュー中の 1 クリックで本文を壊すため。
@@ -98,4 +103,17 @@ test("文の無い項目は、節の途中でも末尾でもボードと同じ�
     goalCheckItems(body, ["Demo goal", "受け入れ条件"]).map((i) => i.text),
     ["本物"],
   );
+});
+
+// ボードの済み数（app.js）とリモート MCP の受け入れ条件（#203）が同じ見出しで数える。
+// app.js は classic script で import できず同じ一覧を持つので、食い違えば AI と画面で件数がずれる。
+test("app.js の GOAL_HEADINGS は goal-checks.js の一覧と同じ", () => {
+  const source = readFileSync(
+    new URL("../web/app.js", import.meta.url),
+    "utf8",
+  );
+  const block = source.match(/const GOAL_HEADINGS = \[([\s\S]*?)\];/);
+  assert.ok(block);
+  const names = [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(names, GOAL_HEADINGS);
 });
