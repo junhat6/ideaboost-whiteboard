@@ -58,6 +58,12 @@ export interface TeamNote {
    * 付箋から PBI を作る画面の Story points の初期値になるだけで、人が確定するまで GitHub へは書かない。
    */
   points?: number;
+  /**
+   * 「ユーザーに提供する体験」の下書き（#251）。AI が PBI の提案付箋に添え、人の採用で付箋の値になる。
+   * 付箋から PBI を作る画面の同じ欄の初期値になるだけで、人が画面で直して確定するまで GitHub へは書かない。
+   * 付箋の上では読むだけ（人は PBI を作る画面で直す）。
+   */
+  experience?: string;
 }
 export interface NoteIssueLink {
   number: number;
@@ -193,7 +199,7 @@ type Op =
     }
   // AI は Why の下書き（memo）と関係する PBI を添えられる。人が採用するまで通常の付箋にならない。
   // 見積 h の案（hours）も添えられる（#211）。
-  // SP の案（points）も添えられる（#250）。
+  // SP の案（points）も添えられる（#250）。体験の下書き（experience）も添えられる（#251）。
   | {
       op: "propose";
       text: string;
@@ -201,6 +207,7 @@ type Op =
       pbi?: number;
       hours?: number;
       points?: number;
+      experience?: string;
     }
   // 人だけ: 付箋から作った Issue を結び付け、済みにする（ADR 019）。
   | { op: "issue"; id: string; number: number; url: string }
@@ -347,6 +354,12 @@ export function parseOp(data: unknown): Op | string {
         memo = normalizeMemo(d.memo);
         if (memo === null) return "invalid_memo";
       }
+      // 体験の下書きはメモと同じ正規化・上限（#251）。
+      let experience: string | null | undefined;
+      if (d.experience !== undefined) {
+        experience = normalizeMemo(d.experience);
+        if (experience === null) return "invalid_experience";
+      }
       if (d.pbi !== undefined && !validPbi(d.pbi)) return "invalid_pbi";
       if (d.hours !== undefined && !validHours(d.hours)) return "invalid_hours";
       if (d.points !== undefined && !validPoints(d.points))
@@ -359,6 +372,8 @@ export function parseOp(data: unknown): Op | string {
         ...(d.pbi !== undefined ? { pbi: d.pbi as number } : {}),
         ...(d.hours !== undefined ? { hours: d.hours as number } : {}),
         ...(d.points !== undefined ? { points: d.points as number } : {}),
+        // 空の下書きは付けない（無いのと同じ）。
+        ...(experience ? { experience } : {}),
       };
     }
     default:
@@ -495,11 +510,12 @@ export class TeamNotesStore {
           createdAt: at,
           updatedAt: at,
           proposal: true,
-          // 採用すると、そのまま付箋の pbi / memo / hours / points になり、Issue 化の初期値になる（ADR 020・021、#211・#250）。
+          // 採用すると、そのまま付箋の pbi / memo / hours / points / experience になり、Issue 化の初期値になる（ADR 020・021、#211・#250・#251）。
           ...(op.pbi !== undefined ? { pbi: op.pbi } : {}),
           ...(op.memo ? { memo: op.memo } : {}),
           ...(op.hours !== undefined ? { hours: op.hours } : {}),
           ...(op.points !== undefined ? { points: op.points } : {}),
+          ...(op.experience ? { experience: op.experience } : {}),
         };
         changed.push(note);
         next.proposals!.unshift(note.id);

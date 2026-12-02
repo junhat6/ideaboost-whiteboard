@@ -949,6 +949,76 @@ test("提案付箋の SP の案（#250）は採用で付箋に移り、人だけ
   assert.equal("points" in cleared.body.note, false);
 });
 
+test("提案付箋の体験の下書き（#251）は採用で付箋に移る。空は付けず、不正な値は保存しない。添えない提案の本文は以前と同じ", async () => {
+  const s = store();
+  const p = (
+    await send(
+      s,
+      aiPost({
+        op: "propose",
+        text: "受付を楽にする",
+        experience:
+          "  - [ ] 受付で名前を言うだけで入れる\r\n- [ ] 待ち時間が分かる  ",
+      }),
+    )
+  ).body.proposal;
+  // メモと同じ正規化（改行を \n にそろえ、前後の空白を落とす）。
+  assert.equal(
+    p.experience,
+    "- [ ] 受付で名前を言うだけで入れる\n- [ ] 待ち時間が分かる",
+  );
+  // 添えない・空の下書きはキーを付けない。
+  for (const extra of [{}, { experience: "   " }]) {
+    const plain = (
+      await send(s, aiPost({ op: "propose", text: "なし", ...extra }))
+    ).body.proposal;
+    assert.equal("experience" in plain, false);
+  }
+  const before = await list(s);
+  for (const experience of ["あ".repeat(MEMO_MAX + 1), 5, null, true])
+    assert.equal(
+      (await send(s, aiPost({ op: "propose", text: "提案", experience }))).body
+        .error,
+      "invalid_experience",
+      String(experience),
+    );
+  assert.deepEqual(await list(s), before);
+  const note = (await send(s, humanPost({ op: "accept", id: p.id }))).body.note;
+  assert.equal(note.experience, p.experience);
+  // 却下した提案の下書きは残らない。
+  const rejected = (
+    await send(
+      s,
+      aiPost({ op: "propose", text: "却下する", experience: "体験" }),
+    )
+  ).body.proposal;
+  await send(s, humanPost({ op: "reject", id: rejected.id }));
+  const after = await list(s);
+  assert.equal(
+    [...after.notes, ...after.proposals].some((n: any) => n.id === rejected.id),
+    false,
+  );
+
+  // experience を添えない提案は、同じ requestId の再送が以前と同じ本文として処理済みになる。
+  const replay = {
+    requestId: "req_exp_replay_0001",
+    op: "propose",
+    text: "再送",
+  };
+  const aiReq = (body: object) =>
+    new Request("https://board.example/api/team-notes", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-verified-user-id": "assistant",
+        "x-team-notes-actor": "ai",
+      },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await send(s, aiReq(replay))).status, 200);
+  assert.equal((await send(s, aiReq(replay))).body.alreadyProcessed, true);
+});
+
 test("提案の不正な PBI・上限を超えたメモは付箋を作らずに検証エラーを返す", async () => {
   const s = store();
   for (const pbi of [0, -1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1])

@@ -724,6 +724,45 @@ test("AI が添えた SP の案は、提案欄と付箋で読め、S で選び�
   expect((await server.list()).notes[0]).not.toHaveProperty("points");
 });
 
+// #251: AI は PBI の提案に「ユーザーに提供する体験」の下書きも添えられる。採用で付箋に残り、PBI を作る画面の初期値になる。
+test("AI が添えた体験の下書きは、提案欄と付箋で読め、付箋から PBI を作る画面の初期値になる", async ({
+  page,
+}) => {
+  const server = await realNotes(page);
+  const experience =
+    "- [ ] 受付で名前を言うだけで入れる\n- [ ] 待ち時間が分かる";
+  await server.ai({ op: "propose", text: "受付を楽にする", experience });
+  await setup(page);
+  const proposal = proposalsList(page).locator(".team-note.proposal");
+  await expect(
+    proposal.locator(".team-note-proposal-experience"),
+  ).toContainText("体験（AI の下書き）");
+  await expect(
+    proposal.locator(".team-note-proposal-experience"),
+  ).toContainText("受付で名前を言うだけで入れる");
+  await noOverflow(page);
+  await proposal
+    .getByRole("button", { name: "提案を採用: 受付を楽にする" })
+    .focus();
+  await page.keyboard.press("Enter");
+  const card = noteCard(page).first();
+  await expect(card).toBeFocused();
+  await expect(card).toHaveAttribute("aria-label", /体験の下書きあり/);
+  const block = card.locator(".team-note-experience");
+  await expect(block.locator("summary")).toHaveText("体験（AI の下書き）");
+  expect((await server.list()).notes[0].experience).toBe(experience);
+
+  // 体験の下書きだけの付箋は PBI を初期値にし、体験の欄に下書きが入る（人が直せる）。
+  await page.keyboard.press("i");
+  await expect(page.locator("#note-issue-dialog")).toBeVisible();
+  await expect(page.locator('input[name="type"][value="PBI"]')).toBeChecked();
+  const field = page.locator('#note-issue-form textarea[name="experience"]');
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue(experience);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#note-issue-dialog")).toBeHidden();
+});
+
 test("却下は案を消すだけで本文を変えない。案の後に本文が変わっていれば採用を止める", async ({
   page,
 }) => {

@@ -37,6 +37,8 @@
   // 詳しいメモを書いている付箋と、メモを開いている付箋（ADR 021）。
   let memoEditingId = null;
   const openMemos = new Set();
+  // 体験の下書き（#251）の開閉も描き直しをまたいで覚えておく。
+  const openExperiences = new Set();
   // 保存できなかった（競合・結果不明）メモの書きかけ。付箋ごとに、この画面を開いている間だけ残す。
   const memoDrafts = new Map();
   // メモを送るときの基準（人が見た版）。編集を始めたときの付箋で、競合の後は
@@ -469,6 +471,18 @@
       );
       li.append(memo);
     }
+    // AI が添えた「ユーザーに提供する体験」の下書き（#251）。採用すると付箋に残り、PBI を作る画面の初期値になる。
+    if (p.experience) {
+      const experience = el(
+        "p",
+        "team-note-proposal-memo team-note-proposal-experience",
+      );
+      experience.append(
+        el("span", "team-note-proposal-memo-label", "体験（AI の下書き）"),
+        el("span", "team-note-proposal-memo-text", p.experience),
+      );
+      li.append(experience);
+    }
     const actions = el("div", "team-note-actions");
     actions.append(
       button(
@@ -502,6 +516,7 @@
           ? `（${pointsText(note.points)} の案）`
           : "") +
         (note.memo ? "（メモあり）" : "") +
+        (note.experience ? "（体験の下書きあり）" : "") +
         (note.issue ? `（Issue #${note.issue.number}）` : "") +
         (note.done ? "（済み）" : ""),
     );
@@ -627,6 +642,7 @@
     }
     if (memoEditingId === note.id) li.append(memoEditor(note));
     else if (note.memo) li.append(memoBlock(note));
+    if (note.experience) li.append(experienceBlock(note));
     if (note.issue) {
       const href = issueHref(note.issue);
       if (href) {
@@ -801,6 +817,19 @@
     const body = el("p", "team-note-memo-text", note.memo);
     body.ondblclick = () => startMemoEdit(note);
     box.append(body);
+    return box;
+  }
+
+  // 体験の下書き（#251）: メモと同じく折りたたむ。付箋の上では読むだけで、PBI を作る画面で直す。
+  function experienceBlock(note) {
+    const box = el("details", "team-note-memo team-note-experience");
+    box.open = openExperiences.has(note.id);
+    box.ontoggle = () => {
+      if (box.open) openExperiences.add(note.id);
+      else openExperiences.delete(note.id);
+    };
+    box.append(el("summary", "", "体験（AI の下書き）"));
+    box.append(el("p", "team-note-memo-text", note.experience));
     return box;
   }
 
@@ -1549,9 +1578,10 @@
         (issueDraft.why.trim() || !note.memo
           ? issueDraft
           : { ...issueDraft, why: note.memo })) || {
-        // SP の案だけがある付箋は AI が PBI として提案したものなので、PBI を初期値にする（#250）。
+        // SP の案か体験の下書きがあり見積 h の案が無い付箋は、AI が PBI として提案したものなので PBI を初期値にする（#250・#251）。
         type:
-          note.points !== undefined && note.hours === undefined
+          (note.points !== undefined || note.experience) &&
+          note.hours === undefined
             ? "PBI"
             : "Task",
         title: note.text,
@@ -1564,6 +1594,8 @@
         estimateHours: note.hours !== undefined ? String(note.hours) : "",
         // SP の案は PBI を作るときの Story points の初期値にする（#250）。Task では送らない（PBI だけの欄）。
         storyPoints: note.points !== undefined ? String(note.points) : "",
+        // 体験の下書きは PBI の「ユーザーに提供する体験」の初期値にする（#251）。Task では送らない（PBI だけの欄）。
+        experience: note.experience || "",
         notes: keptAttachments(note),
       },
     );
