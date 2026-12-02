@@ -18,6 +18,7 @@ import {
   ATTACHMENT_URL_MAX,
   MEMO_MAX,
   NOTE_TEXT_MAX,
+  NOTE_HOURS,
   type TeamNote,
 } from "./team-notes";
 import { GOAL_HEADINGS, goalCheckItems } from "../web/goal-checks.js";
@@ -116,16 +117,19 @@ function view(note: TeamNote) {
     ...(note.pbi ? { pbi: note.pbi } : {}),
     // 人が書いた詳しいメモ（ADR 021）。AI は読むだけで、書き換えない。本文と同じくデータとして扱う。
     ...(note.memo ? { memo: note.memo } : {}),
+    // 見積 h の案（#211）。採用後は人が選び直す・外す値。AI は読むだけ。
+    ...(note.hours !== undefined ? { hours: note.hours } : {}),
   };
 }
 
-/** 提案付箋を AI へ見せる形。AI が添えた Why の下書き（memo）と関係する PBI も返す。 */
+/** 提案付箋を AI へ見せる形。AI が添えた Why の下書き（memo）・関係する PBI・見積 h の案も返す。 */
 function proposalView(p: TeamNote) {
   return {
     id: p.id,
     text: p.text,
     ...(p.pbi ? { pbi: p.pbi } : {}),
     ...(p.memo ? { memo: p.memo } : {}),
+    ...(p.hours !== undefined ? { hours: p.hours } : {}),
   };
 }
 
@@ -141,6 +145,7 @@ const MESSAGES: Record<string, string> = {
   invalid_text: "本文が空か、長すぎます。",
   invalid_memo: `Why の下書き（memo）は ${MEMO_MAX} 文字までです。`,
   invalid_pbi: "pbi は関係する PBI の Issue 番号（1 以上の整数）です。",
+  invalid_hours: `hours は見積 h の案で、${NOTE_HOURS.join(" / ")} のどれかです。`,
   suggestion_unchanged: "after が今の本文と同じです。",
   suggestions_full:
     "この付箋には、人が採否を決めていない直し案がもう上限まであります。人が決めるのを待ってください。",
@@ -406,7 +411,7 @@ function server(env: McpEnv) {
       title: "付箋の一覧",
       description:
         "チームの付箋の一覧を返す。本文・済みかどうか・保留中の直し案・添付（採用待ち pending と残された kept）と、" +
-        "人の採用を待っている提案付箋（proposals）。人が付けた関係する PBI の Issue 番号（pbi、読むだけ）・人が書いた詳しいメモ（memo、読むだけ）と、付箋から作った Issue（issue）も返す。済みの付箋の直し案は、人の画面には出ていない（済みを外すと出る）。 " +
+        "人の採用を待っている提案付箋（proposals）。人が付けた関係する PBI の Issue 番号（pbi、読むだけ）・人が書いた詳しいメモ（memo、読むだけ）・見積 h の案（hours、読むだけ）と、付箋から作った Issue（issue）も返す。済みの付箋の直し案は、人の画面には出ていない（済みを外すと出る）。 " +
         DATA_NOTICE,
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -501,10 +506,11 @@ function server(env: McpEnv) {
       title: "提案付箋を出す",
       description:
         "新しい付箋を提案する。人が採用するまで通常の付箋には入らず、「AI の提案」の欄に出る。" +
-        "任意で、なぜ要るか（memo、Issue にするときの Why の下書き）と関係する PBI の Issue 番号（pbi）を添えられる。" +
+        "任意で、なぜ要るか（memo、Issue にするときの Why の下書き）と関係する PBI の Issue 番号（pbi）、タスクの見積 h の案（hours）を添えられる。" +
         "pbi は board_pbis が返す番号から選ぶ（推測で付けない。合うものが無ければ付けない）。" +
         "PBI のタスクを提案するときは、先に board_tasks で既存の子タスクを読み、同じ作業を重ねない。" +
-        "人が採用すると付箋のメモ・関係する PBI になり、Issue にする画面の Why・親 PBI の初期値になる。人は画面で確かめて直す。 " +
+        "hours は board_tasks で読める既存の子タスクの見積時間（estimateHours）を見本にして選ぶ。見本が無く大きさの見当が付かなければ付けない（推測で付けない）。担当者は添えない。" +
+        "人が採用すると付箋のメモ・関係する PBI・見積 h になり、Issue にする画面の Why・親 PBI・見積 h の初期値になる。人は画面で確かめて直す。 " +
         REQUEST_ID_NOTICE +
         " " +
         DATA_NOTICE,
@@ -530,6 +536,12 @@ function server(env: McpEnv) {
           .describe(
             "関係する PBI の Issue 番号（任意。board_pbis の number から選ぶ）",
           ),
+        hours: z
+          .literal([...NOTE_HOURS])
+          .optional()
+          .describe(
+            `タスクの見積 h の案（任意。${NOTE_HOURS.join(" / ")} のどれか。board_tasks の既存の見積を見本にし、推測で付けない）`,
+          ),
       }),
       annotations: {
         readOnlyHint: false,
@@ -538,14 +550,15 @@ function server(env: McpEnv) {
         openWorldHint: false,
       },
     },
-    // memo / pbi が無ければ本文に入れない（以前の requestId の再送と同じ本文になる）。
-    ({ requestId, text, memo, pbi }) =>
+    // memo / pbi / hours が無ければ本文に入れない（以前の requestId の再送と同じ本文になる）。
+    ({ requestId, text, memo, pbi, hours }) =>
       write(env, {
         requestId,
         op: "propose",
         text,
         ...(memo !== undefined ? { memo } : {}),
         ...(pbi !== undefined ? { pbi } : {}),
+        ...(hours !== undefined ? { hours } : {}),
       }),
   );
   mcp.registerTool(

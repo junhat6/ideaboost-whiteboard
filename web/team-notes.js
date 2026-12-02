@@ -31,6 +31,8 @@
   let editingId = null;
   // 関係する PBI を選び直している付箋（ADR 020）。
   let pbiEditingId = null;
+  // 見積 h の案を選び直している付箋（#211）。
+  let hoursEditingId = null;
   // 詳しいメモを書いている付箋と、メモを開いている付箋（ADR 021）。
   let memoEditingId = null;
   const openMemos = new Set();
@@ -72,7 +74,11 @@
       "この付箋から作った Issue として確かめられませんでした。最新を取得してください。",
     invalid_pbi: "PBI の番号を確かめられませんでした。選び直してください。",
     invalid_memo: `メモは ${MEMO_MAX} 文字までです。`,
+    invalid_hours: "見積 h を選び直してください。",
   };
+  // 見積 h の案の選択肢。Task を作る画面と同じ（task-plan.js、DO の NOTE_HOURS）。
+  const NOTE_HOURS = window.TaskPlan?.HOURS || [0.5, 1, 2, 3, 4, 5, 6, 8, 12];
+  const hoursText = (h) => `見積 ${h}h`;
 
   // ---- 関係する PBI（ADR 020） ----
   // 付箋は PBI の番号だけを持つ。題はボードの読み取り（GitHub が正本）から引き、
@@ -417,6 +423,14 @@
       );
       li.append(pbi);
     }
+    if (p.hours !== undefined)
+      li.append(
+        el(
+          "span",
+          "team-note-proposal-pbi team-note-proposal-hours",
+          hoursText(p.hours) + "（AI の案）",
+        ),
+      );
     if (p.memo) {
       const memo = el("p", "team-note-proposal-memo");
       memo.append(
@@ -453,6 +467,7 @@
       "aria-label",
       note.text +
         (note.pbi ? `（PBI ${pbiLabel(note.pbi, lanes)}）` : "") +
+        (note.hours !== undefined ? `（${hoursText(note.hours)} の案）` : "") +
         (note.memo ? "（メモあり）" : "") +
         (note.issue ? `（Issue #${note.issue.number}）` : "") +
         (note.done ? "（済み）" : ""),
@@ -553,6 +568,23 @@
       tag.onclick = () => startPbiEdit(note);
       li.append(tag);
     }
+    // 見積 h の案（#211）。AI の提案から来た値で、押して選び直す・外す。Task を作る画面の初期値になる。
+    if (hoursEditingId === note.id) li.append(hoursEditor(note));
+    else if (note.hours !== undefined) {
+      const tag = el(
+        "button",
+        "team-note-pbi team-note-hours",
+        hoursText(note.hours) + "（案）",
+      );
+      tag.type = "button";
+      tag.tabIndex = -1;
+      tag.setAttribute(
+        "aria-label",
+        `${hoursText(note.hours)} の案（H で選び直す・外す）`,
+      );
+      tag.onclick = () => startHoursEdit(note);
+      li.append(tag);
+    }
     if (memoEditingId === note.id) li.append(memoEditor(note));
     else if (note.memo) li.append(memoBlock(note));
     if (note.issue) {
@@ -633,6 +665,85 @@
       queueMicrotask(() => select.focus());
     }
     return select;
+  }
+
+  // 見積 h の案の選び直し（#211）。PBI の選び直しと同じく、Enter かクリックで保存、Escape で取り消す。
+  function hoursEditor(note) {
+    const select = document.createElement("select");
+    select.className = "team-note-pbi-edit team-note-hours-edit";
+    select.setAttribute(
+      "aria-label",
+      "見積 h の案を選ぶ（Enter で決定、Escape で取り消し）",
+    );
+    select.replaceChildren(
+      new Option("見積なし（外す）", ""),
+      ...NOTE_HOURS.map((h) => new Option(`${h}h`, String(h))),
+    );
+    select.value = note.hours !== undefined ? String(note.hours) : "";
+    select.size = Math.min(6, select.options.length);
+    let done = false;
+    const choose = () => {
+      if (done) return;
+      done = true;
+      saveHours(note, select.value === "" ? null : Number(select.value));
+    };
+    const cancel = () => {
+      if (done) return;
+      done = true;
+      hoursEditingId = null;
+      render();
+      focusNote(note.id);
+    };
+    select.onkeydown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (!e.repeat) choose();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cancel();
+      }
+      e.stopPropagation();
+    };
+    select.onclick = (e) => {
+      if (e.target.tagName !== "OPTION") return;
+      choose();
+    };
+    select.onblur = () => {
+      if (hoursEditingId === note.id) cancel();
+    };
+    if (claimFocus) {
+      claimFocus = false;
+      queueMicrotask(() => select.focus());
+    }
+    return select;
+  }
+
+  function startHoursEdit(note) {
+    if (busy || mode === "loading" || mode === "error") return;
+    editingId = null;
+    memoEditingId = null;
+    pbiEditingId = null;
+    claimFocus = true;
+    hoursEditingId = note.id;
+    render();
+  }
+
+  async function saveHours(note, hours) {
+    hoursEditingId = null;
+    if ((note.hours ?? null) === hours) {
+      render();
+      return focusNote(note.id);
+    }
+    while (busy) await inflight;
+    await write({ op: "hours", id: note.id, rev: note.rev, hours }, (data) => {
+      if (data?.note) return replace(data.note);
+      const next = { ...note, rev: note.rev + 1 };
+      if (hours === null) delete next.hours;
+      else next.hours = hours;
+      replace(next);
+    });
+    focusNote(note.id);
   }
 
   // メモ: 一言の下に折りたたむ。開閉は描き直しをまたいで覚えておく。
@@ -745,6 +856,7 @@
     if (busy || mode === "loading" || mode === "error") return;
     editingId = null;
     pbiEditingId = null;
+    hoursEditingId = null;
     claimFocus = true;
     memoEditingId = note.id;
     render();
@@ -812,6 +924,7 @@
     if (busy || mode === "loading" || mode === "error") return;
     editingId = null;
     memoEditingId = null;
+    hoursEditingId = null;
     claimFocus = true;
     pbiEditingId = note.id;
     render();
@@ -884,14 +997,15 @@
       // 編集中に再取得が返っても、入力欄を作り直さない（書きかけが blur で保存されて閉じ、
       // 続く打鍵が付箋のショートカットになるため）。編集を終えたときに最新で描き直す。
       // 編集中の付箋が剥がされていたら、編集を閉じて描き直す（閉じないと棚が止まったままになる）。
-      const editing = editingId || pbiEditingId || memoEditingId;
+      const editing =
+        editingId || pbiEditingId || hoursEditingId || memoEditingId;
       if (editing && !notes.some((n) => n.id === editing)) {
         // 書いている途中のメモも、保存できなかった書きかけも、状態行に残す。
         const draft = memoEditingId
           ? (memoDrafts.get(editing) ??
             shelf.querySelector(".team-note-memo-edit textarea")?.value.trim())
           : undefined;
-        editingId = pbiEditingId = memoEditingId = null;
+        editingId = pbiEditingId = hoursEditingId = memoEditingId = null;
         memoDrafts.delete(editing);
         memoBase.delete(editing);
         setStatus(
@@ -935,7 +1049,7 @@
         });
       }
       // 編集中は描き直さない（成功の経路と同じ理由）。
-      if (editingId || pbiEditingId || memoEditingId) return;
+      if (editingId || pbiEditingId || hoursEditingId || memoEditingId) return;
     }
     render();
     reveal();
@@ -1035,6 +1149,7 @@
     if (busy) return;
     pbiEditingId = null;
     memoEditingId = null;
+    hoursEditingId = null;
     claimFocus = true;
     editingId = note.id;
     render();
@@ -1393,6 +1508,8 @@
         parent: note.pbi ? String(note.pbi) : "",
         // 人が書いたメモを Why の初期値にする（ADR 021）。下書きがあれば下書きが優先。
         why: note.memo || "",
+        // AI の提案から来た見積 h の案を、Task の見積 h の初期値にする（#211）。人が確定するまで書かない。
+        estimateHours: note.hours !== undefined ? String(note.hours) : "",
         notes: keptAttachments(note),
       },
     );
@@ -1653,7 +1770,14 @@
       const key = JSON.stringify(
         boardLanes().map((l) => [l.number, l.title, l.state]),
       );
-      if (key === laneKey || editingId || pbiEditingId || memoEditingId) return;
+      if (
+        key === laneKey ||
+        editingId ||
+        pbiEditingId ||
+        hoursEditingId ||
+        memoEditingId
+      )
+        return;
       laneKey = key;
       render();
     },
@@ -1746,6 +1870,16 @@
       handled();
       startPbiEdit(note);
     } else if (
+      e.key.toLowerCase() === "h" &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey
+    ) {
+      // 見積 h の案を選び直す・外す・付ける（#211）。
+      handled();
+      startHoursEdit(note);
+    } else if (
       e.key.toLowerCase() === "m" &&
       !e.metaKey &&
       !e.ctrlKey &&
@@ -1820,6 +1954,7 @@
       busy ||
       editingId ||
       pbiEditingId ||
+      hoursEditingId ||
       memoEditingId ||
       document.hidden
     )
