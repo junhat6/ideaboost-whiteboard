@@ -284,6 +284,10 @@ test("SP の入力欄に終わった Sprint の完了 PBI を SP ごとの見本
       },
     ],
   };
+  // ボードは SP があると線（#219）のために起動時に /api/velocity を読む（5 分使い回す）ので、
+  // 見本の値を置いてから読み込み直す。
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
   const edit = page.locator('[data-edit-points="p0"]');
   const examples = page.locator("#estimate-popover-examples");
   await edit.focus();
@@ -317,9 +321,10 @@ test("SP の入力欄に終わった Sprint の完了 PBI を SP ごとの見本
   await page.keyboard.press("Escape");
 
   // 読めない（503）ときは「読めません」とだけ出し、保存はそのまま使える。
-  await page.reload();
+  // ボードは SP があると線（#219）のために起動時に読むので、値は読み込み直す前に差し替える。
   f.velocity.status = 503;
   f.velocity.json = { error: "story_points_unavailable" };
+  await page.reload();
   await page.locator('[data-edit-points="p0"]').focus();
   await page.keyboard.press("Enter");
   await expect(examples).toContainText("見本を読めません");
@@ -353,6 +358,10 @@ test("詳細の SP 選択にも終わった Sprint の見本を並べ、選ん�
       },
     ],
   };
+  // ボードは SP があると線（#219）のために起動時に /api/velocity を読む（5 分使い回す）ので、
+  // 見本の値を置いてから読み込み直す。
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
   const examples = page.locator("#detail-point-examples");
   const choice = (name: string) =>
     page
@@ -382,9 +391,10 @@ test("詳細の SP 選択にも終わった Sprint の見本を並べ、選ん�
   await expect.poll(() => f.writes.length).toBe(2);
 
   // 読めない（503）ときは「読めません」とだけ出し、選択・保存はそのまま使える。
-  await page.reload();
+  // ボードは SP があると線（#219）のために起動時に読むので、値は読み込み直す前に差し替える。
   f.velocity.status = 503;
   f.velocity.json = { error: "story_points_unavailable" };
+  await page.reload();
   await page.locator('.pbi-title[data-pbi="p0"]').click();
   await expect(examples).toContainText("見本を読めません");
   await expect(examples.locator("li")).toHaveCount(0);
