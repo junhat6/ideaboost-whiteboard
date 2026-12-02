@@ -5276,6 +5276,59 @@ function syncCommentControls() {
   renderCommentPreview();
 }
 const commentRenderKeys = new WeakMap();
+// GitHub で付いたリアクションの数（#231）。サーバーが 8 種・1 以上だけに絞った集計を、
+// 本文の下に絵文字と数で並べる。数は読むだけで、ここからは付け外ししない。
+const REACTION_EMOJI = [
+  ["+1", "👍", "いいね"],
+  ["-1", "👎", "よくない"],
+  ["laugh", "😄", "笑い"],
+  ["hooray", "🎉", "祝い"],
+  ["confused", "😕", "困惑"],
+  ["heart", "❤️", "ハート"],
+  ["rocket", "🚀", "ロケット"],
+  ["eyes", "👀", "見ている"],
+];
+function commentReactions(c) {
+  const r = c?.reactions;
+  if (!r || typeof r !== "object" || Array.isArray(r)) return [];
+  return REACTION_EMOJI.flatMap(([key, emoji, name]) =>
+    Number.isSafeInteger(r[key]) && r[key] > 0
+      ? [{ key, emoji, name, count: r[key] }]
+      : [],
+  );
+}
+function renderCommentReactions(article, body, c) {
+  const list = commentReactions(c);
+  let row = article.querySelector(".comment-reactions");
+  if (!list.length) {
+    row?.remove();
+    return;
+  }
+  if (!row) {
+    row = document.createElement("ul");
+    row.className = "comment-reactions";
+    row.setAttribute("aria-label", "リアクション");
+  }
+  if (body.nextSibling !== row) body.after(row);
+  row.replaceChildren(
+    ...list.map(({ key, emoji, name, count }) => {
+      const li = document.createElement("li"),
+        icon = document.createElement("span"),
+        num = document.createElement("span"),
+        label = document.createElement("span");
+      li.dataset.reaction = key;
+      li.title = `${name} ${count} 件`;
+      icon.textContent = emoji;
+      icon.setAttribute("aria-hidden", "true");
+      num.textContent = String(count);
+      num.setAttribute("aria-hidden", "true");
+      label.className = "visually-hidden";
+      label.textContent = `${emoji} ${name} ${count} 件`;
+      li.append(icon, num, label);
+      return li;
+    }),
+  );
+}
 function renderComments() {
   const root = $("#comments-list");
   const existing = new Map(
@@ -5389,7 +5442,14 @@ function renderComments() {
       if (oldHeader) oldHeader.replaceWith(header);
       else article.append(header, body);
     }
-    commentRenderKeys.set(article, { body: bodyKey, meta: metaKey });
+    const reactionsKey = JSON.stringify(commentReactions(c));
+    if (oldKeys?.reactions !== reactionsKey)
+      renderCommentReactions(article, body, c);
+    commentRenderKeys.set(article, {
+      body: bodyKey,
+      meta: metaKey,
+      reactions: reactionsKey,
+    });
     if (root.children[position] !== article)
       root.insertBefore(article, root.children[position] || null);
     kept.add(article);

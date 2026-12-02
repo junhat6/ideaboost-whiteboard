@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fixture, env, req } from "../tests/github-fixture.mjs";
-import { createComments, validateComment } from "./comments.mjs";
+import {
+  createComments,
+  normalizeComment,
+  validateComment,
+} from "./comments.mjs";
 const payload = { body: "## コメント\n原文", requestId: "comment_0123456789" };
 test("comments read/write use scoped Issue; invalid payload and arbitrary Issue never write", async () => {
   const f = fixture();
@@ -140,4 +144,31 @@ test("lightweight comments scope skips whole-board hydration and preserves outsi
     r.headers.get("server-timing"),
     /scope;dur=.*comments;dur=.*visibility;dur=/,
   );
+});
+test("comment reactions keep only known positive counts from the REST summary (#231)", () => {
+  const base = {
+    id: 5,
+    body: "案",
+    created_at: "2026-12-01T00:00:00Z",
+    user: { login: "alice" },
+  };
+  assert.deepEqual(
+    normalizeComment({
+      ...base,
+      reactions: {
+        url: "https://api.github.com/x",
+        total_count: 4,
+        "+1": 2,
+        "-1": 0,
+        eyes: 1,
+        heart: 1.5,
+        rocket: -1,
+        laugh: "3",
+        unknown: 9,
+      },
+    }).reactions,
+    { "+1": 2, eyes: 1 },
+  );
+  assert.deepEqual(normalizeComment(base).reactions, {});
+  assert.deepEqual(normalizeComment({ ...base, reactions: [1] }).reactions, {});
 });

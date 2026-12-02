@@ -28,6 +28,29 @@ export function validateCommentEdit(v) {
     throw new Error("invalid_comment");
   validateComment({ body: v.body, requestId: v.requestId });
 }
+// GitHub のリアクション 8 種（REST の reactions 集計のキー）。この順で表示する（#231）。
+export const REACTION_KEYS = [
+  "+1",
+  "-1",
+  "laugh",
+  "hooray",
+  "confused",
+  "heart",
+  "rocket",
+  "eyes",
+];
+
+/** reactions 集計から 1 以上の数だけを残す。想定外の形・値は捨てる（数を作らない）。 */
+export function normalizeReactions(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const out = {};
+  for (const key of REACTION_KEYS) {
+    const n = v[key];
+    if (Number.isSafeInteger(n) && n > 0) out[key] = n;
+  }
+  return out;
+}
+
 export function normalizeComment(v) {
   if (
     !Number.isSafeInteger(v?.id) ||
@@ -49,6 +72,7 @@ export function normalizeComment(v) {
       url: v.user?.html_url || null,
       type: v.user?.type || "User",
     },
+    reactions: normalizeReactions(v.reactions),
   };
 }
 /** All writes run behind the durable Issue coordinator; never retry a POST here. */
