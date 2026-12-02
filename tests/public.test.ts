@@ -301,3 +301,83 @@ test("学校日程POSTも固定path・Origin・rate後に既存History DOだけ�
   );
   assert.equal(calls, 4);
 });
+
+test("レビューの理由・反省（#224）は固定path・Origin・rate の後に History DO だけへ届き、query を絞る", async () => {
+  let calls = 0;
+  const keys: string[] = [];
+  const worker = createWorker(undefined, async () => {
+    throw Error("no general API");
+  });
+  const bindings = {
+    ...env,
+    ESTIMATE_HOURS_READ_ENABLED: "true",
+    PUBLIC_LIMITER: {
+      limit: async ({ key }: { key: string }) => {
+        keys.push(key);
+        return { success: true };
+      },
+    },
+    HISTORY: {
+      getByName: (name: string) => {
+        assert.equal(name, "engineer-first/idea-boost:observations-v1");
+        return {
+          fetch: async (r: Request) => {
+            calls++;
+            assert.equal(
+              r.headers.get("x-verified-user-id"),
+              "public-anonymous",
+            );
+            return Response.json({ ok: true });
+          },
+        };
+      },
+    },
+  };
+  for (const [suffix, method, status] of [
+    ["/api/review-notes?milestone=9", "GET", 200],
+    ["/api/review-notes", "POST", 200],
+    ["/api/review-notes", "GET", 400],
+    ["/api/review-notes?milestone=9&milestone=8", "GET", 400],
+    ["/api/review-notes?milestone=9&repo=evil", "GET", 400],
+    ["/api/review-notes?milestone=9", "POST", 400],
+  ] as const)
+    assert.equal(
+      (await worker.fetch(request(suffix, method), bindings)).status,
+      status,
+      `${method} ${suffix}`,
+    );
+  // ボードの読み書き（public-read/write）とは別の共有 key。
+  assert.deepEqual(keys.slice(0, 2), [
+    "public-review-read",
+    "public-review-write",
+  ]);
+  assert.equal(
+    (
+      await worker.fetch(
+        request("/api/review-notes", "POST", "https://evil.test"),
+        bindings,
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await worker.fetch(request("/api/review-notes", "POST"), {
+        ...bindings,
+        PUBLIC_LIMITER: { limit: async () => ({ success: false }) },
+      })
+    ).status,
+    429,
+  );
+  // 観測の読み取りが無効なら DO に届かず 503（画面はこの端末だけの保存に戻る）。
+  assert.equal(
+    (
+      await worker.fetch(request("/api/review-notes?milestone=9"), {
+        ...bindings,
+        ESTIMATE_HOURS_READ_ENABLED: undefined,
+      })
+    ).status,
+    503,
+  );
+  assert.equal(calls, 2);
+});

@@ -200,10 +200,13 @@ export function createWorker(
                   // 同じ key だと、数人が棚を開いているだけでボードの読み取りが 429 になる。
                   // 付箋の Issue 化（/api/team-notes/<id>/issue）は GitHub への書き込みなので、
                   // 付箋の枠ではなく Issue の編集と同じ public-write の枠を使う。
+                  // まとめの理由・反省の共有（#224）も、数人が同時に書くとボードの編集を 429 にしないよう別の key。
                   key:
                     (url.pathname === "/api/team-notes"
                       ? "public-notes-"
-                      : "public-") +
+                      : url.pathname === "/api/review-notes"
+                        ? "public-review-"
+                        : "public-") +
                     (request.method === "POST" ? "write" : "read"),
                 })
               ).success
@@ -306,6 +309,25 @@ export function createWorker(
             throw new AccessError(400, "invalid_query");
           if (!env.HISTORY || env.ESTIMATE_HOURS_READ_ENABLED !== "true")
             throw new AccessError(503, "estimate_hours_unavailable");
+          return secure(
+            await env.HISTORY.getByName(
+              "engineer-first/idea-boost:observations-v1",
+            ).fetch(internal),
+          );
+        }
+        // レビュー用まとめの理由・反省の共有（#224）。観測履歴と同じ DO に置き、GitHub へは書かない。
+        // GET は milestone を 1 つだけ、POST は query なし（milestone は本文）。
+        if (new URL(request.url).pathname === "/api/review-notes") {
+          const params = new URL(request.url).searchParams;
+          const keys = [...params.keys()];
+          if (
+            request.method === "GET"
+              ? keys.length !== 1 || keys[0] !== "milestone"
+              : keys.length !== 0
+          )
+            throw new AccessError(400, "invalid_query");
+          if (!env.HISTORY || env.ESTIMATE_HOURS_READ_ENABLED !== "true")
+            throw new AccessError(503, "review_notes_unavailable");
           return secure(
             await env.HISTORY.getByName(
               "engineer-first/idea-boost:observations-v1",
@@ -415,6 +437,53 @@ export function createWorker(
           // PBI 自身の編集の DO とは分ける（作成の fence で PBI の編集まで止めないため）。
           const coordinator = env.MUTATIONS.getByName(
             `engineer-first/idea-boost:pbi-task:${pbiTask[1]}`,
+          );
+          try {
+            return secure(await coordinator.fetch(internal));
+          } catch {
+            // 転送で失敗しても Issue はできているかもしれない。再送を促さない。
+            return secure(
+              Response.json(
+                {
+                  ok: false,
+                  error: "mutation_outcome_unresolved",
+                  ambiguous: true,
+                },
+                { status: 503 },
+              ),
+            );
+          }
+        }
+        const pbiCreate = new URL(request.url).pathname.match(
+          /^\/api\/pbi-drafts\/(d_[a-z0-9]{16,32})\/issue$/,
+        );
+        if (pbiCreate) {
+          // ツールバーから付箋を経ずに PBI を作る（#225、ADR 027）。付箋の Issue 化と同じ水準で守る。
+          // 付箋の棚とは独立（TEAM_NOTES_ENABLED に依らない、＋タスクと同じ）。
+          if (request.method !== "POST")
+            throw new AccessError(405, "method_not_allowed");
+          if (githubWritesDisabled(env))
+            throw new AccessError(403, "github_writes_disabled");
+          if (!env.MUTATIONS)
+            throw new AccessError(503, "mutation_coordinator_not_configured");
+          // 作成専用の枠は付箋の Issue 化・＋タスクと同じ binding・同じ key で数える（入口を増やして
+          // 作成の枠を増やさない）。binding が無い構成では閉じる。
+          if (!env.NOTE_ISSUE_LIMITER)
+            throw new AccessError(503, "rate_limit_not_configured");
+          if (
+            !(
+              await env.NOTE_ISSUE_LIMITER.limit({
+                key:
+                  env.AUTH_MODE === "public-temporary"
+                    ? "public-note-issue"
+                    : "note-issue:" + user.id,
+              })
+            ).success
+          )
+            throw new AccessError(429, "rate_limited");
+          // 下書きごとの DO で直列化し、requestId ごとの受領・「この下書きの PBI」・結果不明の fence を持つ。
+          const coordinator = env.MUTATIONS.getByName(
+            `engineer-first/idea-boost:pbi-create:${pbiCreate[1]}`,
           );
           try {
             return secure(await coordinator.fetch(internal));

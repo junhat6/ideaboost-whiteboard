@@ -1,3 +1,13 @@
+import {
+  applyReviewWrite,
+  expiredReviewKeys,
+  parseReviewWrite,
+  REVIEW_RECEIPTS_MAX,
+  reviewNotesKey,
+  reviewWriteInput,
+  storedReviewNotes,
+  type ReviewReceipt,
+} from "./review-notes";
 // 保存観測は不変。表示時だけ最新の対象・見積で投影し、完了日時は推測しない。
 export type BurnTask = {
   id: string;
@@ -1130,11 +1140,113 @@ export class BurnHistory {
       return Response.json({ ok: true, milestone, entry });
     });
   }
+  // レビュー用まとめの理由・反省（#224）。読むたびに公開範囲を確かめ（観測の読み取りをまとめて使う）、
+  // その Sprint が今の milestone に無ければ返さない。
+  private async readReviewNotes(milestone: number) {
+    const { source } = await this.collection();
+    if (!source.milestones.some((m) => m.number === milestone))
+      return Response.json({ error: "sprint_unavailable" }, { status: 404 });
+    const notes = storedReviewNotes(
+      await this.storage.get<unknown>(reviewNotesKey(milestone)),
+    );
+    return Response.json({
+      ok: true,
+      milestone,
+      fields: notes?.fields ?? {},
+    });
+  }
+  // 1 欄だけを書く。revision が違えば上書きせず今の値を返す（自動で再送させない）。
+  private async saveReviewNote(request: Request) {
+    if (request.headers.get("Origin") !== new URL(request.url).origin)
+      return Response.json({ error: "origin_mismatch" }, { status: 403 });
+    const write = parseReviewWrite(await readSmallBody(request));
+    if (!write)
+      return Response.json({ error: "invalid_review_note" }, { status: 400 });
+    // 控えには本文を残さない（欄を消した後・保存期間の後に本文が残らないよう、入力の hash だけ）。
+    const input = await reviewWriteInput(write);
+    return this.enqueue(async () => {
+      // 書き込みのたびに公開範囲を確かめ直す（失効していれば 403 で残さない）。
+      const { source } = await this.collect();
+      if (!source.milestones.some((m) => m.number === write.milestone))
+        return Response.json({ error: "sprint_unavailable" }, { status: 404 });
+      const stored = await this.storage.get<unknown>("review-receipts"),
+        receipts: ReviewReceipt[] = Array.isArray(stored) ? stored : [],
+        receipt = receipts.find((r) => r?.id === write.requestId);
+      if (receipt)
+        return receipt.input === input
+          ? Response.json({
+              ok: true,
+              milestone: receipt.milestone,
+              field: receipt.field,
+              note: { text: write.text, revision: receipt.revision },
+            })
+          : Response.json({ error: "request_id_reused" }, { status: 409 });
+      const key = reviewNotesKey(write.milestone),
+        now = this.now();
+      const result = applyReviewWrite(
+        storedReviewNotes(await this.storage.get<unknown>(key)),
+        write,
+        crypto.randomUUID(),
+        now,
+      );
+      if (!result.ok)
+        return Response.json(
+          {
+            error: result.error,
+            ...(result.note ? { field: write.field, note: result.note } : {}),
+          },
+          { status: result.status },
+        );
+      const nextReceipts = [
+        ...receipts,
+        {
+          id: write.requestId,
+          input,
+          milestone: write.milestone,
+          field: write.field,
+          revision: result.note.revision,
+        },
+      ].slice(-REVIEW_RECEIPTS_MAX);
+      // 欄の値と控えは 1 つの更新で書く（途中で落ちて控えだけ・値だけにならない）。
+      await this.storage.transaction(async (tx) => {
+        if (result.next)
+          await tx.put({ [key]: result.next, "review-receipts": nextReceipts });
+        else {
+          await tx.delete(key);
+          await tx.put("review-receipts", nextReceipts);
+        }
+      });
+      // 件数と保存期間の上限。古い Sprint の保存を消す。
+      const expired = expiredReviewKeys(
+        await this.storage.list<unknown>({ prefix: "review-notes:" }),
+        now,
+      );
+      if (expired.length) await this.storage.delete(expired);
+      return Response.json({
+        ok: true,
+        milestone: write.milestone,
+        field: write.field,
+        note: result.note,
+      });
+    });
+  }
   async fetch(request: Request) {
     const raw = new URL(request.url).searchParams.get("milestone");
     if (raw !== null && !/^[1-9]\d{0,8}$/.test(raw))
       return Response.json({ error: "invalid_milestone" }, { status: 400 });
     try {
+      if (new URL(request.url).pathname === "/api/review-notes") {
+        if (request.method === "POST")
+          return raw === null
+            ? await this.saveReviewNote(request)
+            : Response.json({ error: "invalid_review_note" }, { status: 400 });
+        if (request.method !== "GET" || raw === null)
+          return Response.json(
+            { error: "invalid_review_note" },
+            { status: 400 },
+          );
+        return await this.readReviewNotes(Number(raw));
+      }
       if (request.method === "POST") {
         if (new URL(request.url).pathname === "/api/burndown/daily")
           return raw === null

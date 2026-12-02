@@ -3534,6 +3534,28 @@ input[type="checkbox"] {
 .sprint-review-dialog .review-copy-status[data-state="error"] {
   color: var(--error);
 }
+/* 理由と反省のチーム共有（#224）。保存の状態と、競合・結果不明のときの「読み直す」。 */
+.sprint-review-dialog .review-shared-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sprint-review-dialog .review-shared-status[hidden] {
+  display: none;
+}
+/* 競合・結果不明は、下の反省を書いている最中でも見えるよう、まとめの上端に留める。 */
+.sprint-review-dialog .review-shared-status[data-state="error"] {
+  position: sticky;
+  top: -24px;
+  z-index: 1;
+  padding: 6px 0;
+  background-color: inherit;
+  color: var(--error);
+}
 .sprint-review-dialog h3 {
   margin: 24px 0 8px;
   font-size: 16px;
@@ -5352,6 +5374,11 @@ main > #board-scroll {
 .note-issue-row:has(> [data-for="Task"][hidden]) {
   grid-template-columns: 180px;
 }
+/* ツールバーの「＋PBI」（#225）は Status を狭く、Sprint の題を広く。Sprint の注記で Status 欄を縦に伸ばさない。 */
+.pbi-create-row {
+  grid-template-columns: 180px 1fr;
+  align-items: start;
+}
 /* 見積 h を書けない接続では、担当者だけを全幅で出す（#194・#196）。 */
 .task-plan:has(> .task-plan-hours[hidden]) {
   grid-template-columns: 1fr;
@@ -5735,7 +5762,8 @@ main > #board-scroll {
   ~ #board-scroll
   .pbi-note-add,
 :root:fullscreen .pbi-note-add,
-:root:fullscreen .pbi-task-add {
+:root:fullscreen .pbi-task-add,
+:root:fullscreen #pbi-create-open {
   display: none;
 }
 

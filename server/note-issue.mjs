@@ -182,3 +182,44 @@ export function validatePbiTask(v, pbi) {
   });
   return { ...input, noteId: null };
 }
+
+/** ツールバーから作る PBI の下書き ID（#225）。画面が下書きごとに作り、DO の鍵にする。 */
+const PBI_DRAFT_ID = /^d_[a-z0-9]{16,32}$/;
+const PBI_CREATE_KEYS = new Set([
+  "requestId",
+  "draftId",
+  "title",
+  "status",
+  "milestone",
+  ...NOTE_ISSUE_FIELDS.PBI.map((f) => f.key),
+]);
+
+/**
+ * ツールバーから付箋を経ずに PBI を作る要求（#225、ADR 027）。欄と本文の形は付箋からの PBI と同じ
+ * （validateNoteIssue に任せる）。種類は PBI に固定し、親・付箋 ID・Task の欄・見積 h・担当者は受けない。
+ * 任意の `milestone`（Sprint、開いた milestone の番号）を受ける。未指定は欄ごと返さない。
+ */
+export function validatePbiCreate(v, draftId) {
+  if (typeof draftId !== "string" || !PBI_DRAFT_ID.test(draftId))
+    fail("invalid_draft");
+  if (!v || typeof v !== "object" || Array.isArray(v)) fail("invalid_fields");
+  if (Object.keys(v).some((k) => !PBI_CREATE_KEYS.has(k)))
+    fail("invalid_fields");
+  if (v.draftId !== draftId) fail("invalid_draft");
+  const milestone = {};
+  if (Object.hasOwn(v, "milestone")) {
+    if (!Number.isSafeInteger(v.milestone) || v.milestone < 1)
+      fail("invalid_milestone");
+    milestone.milestone = v.milestone;
+  }
+  const rest = { ...v };
+  delete rest.draftId;
+  delete rest.milestone;
+  // noteId は付箋の検証を通すための仮の値。受領や本文には使わない。
+  const input = validateNoteIssue({
+    ...rest,
+    noteId: "n_pbicreate0",
+    type: "PBI",
+  });
+  return { ...input, noteId: null, draftId, ...milestone };
+}

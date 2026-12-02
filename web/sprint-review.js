@@ -1269,6 +1269,18 @@ function boardOf(scope) {
 }
 const carriedLabel = (c) => `前回（${c.sprint}）に決めた「次に変えること」`;
 const CARRIED_NOTE = "この端末で書いた分だけを表示します";
+const CARRIED_SHARED_NOTE = "チームで共有している内容です";
+
+/**
+ * 前回の Sprint（前回のベロシティと同じ選び方）。チームの共有（#224）から「次に変えること」を読むため。
+ * @returns {{number: number, title: string}|null}
+ */
+export function previousSprint(notes) {
+  const last = lastSprint(notes);
+  return last?.title && Number.isSafeInteger(last.number) && last.number > 0
+    ? { number: last.number, title: last.title }
+    : null;
+}
 
 function renderCarried(root, carried) {
   const box = root.querySelector("#review-carried");
@@ -1279,7 +1291,11 @@ function renderCarried(root, carried) {
       ? [
           el("span", { class: "review-stat-label" }, carriedLabel(carried)),
           el("p", { class: "review-carried-text" }, carried.text),
-          el("span", { class: "review-carried-note" }, `${CARRIED_NOTE}。`),
+          el(
+            "span",
+            { class: "review-carried-note" },
+            `${carried.shared ? CARRIED_SHARED_NOTE : CARRIED_NOTE}。`,
+          ),
         ]
       : []),
   );
@@ -1331,7 +1347,7 @@ export function renderVelocity(root, notes) {
   trend.hidden = !history;
 }
 
-// 人が書く欄を、この端末のブラウザにだけ残す（GitHub・サーバーへは送らない）。
+// 人が書く欄を、この端末のブラウザにも残す（GitHub へは送らない。理由と反省のチーム共有は #224 の app.js）。
 // 保存の単位は「表示範囲 × Sprint」。範囲が違えば別の保存として扱い、混ぜない。
 // app.js が localStorage の読み書きと失効時の消去を持ち、ここは値の組み立てだけを持つ。
 export const SAVED_NOTES_LIMIT = 4;
@@ -1396,6 +1412,85 @@ export function storeNotes(saved, key, notes, now) {
       : rest;
   entries.sort((a, b) => b.at - a.at);
   return { entries: entries.slice(0, SAVED_NOTES_LIMIT) };
+}
+
+// チームで共有する欄（#224）。サーバーの欄名は「good」「change」「reason:<タスクの id>」。
+// タスクの id が欄名に使えない形なら、その理由は共有せずこの端末にだけ残す。
+const SHARED_TASK = /^[A-Za-z0-9_=-]{1,100}$/;
+export const SHARED_REASON_MAX = 200,
+  SHARED_REFLECTION_MAX = 1000;
+/** 入力欄から共有の欄名を引く。共有しない欄（前回のベロシティなど）は "" */
+export function sharedField(input) {
+  const reason = input?.dataset?.reviewReason,
+    reflection = input?.dataset?.reviewReflection;
+  if (typeof reason === "string")
+    return SHARED_TASK.test(reason) ? `reason:${reason}` : "";
+  return reflection === "good" || reflection === "change" ? reflection : "";
+}
+/** 共有の欄名の今の本文。 */
+export function sharedText(notes, field) {
+  if (field === "good" || field === "change")
+    return notes.reflection[field] || "";
+  return field.startsWith("reason:")
+    ? notes.reasons.get(field.slice(7)) || ""
+    : "";
+}
+/** 共有の欄の本文が上限を超えていないか（超えたら送らない）。 */
+export function sharedTextFits(field, value) {
+  return (
+    [...value].length <=
+      (field.startsWith("reason:")
+        ? SHARED_REASON_MAX
+        : SHARED_REFLECTION_MAX) &&
+    // サーバーは 4KB までの本文しか受け取らない（絵文字などは 1 字が 4 バイト）。
+    new TextEncoder().encode(JSON.stringify(value)).length <= 3600
+  );
+}
+/** 今の欄のうち中身のある共有の欄名。 */
+export function sharedFields(notes) {
+  return [
+    ...["good", "change"].filter((k) => notes.reflection[k]),
+    ...[...notes.reasons]
+      .filter(([id, v]) => v && SHARED_TASK.test(id))
+      .map(([id]) => `reason:${id}`),
+  ];
+}
+/**
+ * サーバーの応答（fields）を検証して取り出す。形が違う欄は捨てる。
+ * @returns {Map<string, {text: string, revision: string}>|null} 全体の形が違えば null
+ */
+export function readSharedFields(fields) {
+  if (!fields || typeof fields !== "object" || Array.isArray(fields))
+    return null;
+  const out = new Map();
+  for (const [key, note] of Object.entries(fields))
+    if (
+      /^(?:good|change|reason:[A-Za-z0-9_=-]{1,100})$/.test(key) &&
+      typeof note?.text === "string" &&
+      note.text &&
+      typeof note.revision === "string"
+    )
+      out.set(key, { text: note.text, revision: note.revision });
+  return out;
+}
+/** 共有の値を欄へ当てる。keep の欄（書きかけ）は変えない。 */
+export function applySharedText(notes, field, value) {
+  if (field === "good" || field === "change") notes.reflection[field] = value;
+  else if (field.startsWith("reason:")) {
+    if (value) notes.reasons.set(field.slice(7), value);
+    else notes.reasons.delete(field.slice(7));
+  }
+}
+/** 画面の入力欄の値を notes に合わせる（keep の欄＝書きかけは変えない）。 */
+export function syncSharedInputs(root, notes, keep) {
+  for (const input of root.querySelectorAll(
+    "[data-review-reason],[data-review-reflection]",
+  )) {
+    const field = sharedField(input);
+    if (!field || keep.has(field)) continue;
+    const value = sharedText(notes, field);
+    if (input.value !== value) input.value = value;
+  }
 }
 
 // ボードの画像（#118）。スライドの「ボードのスクショ」を OS のスクリーンショットで切り抜かずに貼るため、

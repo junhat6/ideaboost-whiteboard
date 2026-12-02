@@ -87,6 +87,15 @@ export async function setup(
     status: 200,
     json: { ok: true, sprints: [], checkedAt: "2026-10-26T00:00:00Z" },
   };
+  // レビューの理由・反省の共有（#224）。既定は読めない（503）で、画面はこの端末だけの保存に戻る。
+  // 共有を試す試験は status を 200 にし、store（milestone → 欄）を直接書き換えて「ほかの人の書き込み」を作る。
+  // post は POST だけの差し替え（"abort" は応答なし、数値はその status で保存しない）。
+  const reviewNotes: {
+    status: number;
+    post: "ok" | "abort" | number;
+    store: Map<number, Record<string, { text: string; revision: string }>>;
+    writes: any[];
+  } = { status: 503, post: "ok", store: new Map(), writes: [] };
   await page.route("**/api/**", async (route) => {
     const p = new URL(route.request().url()).pathname.slice(prefix.length);
     // 付箋の棚は各試験が個別に route する。無ければ静的プレビューの見本（サンプル表示）になる。
@@ -124,6 +133,53 @@ export async function setup(
         status: 404,
         json: { error: "sprint_unavailable" },
       });
+    if (p === "/api/review-notes") {
+      if (reviewNotes.status !== 200)
+        return route.fulfill({
+          status: reviewNotes.status,
+          json: { error: "review_notes_unavailable" },
+        });
+      if (route.request().method() === "GET") {
+        const milestone = Number(
+          new URL(route.request().url()).searchParams.get("milestone"),
+        );
+        return route.fulfill({
+          json: {
+            ok: true,
+            milestone,
+            fields: reviewNotes.store.get(milestone) ?? {},
+          },
+        });
+      }
+      const body = route.request().postDataJSON();
+      reviewNotes.writes.push(body);
+      if (reviewNotes.post === "abort") return route.abort("connectionreset");
+      if (typeof reviewNotes.post === "number")
+        return route.fulfill({
+          status: reviewNotes.post,
+          json: { error: "rate_limited" },
+        });
+      const fields = { ...(reviewNotes.store.get(body.milestone) ?? {}) };
+      const current = fields[body.field];
+      if ((current?.revision ?? "0") !== body.expectedRevision)
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: "review_note_conflict",
+            field: body.field,
+            note: current ?? { text: "", revision: "0" },
+          },
+        });
+      const note = body.text
+        ? { text: body.text, revision: crypto.randomUUID() }
+        : { text: "", revision: "0" };
+      if (body.text) fields[body.field] = note;
+      else delete fields[body.field];
+      reviewNotes.store.set(body.milestone, fields);
+      return route.fulfill({
+        json: { ok: true, milestone: body.milestone, field: body.field, note },
+      });
+    }
     if (p === "/api/burndown/daily" && route.request().method() === "POST") {
       dailyRecords.bodies.push(route.request().postDataJSON());
       return dailyRecords.status === 200
@@ -184,6 +240,7 @@ export async function setup(
     velocity,
     dailyRecords,
     milestones,
+    reviewNotes,
   };
 }
 
