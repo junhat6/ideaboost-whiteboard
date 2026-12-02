@@ -1512,3 +1512,70 @@ test("review PBI list marks the same average-velocity cut as the board and copie
   await expect(dialog.locator("#review-cut")).toBeHidden();
   expect(f.posts()).toBe(before);
 });
+
+// スライドで映す（#223）: 保存と同じ 7 枚を同じ順で 1 枚ずつ映し、キーで送り、Esc でまとめの入口へ戻る。
+// 作れない画像は飛ばして status に理由を残す。GitHub へは書かない。
+test("slides show the summary images in slide order, step by keyboard and return focus on Escape", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  const open = dialog.getByRole("button", { name: "スライドで映す" });
+  await expect(open).toBeEnabled();
+  await dialog
+    .getByRole("heading", { name: "スプリントレビュー用まとめ" })
+    .click();
+  await page.keyboard.press("s");
+  const stage = page.locator("#sprint-review-slides");
+  const count = page.locator("#sprint-review-slide-count");
+  await expect(stage).toBeVisible();
+  await expect(stage).toBeFocused();
+  const status = dialog.locator("#sprint-review-status");
+  // サンプル表示にはバーンダウンの記録が無いので飛ばし、理由を出す。
+  await expect(status).toContainText("6 枚をスライドで映しています。");
+  await expect(status).toContainText("飛ばした画像: バーンダウン");
+  const labels: string[] = [];
+  await expect(count).toHaveText("ボード 1 / 6");
+  for (let i = 0; i < 6; i++) {
+    labels.push((await count.textContent())!.split(" ").slice(0, -3).join(" "));
+    await expect(page.locator("#sprint-review-slide-image")).toHaveAttribute(
+      "src",
+      /^blob:/,
+    );
+    await page.keyboard.press(i % 2 ? "ArrowRight" : "PageDown");
+  }
+  expect(labels).toEqual([
+    "ボード",
+    "ベロシティ",
+    "PBI 一覧",
+    "デモゴール",
+    "残ったタスク",
+    "反省",
+  ]);
+  // 最後の次は回り込まない。←・PageUp で戻り、Home / End で先頭と最後へ。
+  await expect(count).toHaveText("反省 6 / 6");
+  await page.keyboard.press("ArrowLeft");
+  await expect(count).toHaveText("残ったタスク 5 / 6");
+  await page.keyboard.press("PageUp");
+  await expect(count).toHaveText("デモゴール 4 / 6");
+  await page.keyboard.press("Home");
+  await expect(count).toHaveText("ボード 1 / 6");
+  await page.keyboard.press("ArrowLeft");
+  await expect(count).toHaveText("ボード 1 / 6");
+  await page.keyboard.press(" ");
+  await expect(count).toHaveText("ベロシティ 2 / 6");
+  await page.keyboard.press("End");
+  await expect(count).toHaveText("反省 6 / 6");
+  // Esc はスライドだけを閉じ、まとめは開いたまま入口へフォーカスを戻す。
+  await page.keyboard.press("Escape");
+  await expect(stage).toBeHidden();
+  await expect(dialog).toBeVisible();
+  await expect(open).toBeFocused();
+  await expect
+    .poll(() => page.evaluate(() => document.fullscreenElement === null))
+    .toBe(true);
+  expect(f.posts()).toBe(before);
+});

@@ -2035,6 +2035,51 @@ dialog dt,
 #comment-form {
   margin-top: 24px;
 }
+/* コメントの「書く / プレビュー」（#226）。見出しの右にタブを置き、プレビューは入力欄と同じ
+   枠・同じ最小の高さで、一覧のコメントと同じ文字（16px/1.85）で描く。 */
+.comment-compose-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.comment-tabs {
+  display: flex;
+  gap: 4px;
+}
+.comment-tabs [role="tab"] {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.comment-tabs [role="tab"]:hover {
+  background: transparent;
+  color: var(--ink);
+}
+.comment-tabs [role="tab"][aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+}
+#comment-preview {
+  box-sizing: border-box;
+  max-width: none;
+  min-height: 130px;
+  margin-top: 8px;
+  padding: 11px;
+  border: 1px solid #d8e0d5;
+  border-radius: 6px;
+  background: #fcfdfb;
+}
+#comment-preview.comment-preview-empty {
+  color: var(--muted);
+  font-size: 14px;
+}
 .detail-dialog #comment-body {
   display: block;
   width: 100%;
@@ -3425,6 +3470,60 @@ input[type="checkbox"] {
 .review-actions .primary {
   padding: 6px 16px;
   font-size: 14px;
+}
+/* スライドで映す（#223）: まとめの画像を 16:9 の全画面に 1 枚ずつ、縦横比を保って収める。
+   全画面にできない環境でも画面いっぱいに出す。余白は投影で目立たない黒にする。 */
+.review-slides {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  background: #000;
+}
+.review-slides[hidden] {
+  display: none;
+}
+.review-slides:focus {
+  outline: none;
+}
+.review-slides img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.sprint-review-dialog .review-slide-count {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  margin: 0;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #000000a6;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.review-slides-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: #000000a6;
+  color: #fff;
+  font-size: 20px;
+  cursor: pointer;
 }
 .sprint-review-dialog .review-copy-status {
   min-height: 1.6em;
