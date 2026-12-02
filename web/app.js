@@ -1362,21 +1362,6 @@ function paintBoardTotals() {
 // 読み取りはレビュー用まとめ・picker と同じ /api/velocity（5 分使い回す）だけで、書き込みはない。
 let boardVelocity = { adapter: null, scope: "", sprints: null, math: null },
   boardVelocityTried = { adapter: null, scope: "", until: 0 };
-function boardVelocityTarget(math, sprints) {
-  const average = math.averageVelocity(sprints);
-  if (average?.state === "ok" && !average.unpointed)
-    return {
-      value: average.average,
-      label: `直近 ${average.count} Sprint の平均`,
-    };
-  const last = sprints[0];
-  return last &&
-    typeof last.velocity === "number" &&
-    Number.isFinite(last.velocity) &&
-    !last.unpointed
-    ? { value: last.velocity, label: "前回のベロシティ" }
-    : null;
-}
 function loadBoardVelocity() {
   const source = adapter,
     scope = displayScope();
@@ -1436,8 +1421,8 @@ function paintBoardVelocityCut() {
   if (boardVelocity.adapter !== adapter || boardVelocity.scope !== scope)
     return;
   const { math, sprints } = boardVelocity;
-  if (!math?.velocityCut) return;
-  const target = boardVelocityTarget(math, sprints);
+  if (!math?.velocityCut || !math.velocityTarget) return;
+  const target = math.velocityTarget(sprints);
   if (!target) return;
   const points = new Map();
   for (const lane of lanes)
@@ -8173,10 +8158,15 @@ function renderReviewVelocity() {
     reviewNotes,
   );
   reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
+  // 平均に収まる線（#221）も同じベロシティから引く（届く前・読めないときは出さない）。
+  reviewModule.renderCut($("#sprint-review-body"), reviewCut());
   // ベロシティの画像（#125）は、終わった Sprint の値が読めてから押せる（読み込み中・取得できないは押せない）。
   $("#sprint-review-copy-velocity").disabled =
     !reviewModel?.pbis.length || reviewNotes.velocity.state !== "ok";
   updateReviewSave();
+}
+function reviewCut(model = reviewModel) {
+  return model ? reviewModule.reviewCut(model, reviewNotes) : null;
 }
 function velocityHistory() {
   return reviewNotes.velocity.state === "ok"
@@ -8523,6 +8513,7 @@ $("#sprint-review-copy").onclick = async () => {
     reflection: reviewNotes.reflection,
     carried: reviewNotes.carried,
     history: velocityHistory(),
+    cut: reviewCut(model),
   };
   const markdown = reviewModule.reviewMarkdown(model, notes);
   const status = $("#sprint-review-status");
@@ -8618,7 +8609,7 @@ $("#sprint-review-copy-pbis").onclick = () => {
   if (!reviewModule || !reviewModel) return;
   copyReviewImage(
     reviewModel,
-    reviewModule.pbiTableImageSvg(reviewModel),
+    reviewModule.pbiTableImageSvg(reviewModel, reviewCut()),
     "PBI 一覧を画像でコピーしました。スライドに貼り付けられます。",
   );
 };
@@ -8740,7 +8731,10 @@ async function saveReviewImages() {
             ? reviewModule.velocityImageSvg(model, reviewNotes)
             : { skip: "終わった Sprint の値を読めません" },
       ],
-      ["PBI 一覧", () => reviewModule.pbiTableImageSvg(model)],
+      [
+        "PBI 一覧",
+        () => reviewModule.pbiTableImageSvg(model, reviewCut(model)),
+      ],
       ["デモゴール", () => reviewModule.goalImageSvg(model)],
       [
         "残ったタスク",
