@@ -713,9 +713,37 @@
         <div id="comments-list"></div>
         <button type="button" id="comments-more" hidden>さらに読み込む</button>
         <form id="comment-form">
-          <label id="comment-body-label" for="comment-body"
-            >コメントを追加</label
-          >
+          <div class="comment-compose-head">
+            <label id="comment-body-label" for="comment-body"
+              >コメントを追加</label
+            >
+            <div
+              class="comment-tabs"
+              role="tablist"
+              aria-label="コメントの書き方"
+            >
+              <button
+                type="button"
+                role="tab"
+                id="comment-tab-write"
+                aria-selected="true"
+                aria-controls="comment-body"
+                aria-keyshortcuts="Control+Shift+P Meta+Shift+P"
+              >
+                書く</button
+              ><button
+                type="button"
+                role="tab"
+                id="comment-tab-preview"
+                aria-selected="false"
+                aria-controls="comment-preview"
+                aria-keyshortcuts="Control+Shift+P Meta+Shift+P"
+                tabindex="-1"
+              >
+                プレビュー
+              </button>
+            </div>
+          </div>
           <textarea
             id="comment-body"
             rows="4"
@@ -730,6 +758,13 @@
             aria-label="メンションする担当者の候補"
             hidden
           ></ul>
+          <div
+            id="comment-preview"
+            role="tabpanel"
+            aria-labelledby="comment-tab-preview"
+            tabindex="0"
+            hidden
+          ></div>
           <p class="comment-identity">
             GitHub Appとして投稿されます。現在はURLを知る人が投稿できます。
           </p>

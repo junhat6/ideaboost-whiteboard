@@ -5094,6 +5094,7 @@ async function loadLinkedPrs(more = false) {
   }
 }
 const commentDrafts = new Map();
+let commentPreview = false; // コメントの「書く / プレビュー」（#226）
 const commentReadPools = new WeakMap();
 async function readCommentPage(source, number, page, current) {
   let pool = commentReadPools.get(source);
@@ -5177,6 +5178,7 @@ function clearComments() {
   $("#comment-body").value = "";
   $("#comment-body").disabled = false;
   closeMention();
+  setCommentPreview(false);
   $("#post-comment").disabled = true;
   $("#post-comment").textContent = "コメントを投稿";
   $("#comment-state").textContent = "";
@@ -5212,6 +5214,7 @@ function setupComments() {
   commentComposing = false;
   $("#comment-body").value = commentEntry().body;
   closeMention();
+  setCommentPreview(false);
   $("#comments-list")
     .querySelectorAll(".comment-content")
     .forEach((n) => composerModule?.clearPreview(n));
@@ -5259,6 +5262,7 @@ function syncCommentControls() {
   $("#comments-more").hidden = !commentNext;
   $("#comments-more").disabled = commentsLoading;
   syncQuoteButtons();
+  renderCommentPreview();
 }
 const commentRenderKeys = new WeakMap();
 function renderComments() {
@@ -5458,6 +5462,7 @@ function quoteReply(article) {
       "引用が長すぎます。コメントの中の文字を選んでから押すと、その部分だけを引用します。";
     return;
   }
+  setCommentPreview(false);
   box.focus();
   box.setRangeText(gap + insert, before.length, before.length, "end");
   box.scrollTop = box.scrollHeight;
@@ -5485,6 +5490,7 @@ function startCommentEdit(id) {
   if (!comment || typeof comment.updatedAt !== "string") return;
   closeMention();
   entry.editing = { id, updatedAt: comment.updatedAt, stash: entry.body };
+  setCommentPreview(false);
   entry.body = comment.body;
   entry.error = "";
   const box = $("#comment-body");
@@ -5503,11 +5509,86 @@ function cancelCommentEdit() {
   entry.editing = null;
   if (!entry.outcome) entry.error = "";
   closeMention();
+  setCommentPreview(false);
   $("#comment-body").value = entry.body;
   syncCommentControls();
   $(`#comments-list [data-comment-id="${id}"] .comment-edit`)?.focus();
 }
 $("#cancel-comment-edit").onclick = cancelCommentEdit;
+// コメントの「書く / プレビュー」（#226）。表・チェックリスト・コードを含むコメントを、送る前に
+// 一覧と同じ描画（editor の preview。同じ DOMPurify の許可リスト）で確かめる。手元で描くだけで
+// GitHub の Markdown API は呼ばない。入力欄は消さずに隠すだけなので、下書き・選択・undo は残る。
+// 切替はタブ（←→・Home・End）と ⌘/Ctrl+Shift+P（GitHub と同じ）。引用・編集の開始/終了・
+// 別 Issue では「書く」へ戻す（入力欄へ焦点を移す操作のため）。
+function renderCommentPreview() {
+  const panel = $("#comment-preview");
+  if (!commentPreview) return;
+  const body = commentEntry()?.body ?? $("#comment-body").value;
+  if (!body.trim()) {
+    composerModule?.clearPreview(panel);
+    panel.className = "comment-preview-empty";
+    panel.textContent = "プレビューする内容がありません";
+    return;
+  }
+  panel.className = "markdown-preview comment-content";
+  if (composerModule) composerModule.preview(body, panel);
+  else {
+    panel.textContent = body;
+    void ensureComposer().then(() => composerModule && renderCommentPreview());
+  }
+}
+function setCommentPreview(on, focus = false) {
+  on = !!on;
+  if (on) closeMention();
+  commentPreview = on;
+  const box = $("#comment-body"),
+    panel = $("#comment-preview");
+  box.hidden = on;
+  panel.hidden = !on;
+  for (const [tab, selected] of [
+    [$("#comment-tab-write"), !on],
+    [$("#comment-tab-preview"), on],
+  ]) {
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  }
+  if (on) renderCommentPreview();
+  else {
+    composerModule?.clearPreview(panel);
+    panel.replaceChildren();
+  }
+  if (focus) (on ? panel : box).focus();
+}
+$("#comment-tab-write").onclick = () => setCommentPreview(false, true);
+$("#comment-tab-preview").onclick = () => setCommentPreview(true);
+$(".comment-tabs").addEventListener("keydown", (e) => {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  const on =
+    e.key === "Home" ? false : e.key === "End" ? true : !commentPreview;
+  setCommentPreview(on);
+  $(on ? "#comment-tab-preview" : "#comment-tab-write").focus();
+});
+$("#comment-form").addEventListener("keydown", (e) => {
+  if (e.isComposing || commentComposing) return;
+  if (
+    (e.metaKey || e.ctrlKey) &&
+    e.shiftKey &&
+    !e.altKey &&
+    (e.code === "KeyP" || e.key.toLowerCase() === "p")
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    setCommentPreview(!commentPreview, true);
+  } else if (
+    (e.metaKey || e.ctrlKey) &&
+    e.key === "Enter" &&
+    e.target === $("#comment-preview")
+  ) {
+    e.preventDefault();
+    $("#comment-form").requestSubmit();
+  }
+});
 $("#comment-body").addEventListener("keydown", (e) => {
   // 候補が開いていれば候補だけを閉じる（上の補完の処理が先に preventDefault する）。編集中の Escape は編集をやめる。
   if (
@@ -6019,6 +6100,7 @@ $("#comment-form").onsubmit = async (e) => {
     }
     if (currentCommentView(entry)) {
       $("#comment-body").value = "";
+      setCommentPreview(false);
       if (result.comment) {
         renderComments();
       }
@@ -6132,6 +6214,7 @@ function closeDetail() {
   $("#comments-list")
     .querySelectorAll(".comment-content")
     .forEach((n) => composerModule?.clearPreview(n));
+  setCommentPreview(false);
   editorSession++; // Drawer cleanup never cancels an explicitly submitted Issue save.
   commentRead = null;
   commentsLoading = false;

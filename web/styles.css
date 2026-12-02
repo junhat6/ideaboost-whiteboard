@@ -2035,6 +2035,51 @@ dialog dt,
 #comment-form {
   margin-top: 24px;
 }
+/* コメントの「書く / プレビュー」（#226）。見出しの右にタブを置き、プレビューは入力欄と同じ
+   枠・同じ最小の高さで、一覧のコメントと同じ文字（16px/1.85）で描く。 */
+.comment-compose-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.comment-tabs {
+  display: flex;
+  gap: 4px;
+}
+.comment-tabs [role="tab"] {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.comment-tabs [role="tab"]:hover {
+  background: transparent;
+  color: var(--ink);
+}
+.comment-tabs [role="tab"][aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+}
+#comment-preview {
+  box-sizing: border-box;
+  max-width: none;
+  min-height: 130px;
+  margin-top: 8px;
+  padding: 11px;
+  border: 1px solid #d8e0d5;
+  border-radius: 6px;
+  background: #fcfdfb;
+}
+#comment-preview.comment-preview-empty {
+  color: var(--muted);
+  font-size: 14px;
+}
 .detail-dialog #comment-body {
   display: block;
   width: 100%;
