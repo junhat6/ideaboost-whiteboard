@@ -31,8 +31,9 @@
   let editingId = null;
   // 関係する PBI を選び直している付箋（ADR 020）。
   let pbiEditingId = null;
-  // 見積 h の案を選び直している付箋（#211）。
+  // 見積 h（#211）か SP（#250）の案を選び直している付箋と、どちらの案か（planField）。
   let hoursEditingId = null;
+  let planField = "hours";
   // 詳しいメモを書いている付箋と、メモを開いている付箋（ADR 021）。
   let memoEditingId = null;
   const openMemos = new Set();
@@ -75,10 +76,31 @@
     invalid_pbi: "PBI の番号を確かめられませんでした。選び直してください。",
     invalid_memo: `メモは ${MEMO_MAX} 文字までです。`,
     invalid_hours: "見積 h を選び直してください。",
+    invalid_points: "SP を選び直してください。",
   };
   // 見積 h の案の選択肢。Task を作る画面と同じ（task-plan.js、DO の NOTE_HOURS）。
   const NOTE_HOURS = window.TaskPlan?.HOURS || [0.5, 1, 2, 3, 4, 5, 6, 8, 12];
   const hoursText = (h) => `見積 ${h}h`;
+  // SP の案の選択肢。PBI を作る画面の Story points と同じ（task-plan.js、DO の NOTE_POINTS、#250）。
+  const NOTE_POINTS = window.TaskPlan?.POINTS || [0.1, 1, 2, 3, 5, 8, 13];
+  const pointsText = (p) => `${p} SP`;
+  // 付箋の上で選び直す案（見積 h と SP）。一覧・文言・op 名だけが違う。
+  const PLANS = {
+    hours: {
+      values: NOTE_HOURS,
+      text: hoursText,
+      option: (h) => `${h}h`,
+      none: "見積なし（外す）",
+      label: "見積 h の案を選ぶ（Enter で決定、Escape で取り消し）",
+    },
+    points: {
+      values: NOTE_POINTS,
+      text: pointsText,
+      option: pointsText,
+      none: "SP なし（外す）",
+      label: "SP の案を選ぶ（Enter で決定、Escape で取り消し）",
+    },
+  };
 
   // ---- 関係する PBI（ADR 020） ----
   // 付箋は PBI の番号だけを持つ。題はボードの読み取り（GitHub が正本）から引き、
@@ -431,6 +453,14 @@
           hoursText(p.hours) + "（AI の案）",
         ),
       );
+    if (p.points !== undefined)
+      li.append(
+        el(
+          "span",
+          "team-note-proposal-pbi team-note-proposal-points",
+          pointsText(p.points) + "（AI の案）",
+        ),
+      );
     if (p.memo) {
       const memo = el("p", "team-note-proposal-memo");
       memo.append(
@@ -468,6 +498,9 @@
       note.text +
         (note.pbi ? `（PBI ${pbiLabel(note.pbi, lanes)}）` : "") +
         (note.hours !== undefined ? `（${hoursText(note.hours)} の案）` : "") +
+        (note.points !== undefined
+          ? `（${pointsText(note.points)} の案）`
+          : "") +
         (note.memo ? "（メモあり）" : "") +
         (note.issue ? `（Issue #${note.issue.number}）` : "") +
         (note.done ? "（済み）" : ""),
@@ -568,22 +601,29 @@
       tag.onclick = () => startPbiEdit(note);
       li.append(tag);
     }
-    // 見積 h の案（#211）。AI の提案から来た値で、押して選び直す・外す。Task を作る画面の初期値になる。
-    if (hoursEditingId === note.id) li.append(hoursEditor(note));
-    else if (note.hours !== undefined) {
-      const tag = el(
-        "button",
-        "team-note-pbi team-note-hours",
-        hoursText(note.hours) + "（案）",
-      );
-      tag.type = "button";
-      tag.tabIndex = -1;
-      tag.setAttribute(
-        "aria-label",
-        `${hoursText(note.hours)} の案（H で選び直す・外す）`,
-      );
-      tag.onclick = () => startHoursEdit(note);
-      li.append(tag);
+    // 見積 h の案（#211）と SP の案（#250）。AI の提案から来た値で、押して選び直す・外す。
+    // Task を作る画面の見積 h、PBI を作る画面の Story points の初期値になる。
+    for (const [field, key] of [
+      ["hours", "H"],
+      ["points", "S"],
+    ]) {
+      if (hoursEditingId === note.id && planField === field)
+        li.append(planEditor(note, field));
+      else if (note[field] !== undefined) {
+        const tag = el(
+          "button",
+          `team-note-pbi team-note-${field}`,
+          PLANS[field].text(note[field]) + "（案）",
+        );
+        tag.type = "button";
+        tag.tabIndex = -1;
+        tag.setAttribute(
+          "aria-label",
+          `${PLANS[field].text(note[field])} の案（${key} で選び直す・外す）`,
+        );
+        tag.onclick = () => startPlanEdit(note, field);
+        li.append(tag);
+      }
     }
     if (memoEditingId === note.id) li.append(memoEditor(note));
     else if (note.memo) li.append(memoBlock(note));
@@ -667,25 +707,23 @@
     return select;
   }
 
-  // 見積 h の案の選び直し（#211）。PBI の選び直しと同じく、Enter かクリックで保存、Escape で取り消す。
-  function hoursEditor(note) {
+  // 見積 h（#211）・SP（#250）の案の選び直し。PBI の選び直しと同じく、Enter かクリックで保存、Escape で取り消す。
+  function planEditor(note, field) {
+    const plan = PLANS[field];
     const select = document.createElement("select");
-    select.className = "team-note-pbi-edit team-note-hours-edit";
-    select.setAttribute(
-      "aria-label",
-      "見積 h の案を選ぶ（Enter で決定、Escape で取り消し）",
-    );
+    select.className = `team-note-pbi-edit team-note-${field}-edit`;
+    select.setAttribute("aria-label", plan.label);
     select.replaceChildren(
-      new Option("見積なし（外す）", ""),
-      ...NOTE_HOURS.map((h) => new Option(`${h}h`, String(h))),
+      new Option(plan.none, ""),
+      ...plan.values.map((v) => new Option(plan.option(v), String(v))),
     );
-    select.value = note.hours !== undefined ? String(note.hours) : "";
+    select.value = note[field] !== undefined ? String(note[field]) : "";
     select.size = Math.min(6, select.options.length);
     let done = false;
     const choose = () => {
       if (done) return;
       done = true;
-      saveHours(note, select.value === "" ? null : Number(select.value));
+      savePlan(note, field, select.value === "" ? null : Number(select.value));
     };
     const cancel = () => {
       if (done) return;
@@ -719,30 +757,35 @@
     return select;
   }
 
-  function startHoursEdit(note) {
+  function startPlanEdit(note, field) {
     if (busy || mode === "loading" || mode === "error") return;
     editingId = null;
     memoEditingId = null;
     pbiEditingId = null;
     claimFocus = true;
+    planField = field;
     hoursEditingId = note.id;
     render();
   }
 
-  async function saveHours(note, hours) {
+  // op は案の名前と同じ（hours / points）。rev で競合を検出し、人だけが書ける。
+  async function savePlan(note, field, value) {
     hoursEditingId = null;
-    if ((note.hours ?? null) === hours) {
+    if ((note[field] ?? null) === value) {
       render();
       return focusNote(note.id);
     }
     while (busy) await inflight;
-    await write({ op: "hours", id: note.id, rev: note.rev, hours }, (data) => {
-      if (data?.note) return replace(data.note);
-      const next = { ...note, rev: note.rev + 1 };
-      if (hours === null) delete next.hours;
-      else next.hours = hours;
-      replace(next);
-    });
+    await write(
+      { op: field, id: note.id, rev: note.rev, [field]: value },
+      (data) => {
+        if (data?.note) return replace(data.note);
+        const next = { ...note, rev: note.rev + 1 };
+        if (value === null) delete next[field];
+        else next[field] = value;
+        replace(next);
+      },
+    );
     focusNote(note.id);
   }
 
@@ -1506,7 +1549,11 @@
         (issueDraft.why.trim() || !note.memo
           ? issueDraft
           : { ...issueDraft, why: note.memo })) || {
-        type: "Task",
+        // SP の案だけがある付箋は AI が PBI として提案したものなので、PBI を初期値にする（#250）。
+        type:
+          note.points !== undefined && note.hours === undefined
+            ? "PBI"
+            : "Task",
         title: note.text,
         status: "未整理",
         // 付箋に付けた PBI を親の初期値にする（ADR 020）。open でない PBI は候補に無いので「なし」になる。
@@ -1515,6 +1562,8 @@
         why: note.memo || "",
         // AI の提案から来た見積 h の案を、Task の見積 h の初期値にする（#211）。人が確定するまで書かない。
         estimateHours: note.hours !== undefined ? String(note.hours) : "",
+        // SP の案は PBI を作るときの Story points の初期値にする（#250）。Task では送らない（PBI だけの欄）。
+        storyPoints: note.points !== undefined ? String(note.points) : "",
         notes: keptAttachments(note),
       },
     );
@@ -1889,7 +1938,17 @@
     ) {
       // 見積 h の案を選び直す・外す・付ける（#211）。
       handled();
-      startHoursEdit(note);
+      startPlanEdit(note, "hours");
+    } else if (
+      e.key.toLowerCase() === "s" &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey
+    ) {
+      // SP の案を選び直す・外す・付ける（#250）。
+      handled();
+      startPlanEdit(note, "points");
     } else if (
       e.key.toLowerCase() === "m" &&
       !e.metaKey &&

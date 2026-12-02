@@ -673,6 +673,57 @@ test("AI が添えた見積 h の案は、提案欄と付箋で読め、人が�
   expect((await server.list()).notes[0]).not.toHaveProperty("hours");
 });
 
+// #250: AI は PBI の提案に SP の案も添えられる。採用で付箋の値になり、PBI を作る画面の Story points の初期値になる。
+test("AI が添えた SP の案は、提案欄と付箋で読め、S で選び直せて、付箋から PBI を作る画面の初期値になる", async ({
+  page,
+}) => {
+  const server = await realNotes(page);
+  await server.ai({ op: "propose", text: "受付を楽にする", points: 5 });
+  const { board } = await setup(page);
+  (board.scope as any).storyPointsField = true;
+  await page.evaluate(() => (window as any).Whiteboard.refreshAfterNoteIssue());
+  const proposal = proposalsList(page).locator(".team-note.proposal");
+  await expect(proposal.locator(".team-note-proposal-points")).toHaveText(
+    "5 SP（AI の案）",
+  );
+  await noOverflow(page);
+  await proposal
+    .getByRole("button", { name: "提案を採用: 受付を楽にする" })
+    .focus();
+  await page.keyboard.press("Enter");
+  const card = noteCard(page).first();
+  await expect(card).toBeFocused();
+  await expect(card.locator(".team-note-points")).toHaveText("5 SP（案）");
+  expect((await server.list()).notes[0].points).toBe(5);
+
+  // SP の案だけの付箋は PBI を初期値にし、Story points に案が入る。
+  await page.keyboard.press("i");
+  await expect(page.locator("#note-issue-dialog")).toBeVisible();
+  await expect(page.locator('input[name="type"][value="PBI"]')).toBeChecked();
+  await expect(page.locator("#note-issue-points")).toHaveValue("5");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#note-issue-dialog")).toBeHidden();
+
+  // キーボードだけで S から選び直す（Enter で保存、Escape で取り消し）。
+  await card.focus();
+  await page.keyboard.press("s");
+  const select = card.locator(".team-note-points-edit");
+  await expect(select).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(card.locator(".team-note-points")).toHaveText("5 SP（案）");
+  await card.locator(".team-note-points").click();
+  await select.selectOption("0.1");
+  await page.keyboard.press("Enter");
+  await expect(card.locator(".team-note-points")).toHaveText("0.1 SP（案）");
+  await expect(card).toBeFocused();
+  expect((await server.list()).notes[0].points).toBe(0.1);
+  await page.keyboard.press("s");
+  await select.selectOption("");
+  await page.keyboard.press("Enter");
+  await expect(card.locator(".team-note-points")).toHaveCount(0);
+  expect((await server.list()).notes[0]).not.toHaveProperty("points");
+});
+
 test("却下は案を消すだけで本文を変えない。案の後に本文が変わっていれば採用を止める", async ({
   page,
 }) => {

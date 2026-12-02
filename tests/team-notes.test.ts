@@ -874,6 +874,81 @@ test("提案付箋の見積 h の案（#211）は採用で付箋に移り、人�
   );
 });
 
+test("提案付箋の SP の案（#250）は採用で付箋に移り、人だけが rev を確かめて選び直し・外しをする。不正な値は保存しない", async () => {
+  const s = store();
+  const p = (
+    await send(
+      s,
+      aiPost({ op: "propose", text: "受付を楽にする", points: 0.1 }),
+    )
+  ).body.proposal;
+  assert.equal(p.points, 0.1);
+  // points なしは今までどおり（キーも付かない）。
+  const plain = (await send(s, aiPost({ op: "propose", text: "なし" }))).body
+    .proposal;
+  assert.equal("points" in plain, false);
+  // 選択肢に無い値・文字列・null は付箋を作らずに拒否する。
+  const before = await list(s);
+  for (const points of [0, 4, 21, 0.5, "3", null, true])
+    assert.equal(
+      (await send(s, aiPost({ op: "propose", text: "提案", points }))).body
+        .error,
+      "invalid_points",
+      String(points),
+    );
+  assert.deepEqual(await list(s), before);
+  const note = (await send(s, humanPost({ op: "accept", id: p.id }))).body.note;
+  assert.equal(note.points, 0.1);
+  const changed = await send(
+    s,
+    humanPost({ op: "points", id: note.id, rev: note.rev, points: 5 }),
+  );
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.note.points, 5);
+  const stale = await send(
+    s,
+    humanPost({ op: "points", id: note.id, rev: note.rev, points: 8 }),
+  );
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.note.points, 5);
+  assert.equal(
+    (
+      await send(
+        s,
+        humanPost({
+          op: "points",
+          id: note.id,
+          rev: changed.body.note.rev,
+          points: 4,
+        }),
+      )
+    ).body.error,
+    "invalid_points",
+  );
+  // AI は付箋の SP の案を書き換えられない（提案に添えるだけ）。
+  const ai = await send(
+    s,
+    aiPost({
+      op: "points",
+      id: note.id,
+      rev: changed.body.note.rev,
+      points: 1,
+    }),
+  );
+  assert.equal(ai.status, 403);
+  const cleared = await send(
+    s,
+    humanPost({
+      op: "points",
+      id: note.id,
+      rev: changed.body.note.rev,
+      points: null,
+    }),
+  );
+  assert.equal(cleared.status, 200);
+  assert.equal("points" in cleared.body.note, false);
+});
+
 test("提案の不正な PBI・上限を超えたメモは付箋を作らずに検証エラーを返す", async () => {
   const s = store();
   for (const pbi of [0, -1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1])
