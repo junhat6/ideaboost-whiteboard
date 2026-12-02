@@ -4586,8 +4586,23 @@ input[type="checkbox"] {
 }
 .detail-footer {
   display: flex;
-  justify-content: flex-start;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
   margin-top: 32px;
+}
+/* PBI を閉じる前の残り（#244）。Close の直上に、押す前に読める 1 行で出す。 */
+.close-readiness {
+  margin: 0;
+  max-width: 760px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+  border-left: 3px solid var(--status-orange);
+  padding-left: 8px;
+}
+.close-readiness[hidden] {
+  display: none;
 }
 .detail-footer:has(#close-issue[hidden]) {
   display: none;
