@@ -324,7 +324,8 @@ test("Close stays separate at the bottom left while the canonical state remains 
   await closeButton.click();
   await expect(page.locator("#issue-state")).toHaveText("Closed · 完了");
   await expect(closeButton).toBeHidden();
-  await expect(page.locator(".detail-footer")).toBeHidden();
+  // 閉じた後のフッターには、同じ左下に再開（#253）だけが残る。
+  await expect(page.locator(".detail-footer #reopen-issue")).toBeVisible();
   await expect(page.locator("#detail-body")).toHaveValue(
     "クローズに便乗させない本文",
   );

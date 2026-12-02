@@ -4604,8 +4604,38 @@ input[type="checkbox"] {
 .close-readiness[hidden] {
   display: none;
 }
-.detail-footer:has(#close-issue[hidden]) {
+.detail-footer:has(#close-issue[hidden]):has(#reopen-issue[hidden]) {
   display: none;
+}
+/* 再開（#253）。Close と同じ位置・高さの低強調。Open の緑は icon だけに使い、面は中立にする
+   （再開は完了操作の取り消しで、主操作に見せない）。 */
+.issue-state-reopen {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--input-border, var(--line));
+  box-shadow: 0 1px 1px rgb(0 0 0 / 4%);
+}
+.issue-state-reopen svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  fill: currentColor;
+  color: var(--status-green);
+}
+[data-theme="dark"] .issue-state-reopen svg {
+  color: #7ee787;
+}
+.issue-state-reopen:hover:not(:disabled) {
+  background: var(--selected);
 }
 
 /* Toolbar selectors: rich presentation, unchanged native value/change contract. */

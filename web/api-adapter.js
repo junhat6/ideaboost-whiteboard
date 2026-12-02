@@ -352,7 +352,9 @@
             body: JSON.stringify({
               ...patch,
               expectedRevision,
-              ...(patch.status === "完了" || patch.close === true
+              ...(patch.status === "完了" ||
+              patch.close === true ||
+              patch.reopen === true
                 ? {
                     expectedState: old.state,
                     expectedStateReason: old.stateReason ?? null,
@@ -388,7 +390,8 @@
               (data.issue.state !== "CLOSED" ||
                 (old.state === "OPEN" &&
                   data.issue.stateReason !==
-                    (patch.closeReason ?? "completed").toUpperCase())))
+                    (patch.closeReason ?? "completed").toUpperCase()))) ||
+            (patch.reopen === true && data.issue.state !== "OPEN")
           ) {
             const e = new Error(
               "保存結果を確認できません。再送せず、最新を取得してください。",
