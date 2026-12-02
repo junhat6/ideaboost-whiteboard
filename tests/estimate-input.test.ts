@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   averageVelocity,
+  velocityCut,
   parseEstimateInput,
   pointExamples,
   STORY_POINT_SCALE,
@@ -137,4 +138,57 @@ test("averageVelocity averages up to 3 ended sprints and never asserts unreadabl
     average: 9,
     unpointed: 3,
   });
+});
+
+// 契約: プランニングの線引き（#216）は、上から足して目安に収まる最後の PBI までを、
+// 数えない PBI も含めた並びの位置で返し、SP 未設定・確かめられない PBI より先を断定しない。
+test("velocityCut counts from the top until the target and never asserts past unset points", () => {
+  const lanes = (...ids: string[]) =>
+    ids.map((id) => ({ id, skip: id.startsWith("x") }));
+  const pts = (o: Record<string, number | null>) => new Map(Object.entries(o));
+  // 3 + 5 + 2 = 10 ≤ 12、次の 8 で超える。ちょうど目安と同じ合計は収まる。
+  assert.deepEqual(
+    velocityCut(lanes("a", "b", "c", "d"), pts({ a: 3, b: 5, c: 2, d: 8 }), 12),
+    { state: "ok", count: 3, total: 10, over: "d" },
+  );
+  assert.deepEqual(
+    velocityCut(lanes("a", "b", "c"), pts({ a: 4, b: 6, c: 1 }), 10),
+    { state: "ok", count: 2, total: 10, over: "c" },
+  );
+  // 数えない PBI（Close 済み・見送り）は足さず、間にあれば位置には含める。超える直前の数えない PBI は含めない。
+  assert.deepEqual(
+    velocityCut(
+      lanes("a", "x1", "b", "x2", "c"),
+      pts({ a: 3, b: 5, c: 8 }),
+      12,
+    ),
+    { state: "ok", count: 3, total: 8, over: "c" },
+  );
+  // 最初の PBI だけで超える。
+  assert.deepEqual(velocityCut(lanes("a", "b"), pts({ a: 13, b: 1 }), 12), {
+    state: "ok",
+    count: 0,
+    total: 0,
+    over: "a",
+  });
+  // 全部足しても届かない。
+  assert.deepEqual(velocityCut(lanes("a", "x1"), pts({ a: 3 }), 12), {
+    state: "short",
+    count: 2,
+    total: 3,
+  });
+  // 途中の未設定・確かめられない PBI から先は断定しない（0 として足さない）。
+  assert.deepEqual(
+    velocityCut(lanes("a", "b", "c"), pts({ a: 3, b: null, c: 1 }), 12),
+    { state: "unset", count: 1, total: 3, at: "b" },
+  );
+  assert.deepEqual(velocityCut(lanes("a", "b"), pts({ b: 1 }), 12), {
+    state: "unknown",
+    count: 0,
+    total: 0,
+    at: "a",
+  });
+  // 目安が無い・0 以下なら線を引かない。
+  assert.equal(velocityCut(lanes("a"), pts({ a: 1 }), 0), null);
+  assert.equal(velocityCut(lanes("a"), pts({ a: 1 }), Number.NaN), null);
 });

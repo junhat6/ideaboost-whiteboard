@@ -111,3 +111,44 @@ export function averageVelocity(sprints, limit = 3) {
     unpointed,
   };
 }
+
+// プランニングの線引き（#216）。共有手動順の上から SP を足し、目安（平均か前回のベロシティ）に
+// 収まる最後の PBI までを数える。「上位から自動で選ぶ」の N と同じ数え方にするため、count は
+// 数えない PBI（Close 済み・見送り/取消）も含めた候補の並びの位置（最後に数えた PBI の次）で返す。
+// - 途中に SP 未設定（null）・確認できない（値が無い）PBI があれば、そこから先は断定しない
+//   （state: "unset" / "unknown"、そこまでの count と total、その PBI の id を返す）。0 として足すと
+//   線が下へずれて、見積もっていない PBI まで「入る」と見せてしまうため。
+// - 目安を超える PBI に当たったら止める（state: "ok"、count はその手前まで、over はその PBI の id）。
+//   count が 0 なら最初の PBI だけで超える。
+// - 全部足しても届かなければ state: "short"（count は候補すべて）。
+// 目安が正の有限数でなければ null（線を引かない）。
+/**
+ * @param {{id: string, skip?: boolean}[]} lanes 候補（共有手動順）。skip は数えない PBI
+ * @param {Map<string, number | null>} points PBI の id → SP（null は未設定）
+ * @param {number} target
+ */
+export function velocityCut(lanes, points, target) {
+  if (typeof target !== "number" || !Number.isFinite(target) || target <= 0)
+    return null;
+  const list = Array.isArray(lanes) ? lanes : [];
+  let total = 0,
+    end = 0;
+  const round = (n) => Math.round(n * 1000) / 1000;
+  for (let i = 0; i < list.length; i++) {
+    const lane = list[i];
+    if (lane.skip) continue;
+    const value = points?.get(lane.id);
+    if (value === undefined || value === null)
+      return {
+        state: value === null ? "unset" : "unknown",
+        count: end,
+        total: round(total),
+        at: lane.id,
+      };
+    if (total + value > target + 1e-9)
+      return { state: "ok", count: end, total: round(total), over: lane.id };
+    total += value;
+    end = i + 1;
+  }
+  return { state: "short", count: list.length, total: round(total) };
+}

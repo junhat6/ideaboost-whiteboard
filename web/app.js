@@ -536,18 +536,91 @@ function renderPickerPlan(selected) {
     "plan-unset",
     plan.loaded === "ok" && !!plan.last && plan.velocity === null,
   );
-  if (!averageText) {
-    box.replaceChildren(sumEl, prevEl);
-    return;
+  const parts = [sumEl, prevEl];
+  if (averageText) {
+    const averageEl = document.createElement("span");
+    averageEl.dataset.planAverage = "";
+    averageEl.textContent = averageText;
+    averageEl.classList.toggle(
+      "plan-unset",
+      plan.average.state !== "ok" || !!plan.average.unpointed,
+    );
+    parts.push(averageEl);
   }
-  const averageEl = document.createElement("span");
-  averageEl.dataset.planAverage = "";
-  averageEl.textContent = averageText;
-  averageEl.classList.toggle(
-    "plan-unset",
-    plan.average.state !== "ok" || !!plan.average.unpointed,
+  const cut = renderPickerCut(plan);
+  if (cut) parts.push(cut);
+  box.replaceChildren(...parts);
+}
+// 平均に収まる線（#216）: 共有手動順の上から SP を足し、目安に収まる最後の PBI の下に線を引く。
+// 目安は直近 3 Sprint の平均（SP 未設定の Sprint を含まないとき）、出せなければ前回のベロシティ。
+// どちらも断定できなければ線も文も出さない。候補の一覧は描き直さず、線の印だけを付け替える
+// （ベロシティを読み終えたときに一覧を作り直すと、チェック中のフォーカスを奪うため）。
+// 「上位 N 件にする」は「上位から自動で選ぶ」の下書きを N 件にするだけで、適用は人が押す。
+function renderPickerCut(plan) {
+  for (const marked of $("#pbi-options").querySelectorAll(".velocity-cut")) {
+    marked.classList.remove("velocity-cut");
+    delete marked.dataset.cutLabel;
+  }
+  if (!pickerVelocityMath?.velocityCut) return null;
+  const target =
+    plan.average?.state === "ok" && !plan.average.unpointed
+      ? {
+          value: plan.average.average,
+          label: `直近 ${plan.average.count} Sprint の平均`,
+        }
+      : plan.velocity !== null
+        ? { value: plan.velocity, label: "前回のベロシティ" }
+        : null;
+  if (!target) return null;
+  const cut = pickerVelocityMath.velocityCut(
+    pickerLanes.map((l) => ({
+      id: l.id,
+      skip: l.type !== "PBI" || l.state === "CLOSED" || canceledLane(l),
+    })),
+    pickerPoints,
+    target.value,
   );
-  box.replaceChildren(sumEl, prevEl, averageEl);
+  if (!cut) return null;
+  const goal = `${target.label} ${hoursText(target.value)} SP`,
+    laneOf = (id) => pickerLanes.find((l) => l.id === id),
+    upTo = `上から ${cut.count} 件で計 ${hoursText(cut.total)} SP`;
+  let text;
+  if (cut.state === "short")
+    text = `候補すべて（計 ${hoursText(cut.total)} SP）でも${goal} に届きません`;
+  else if (cut.state === "ok")
+    text = cut.count
+      ? `上から ${cut.count} 件（計 ${hoursText(cut.total)} SP）が${goal} に収まります`
+      : `最初の ${issueLabel(laneOf(cut.over))}（${hoursText(pickerPoints.get(cut.over))} SP）だけで${goal} を超えます`;
+  else
+    text = `${issueLabel(laneOf(cut.at))} の SP が${cut.state === "unset" ? "未設定の" : "確かめられない"}ため、${goal} に収まる位置を出せません${cut.count ? `（${upTo}）` : ""}`;
+  const el = document.createElement("span");
+  el.className = "plan-cut";
+  el.dataset.planCut = "";
+  const words = document.createElement("span");
+  words.textContent = text;
+  words.classList.toggle("plan-unset", cut.state !== "ok");
+  el.append(words);
+  if (cut.state === "ok" && cut.count) {
+    const last = pickerLanes[cut.count - 1],
+      option = last
+        ? $("#pbi-options")
+            .querySelector(`[data-select-pbi="${CSS.escape(last.id)}"]`)
+            ?.closest(".pbi-option")
+        : null;
+    if (option) {
+      option.classList.add("velocity-cut");
+      option.dataset.cutLabel = `ここまで 計 ${hoursText(cut.total)} SP`;
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "plan-cut-apply";
+    button.dataset.planCutApply = String(cut.count);
+    button.textContent = `上位 ${cut.count} 件にする`;
+    button.disabled =
+      pickerMode === "top" && $("#pbi-top-count").value === String(cut.count);
+    el.append(button);
+  }
+  return el;
 }
 // プランニングの負荷（#158）: 選んでいる PBI の作業を担当者ごとに足した残り見積時間と、
 // 6 登校日分の稼働の目安を並べる。載せすぎの人を Sprint を始める前に見つけるため。
@@ -7237,6 +7310,15 @@ for (const mode of ["manual", "top"]) {
   };
 }
 $("#pbi-top-count").oninput = renderPicker;
+$("#pbi-plan").addEventListener("click", (e) => {
+  const count = e.target.closest?.("[data-plan-cut-apply]")?.dataset
+    .planCutApply;
+  if (!pickerDraft || !count) return;
+  pickerMode = "top";
+  $("#pbi-top-count").value = count;
+  renderPicker();
+  $("#pbi-top-count").focus();
+});
 $("#pbi-clear").onclick = () => {
   pickerDraft = [];
   renderPicker();
