@@ -18,6 +18,7 @@ import {
   reviewModel,
   savedNotesKey,
   storeNotes,
+  velocityAverageLine,
   velocityBars,
   velocityImageSvg,
 } from "../web/sprint-review.js";
@@ -918,6 +919,9 @@ test("velocity image orders earlier sprints oldest first and never draws unreada
   assert.match(markup, />SP 未設定 1件</);
   assert.match(markup, />今回・SP 未設定 1件</);
   assert.match(markup, /data-current="true"/);
+  // 取得できない Sprint があるので平均は断定せず、線も差も出さない（#227）。
+  assert.equal(velocityAverageLine(m, notes), null);
+  assert.doesNotMatch(markup, /data-velocity-average|平均/);
 
   // 読めないときは終わった Sprint を描かず、SP を確認できない今回も 0 にしない。
   const unknown = reviewModel({
@@ -933,6 +937,76 @@ test("velocity image orders earlier sprints oldest first and never draws unreada
   assert.match(
     velocityImageSvg(unknown, { velocity: { state: "unavailable" } }).markup,
     />確認できません</,
+  );
+});
+
+// ベロシティ画像の平均の線（#227）: レビュー中の Sprint より前に終わった Sprint の平均（最大 3 件）に点線を引き、
+// 凡例と今回との差を添える。SP 未設定の完了 PBI を含む・1 つしか無いときは断定せず、今回が部分和なら差を出さない。
+test("velocity image draws the recent average line and the difference only when both are certain", () => {
+  const lanes = [lane("p0", 1, { status: "完了" }), lane("p1", 2)];
+  const sprint = (n: number, velocity: number | null, unpointed = 0) => ({
+    number: n,
+    title: `Sprint ${n}`,
+    velocity,
+    pbis: 3,
+    unpointed,
+  });
+  const model = (points: Record<string, number | null>) =>
+    reviewModel({
+      lanes,
+      tasks: [],
+      points: (l: any) => points[l.id as string],
+      goal,
+      sprint: "Sprint 10",
+    });
+  const notes = (sprints: any[]) => ({
+    reviewing: "Sprint 10",
+    velocity: { state: "ok", sprints },
+  });
+  const ended = notes([
+    sprint(10, 99),
+    sprint(9, 12),
+    sprint(8, 9),
+    sprint(7, 10),
+    sprint(6, 40),
+  ]);
+  // 平均は Sprint 9・8・7 の (12+9+10)/3 = 10.3。レビュー中の Sprint 10 と 4 つ目の Sprint 6 は含めない。
+  assert.deepEqual(velocityAverageLine(model({ p0: 13, p1: 2 }), ended), {
+    value: 10.3,
+    count: 3,
+    diff: 2.7,
+  });
+  const { markup } = velocityImageSvg(model({ p0: 13, p1: 2 }), ended);
+  assert.match(markup, /data-velocity-average="10.3"/);
+  assert.match(markup, />直近 3 Sprint の平均 10.3 SP</);
+  assert.match(markup, />今回・平均より \+2.7 SP</);
+  assert.match(
+    velocityImageSvg(model({ p0: 8, p1: 2 }), ended).markup,
+    />今回・平均より −2.3 SP</,
+  );
+
+  // 今回に SP 未設定の完了 PBI があれば線は引くが差は出さない（部分和と比べない）。
+  const partial = velocityImageSvg(model({ p0: null, p1: 2 }), ended).markup;
+  assert.match(partial, /data-velocity-average="10.3"/);
+  assert.doesNotMatch(partial, /平均より/);
+
+  // 平均を断定できないときは線も凡例も出さない。
+  for (const sprints of [
+    [sprint(10, 99), sprint(9, 12)],
+    [sprint(9, 12, 1), sprint(8, 9)],
+    [sprint(9, 12), sprint(8, null)],
+  ]) {
+    assert.equal(velocityAverageLine(model({ p0: 13 }), notes(sprints)), null);
+    assert.doesNotMatch(
+      velocityImageSvg(model({ p0: 13 }), notes(sprints)).markup,
+      /data-velocity-average|平均/,
+    );
+  }
+  assert.equal(
+    velocityAverageLine(model({ p0: 13 }), {
+      velocity: { state: "unavailable" },
+    }),
+    null,
   );
 });
 
