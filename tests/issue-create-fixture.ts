@@ -40,11 +40,18 @@ export function github({
   // Sprint（milestone、#225）の段の偽物。番号 → state。dropMilestone は作成で黙って落ちる。
   milestones = { 3: "OPEN", 2: "CLOSED" } as Record<number, string>,
   dropMilestone = false,
+  // Story points（#240）の段の偽物。pointsFailure は書き込みの失敗、pointsPrivate は欄の非公開。
+  pointsFailure = false,
+  pointsPrivate = false,
+  // 書き込みは成功を返すが値が残らない（読み直しで食い違う）。fieldsFailure は欄の定義を読めない。
+  pointsDrop = false,
+  fieldsFailure = false,
 } = {}) {
   const calls: { url: string; method: string; body: any }[] = [];
   let created: any = null;
   let item: any = null;
   let hours: number | null = null;
+  let points: number | null = null;
   const fetch = async (url: string, opt: any) => {
     const body = opt.body ? JSON.parse(opt.body) : null;
     calls.push({ url, method: opt.method ?? "GET", body });
@@ -88,26 +95,45 @@ export function github({
     )
       return Response.json(assignable.map((login) => ({ login })));
     if (url.endsWith("/orgs/engineer-first/issue-fields"))
-      return Response.json([
-        {
-          id: 123,
-          name: "Estimate Hours",
-          data_type: "number",
-          visibility: hoursPrivate ? "org_only" : "all",
-        },
-      ]);
+      if (fieldsFailure)
+        return Response.json({ message: "nope" }, { status: 500 });
+      else
+        return Response.json([
+          {
+            id: 123,
+            name: "Estimate Hours",
+            data_type: "number",
+            visibility: hoursPrivate ? "org_only" : "all",
+          },
+          {
+            id: 49067031,
+            name: "Story points",
+            data_type: "number",
+            visibility: pointsPrivate ? "org_only" : "all",
+          },
+        ]);
     if (url.includes("/issues/42/issue-field-values")) {
       if (opt.method === "POST") {
+        const [{ field_id, value }] = body.issue_field_values;
+        if (field_id === 49067031) {
+          if (pointsFailure)
+            return Response.json({ message: "nope" }, { status: 422 });
+          if (!pointsDrop) points = value;
+          return Response.json([]);
+        }
         if (hoursFailure)
           return Response.json({ message: "nope" }, { status: 422 });
-        hours = body.issue_field_values[0].value;
+        hours = value;
         return Response.json([]);
       }
-      return Response.json(
-        hours === null
+      return Response.json([
+        ...(hours === null
           ? []
-          : [{ issue_field_id: 123, data_type: "number", value: hours }],
-      );
+          : [{ issue_field_id: 123, data_type: "number", value: hours }]),
+        ...(points === null
+          ? []
+          : [{ issue_field_id: 49067031, data_type: "number", value: points }]),
+      ]);
     }
     const q: string = body?.query ?? "";
     if (q.includes("NoteIssueContext"))
@@ -193,7 +219,17 @@ export function github({
     creates: () => calls.filter((c) => c.url.endsWith("/idea-boost/issues")),
     hourWrites: () =>
       calls.filter(
-        (c) => c.url.includes("/issue-field-values") && c.method === "POST",
+        (c) =>
+          c.url.includes("/issue-field-values") &&
+          c.method === "POST" &&
+          c.body?.issue_field_values?.[0]?.field_id !== 49067031,
+      ),
+    pointWrites: () =>
+      calls.filter(
+        (c) =>
+          c.url.includes("/issue-field-values") &&
+          c.method === "POST" &&
+          c.body?.issue_field_values?.[0]?.field_id === 49067031,
       ),
   };
 }

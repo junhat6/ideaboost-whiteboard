@@ -2447,6 +2447,37 @@ dialog dt,
 .current-sprint-goal[hidden] {
   display: none;
 }
+/* 親 PBI の無いタスク（#238）。Sprint の情報の横に、気づくための小さな文字ボタン。0 件なら出さない。 */
+.unparented-open {
+  min-height: 0;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.unparented-note {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.unparented-open[hidden],
+.unparented-note[hidden] {
+  display: none;
+}
+.unparented-dialog {
+  width: min(640px, calc(100vw - 48px));
+}
+.unparented-dialog .unparented-help {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
 /* デイリーの画面共有で読み上げるので、本文はボードより大きく、原文の改行を保つ。 */
 .sprint-goal-dialog {
   width: min(760px, calc(100vw - 48px));
@@ -5496,10 +5527,21 @@ main > #board-scroll {
 .note-issue-row:has(> [data-for="Task"][hidden]) {
   grid-template-columns: 180px;
 }
-/* ツールバーの「＋PBI」（#225）は Status を狭く、Sprint の題を広く。Sprint の注記で Status 欄を縦に伸ばさない。 */
+/* 付箋からの PBI は Status の隣に SP（#240）。SP を書けない接続では Status だけ。 */
+.note-issue-points:has(> label[hidden]) {
+  display: none;
+}
+.note-issue-row:has(> .note-issue-points:not([hidden]) > label:not([hidden])) {
+  grid-template-columns: 180px 120px;
+}
+/* ツールバーの「＋PBI」（#225）は Status を狭く、Sprint の題を広く。Sprint の注記で Status 欄を縦に伸ばさない。
+   SP（#240）は Status と Sprint の間に置き、書けない接続では欄ごと詰める。 */
 .pbi-create-row {
-  grid-template-columns: 180px 1fr;
+  grid-template-columns: 180px 120px 1fr;
   align-items: start;
+}
+.pbi-create-row:has(> .pbi-create-points[hidden]) {
+  grid-template-columns: 180px 1fr;
 }
 /* 見積 h を書けない接続では、担当者だけを全幅で出す（#194・#196）。 */
 .task-plan:has(> .task-plan-hours[hidden]) {
