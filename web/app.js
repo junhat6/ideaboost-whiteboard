@@ -2774,6 +2774,8 @@ function render() {
   boardRenderQueued = false;
   // 読み込み・再取得の終わり（pending など）で押せる状態が変わるので、詳細の欄も合わせる（#195）。
   if ($("#details").open) renderGoalCheckEditor();
+  // 一括持ち越し（#272）の対象と押せる状態も、再取得・保存・全画面の出入りに合わせる。
+  if ($("#sprint-review-dialog").open) renderSprintCarry();
   if (estimateEditor) queueMicrotask(placeEstimateEditor);
   // 付箋の棚が PBI の題を引き直せるよう知らせる（棚は題が変わったときだけ描き直す）。
   queueMicrotask(() => window.TeamNotes?.boardChanged?.());
@@ -3904,6 +3906,7 @@ function loadMilestoneOptions(force = false) {
         milestoneOptionsLoading = null;
         if (source === adapter) {
           renderMilestoneEditor();
+          renderSprintCarry();
           // ツールバーの「＋PBI」の Sprint 候補も同じ読み取りを使う（#225）。
           window.PbiCreate?.milestonesChanged?.();
         }
@@ -3958,16 +3961,17 @@ const sameMilestone = (m, current) =>
   current
     ? Number.isSafeInteger(m?.number) && m.number === current.number
     : m === null;
+const carryableTask = (t, from) =>
+  t.state === "OPEN" &&
+  ["ToDo", "Doing", "Wait"].includes(statusColumn(t.status)) &&
+  Number.isSafeInteger(t.number) &&
+  sameMilestone(t.milestone, from);
+function openChildTasks(pbiId, from) {
+  return state.tasks.filter((t) => t.lane === pbiId && carryableTask(t, from));
+}
 function carryTasks(view) {
   if (!view || editing?.kind !== "PBI") return [];
-  return state.tasks.filter(
-    (t) =>
-      t.lane === view.item.id &&
-      t.state === "OPEN" &&
-      ["ToDo", "Doing", "Wait"].includes(statusColumn(t.status)) &&
-      Number.isSafeInteger(t.number) &&
-      sameMilestone(t.milestone, view.current),
-  );
+  return openChildTasks(view.item.id, view.current);
 }
 function renderMilestoneCarry(view) {
   const root = $("#milestone-carry"),
@@ -4125,12 +4129,7 @@ async function carryMilestone(ids, from, target, source) {
   for (const id of ids) {
     if (source !== adapter) return null;
     const task = issue("Task", id);
-    if (
-      !task ||
-      task.state !== "OPEN" ||
-      !["ToDo", "Doing", "Wait"].includes(statusColumn(task.status)) ||
-      !sameMilestone(task.milestone, from)
-    ) {
+    if (!task || !carryableTask(task, from)) {
       // 既に付け替え先にいるもの・その間に完了や別 Sprint へ移ったものは送らない。
       skipped++;
       continue;
@@ -4153,6 +4152,246 @@ async function carryMilestone(ids, from, target, source) {
   }
   return { moved, skipped, stopped: null };
 }
+// 終わらなかった PBI の一括持ち越し（#272）。スプリントの切り替えのたびに PBI の詳細を 1 件ずつ開いて
+// Sprint を変えていたため、レビュー用まとめの下に、現在 Sprint の Open で完了・見送りでない PBI を並べ、
+// 選んだものを移す先の開いた Sprint へまとめて移す。サーバーの経路は増やさず、PBI ごとに詳細と同じ
+// 付け替え（#186）と子タスクの持ち越し（#200）を、前の 1 件の成功（読み直しで一致）を確かめてから送る。
+// 1 件でも失敗・競合・結果不明・保存中に当たればそこで止め、後ろは送らない。自動再送しない。
+const sprintCarry = {
+  unchecked: new Set(),
+  target: "",
+  message: "",
+  error: false,
+};
+const carryablePbi = (p, from) =>
+  p.state === "OPEN" &&
+  Number.isSafeInteger(p.number) &&
+  !["完了", "見送り"].includes(p.status) &&
+  sameMilestone(p.milestone, from);
+function sprintCarryView() {
+  if (
+    !adapter ||
+    typeof adapter.saveIssue !== "function" ||
+    typeof adapter.loadMilestones !== "function" ||
+    viewOnly() ||
+    !$("#sprint-review-dialog").open
+  )
+    return null;
+  const sprint = reviewSprint();
+  if (!Number.isSafeInteger(sprint.milestone) || sprint.milestone <= 0)
+    return null;
+  const from = { number: sprint.milestone, title: sprint.sprint };
+  return {
+    from,
+    pbis: state.lanes.filter((p) => carryablePbi(p, from)),
+  };
+}
+// 詳細の Sprint 変更（#186）は PBI を送っている間は milestoneCarrying を立てないので、Sprint を送っている
+// 保存 job が残っていれば始めない（2 回の持ち越しを混ぜず、同時に 2 件送らない）。
+const milestoneSaving = () =>
+  [...issueSaves.values()].some(
+    (job) =>
+      job.phase === "posting" && Object.hasOwn(job.patch || {}, "milestone"),
+  );
+function sprintCarryBlocked() {
+  return (
+    milestoneCarrying ||
+    milestoneSaving() ||
+    viewOnly() ||
+    pending ||
+    scopeSwitchPending ||
+    snapshotPending ||
+    saveBlocked ||
+    !milestoneOptions
+  );
+}
+function renderSprintCarry() {
+  const root = $("#sprint-carry");
+  const view = sprintCarryView();
+  // 移している途中は、対象が減っても欄を消さない（何件移してどこで止まったかを見せ続ける）。
+  root.hidden =
+    !view || (!view.pbis.length && !milestoneCarrying && !sprintCarry.message);
+  if (root.hidden) return;
+  loadMilestoneOptions();
+  const blocked = sprintCarryBlocked();
+  const list = $("#sprint-carry-list");
+  const key = JSON.stringify(
+    view.pbis.map((p) => [
+      p.id,
+      p.number,
+      p.title,
+      openChildTasks(p.id, view.from).length,
+    ]),
+  );
+  if (list.dataset.key !== key) {
+    list.dataset.key = key;
+    list.replaceChildren(
+      ...view.pbis.map((p) => {
+        const tasks = openChildTasks(p.id, view.from).length;
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.dataset.carryPbi = p.id;
+        input.checked = !sprintCarry.unchecked.has(p.id);
+        const label = document.createElement("label");
+        const text = document.createElement("span");
+        text.textContent = `#${p.number} ${p.title}`;
+        const count = document.createElement("span");
+        count.className = "review-carry-count";
+        count.textContent = tasks
+          ? `未完了の子タスク ${tasks} 件も一緒に`
+          : "子タスクなし";
+        label.append(input, text, count);
+        const li = document.createElement("li");
+        li.append(label);
+        return li;
+      }),
+    );
+  }
+  for (const input of list.querySelectorAll("input[data-carry-pbi]"))
+    input.disabled = blocked;
+  const select = $("#sprint-carry-target");
+  const choices = (milestoneOptions || []).filter(
+    (m) => m.number !== view.from.number,
+  );
+  const optionKey = JSON.stringify(choices.map((m) => [m.number, m.title]));
+  if (select.dataset.key !== optionKey) {
+    select.dataset.key = optionKey;
+    // 選んだだけでは送らない。移す先は既定で選ばず、利用者が決める（取り違えで実 Issue を動かさない）。
+    select.replaceChildren(
+      new Option("移す先を選ぶ", ""),
+      ...choices.map((m) => new Option(m.title, String(m.number))),
+    );
+  }
+  select.value = choices.some((m) => String(m.number) === sprintCarry.target)
+    ? sprintCarry.target
+    : "";
+  select.disabled = blocked;
+  const chosen = view.pbis.filter((p) => !sprintCarry.unchecked.has(p.id));
+  $("#sprint-carry-move").disabled = blocked || !chosen.length || !select.value;
+  $("#sprint-carry-note").textContent = !milestoneOptions
+    ? milestoneOptionsError ||
+      (milestoneOptionsLoading ? "Sprint の一覧を読み込み中です。" : "")
+    : `${view.from.title || "この Sprint"} の Open で完了・見送りでない PBI ${view.pbis.length} 件。外した PBI は送りません。GitHub の milestone を 1 件ずつ書き換えます。${
+        blocked && !milestoneCarrying
+          ? "保存・読み込みの途中か、保存の確認が残っているため、いまは移せません。"
+          : ""
+      }`;
+  const status = $("#sprint-carry-status");
+  status.textContent = milestoneCarrying
+    ? "移しています…"
+    : sprintCarry.message;
+  status.dataset.state = sprintCarry.error ? "error" : "";
+}
+async function moveSprintCarry() {
+  const view = sprintCarryView();
+  if (!view || sprintCarryBlocked()) return;
+  const raw = $("#sprint-carry-target").value;
+  const chosen = (milestoneOptions || []).find(
+    (m) => String(m.number) === raw && m.number !== view.from.number,
+  );
+  if (!chosen) return;
+  const target = chosen.number,
+    from = view.from,
+    source = adapter;
+  // 送る PBI と子タスクは押したときに決める（途中の再取得で集合を変えない）。
+  const plan = view.pbis
+    .filter((p) => !sprintCarry.unchecked.has(p.id))
+    .map((p) => ({
+      id: p.id,
+      tasks: openChildTasks(p.id, from).map((t) => t.id),
+    }));
+  if (!plan.length) return;
+  milestoneCarrying = true;
+  sprintCarry.message = "";
+  sprintCarry.error = false;
+  renderSprintCarry();
+  announce(`${plan.length} 件の PBI を ${chosen.title} へ移しています`);
+  let movedPbis = 0,
+    movedTasks = 0,
+    skipped = 0,
+    stopped = null,
+    rest = 0,
+    restTasks = 0;
+  try {
+    for (let index = 0; index < plan.length; index++) {
+      if (source !== adapter) return;
+      const { id, tasks } = plan[index];
+      const pbi = issue("PBI", id);
+      if (!pbi || !carryablePbi(pbi, from)) {
+        // その間に完了・別 Sprint へ移った PBI は送らない。
+        skipped++;
+        continue;
+      }
+      if (issueSaves.has(id)) {
+        stopped = pbi;
+        rest = plan.length - index - 1;
+        break;
+      }
+      const baseline = clone(pbi);
+      const draft = Object.fromEntries(
+        editorFields.map((key) => [key, fieldValue(baseline, key)]),
+      );
+      const ok = await startIssueSave(
+        { kind: "PBI", id },
+        baseline,
+        draft,
+        { milestone: target },
+        source,
+      );
+      if (source !== adapter) return;
+      if (!ok) {
+        stopped = baseline;
+        rest = plan.length - index - 1;
+        break;
+      }
+      movedPbis++;
+      renderSprintCarry();
+      const result = await carryMilestone(tasks, from, target, source);
+      if (!result) return;
+      movedTasks += result.moved;
+      skipped += result.skipped;
+      if (result.stopped) {
+        // この PBI 自体は移した。止まった子タスクの後ろの PBI を数える。
+        stopped = result.stopped;
+        rest = plan.length - index - 1;
+        // 同じ PBI の、止まった子タスクより後ろの子タスクも送っていない（旧 Sprint に残る）。
+        restTasks = Math.max(0, tasks.length - tasks.indexOf(stopped.id) - 1);
+        break;
+      }
+    }
+  } finally {
+    milestoneCarrying = false;
+    if (source === adapter) {
+      if (stopped) loadMilestoneOptions(true);
+      sprintCarry.error = !!stopped;
+      sprintCarry.message = stopped
+        ? `PBI ${plan.length} 件のうち ${movedPbis} 件（子タスク ${movedTasks} 件）を ${chosen.title} へ移しました。${issueLabel(stopped)} で止まり、その後の${restTasks ? `子タスク ${restTasks} 件と` : ""} PBI ${rest} 件は送っていません${
+            skipped
+              ? `（その間に変わった ${skipped} 件は動かしていません）`
+              : ""
+          }。${issueLabel(stopped)} の保存を確認してください。自動再送はしません。`
+        : `PBI ${movedPbis} 件と未完了の子タスク ${movedTasks} 件を ${chosen.title} へ移しました${
+            skipped
+              ? `（その間に変わった ${skipped} 件は動かしていません）`
+              : ""
+          }。バーンダウンとまとめは次の再取得で変わります。`;
+      announce(sprintCarry.message);
+      renderSprintCarry();
+    }
+  }
+}
+$("#sprint-carry-list").addEventListener("change", (event) => {
+  const input = event.target.closest?.("input[data-carry-pbi]");
+  if (!input) return;
+  if (input.checked) sprintCarry.unchecked.delete(input.dataset.carryPbi);
+  else sprintCarry.unchecked.add(input.dataset.carryPbi);
+  renderSprintCarry();
+});
+$("#sprint-carry-target").addEventListener("change", (event) => {
+  sprintCarry.target = event.target.value;
+  renderSprintCarry();
+});
+$("#sprint-carry-move").addEventListener("click", () => void moveSprintCarry());
 $("#milestone-select").addEventListener("change", renderMilestoneEditor);
 $("#milestone-move").addEventListener("click", () => void moveMilestone());
 function canCloseIssue() {
@@ -9515,6 +9754,9 @@ async function openSprintReview() {
   $("#sprint-review-copy-reflection").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
+  sprintCarry.message = "";
+  sprintCarry.error = false;
+  renderSprintCarry();
   const model = reviewModel;
   const [, recorded] = await Promise.all([velocity, entered]);
   if (model !== reviewModel || !$("#sprint-review-dialog").open) return;
@@ -9554,6 +9796,10 @@ function clearSprintReview() {
   reviewNotes.reasons.clear();
   reviewNotes.reflection = { good: "", change: "" };
   reviewNotes.carried = null;
+  sprintCarry.unchecked.clear();
+  sprintCarry.target = "";
+  sprintCarry.message = "";
+  $("#sprint-carry").hidden = true;
   velocityEpoch++;
   velocityFlight = null;
   velocityLoaded = { adapter: null, scope: "", until: 0 };

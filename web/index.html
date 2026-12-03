@@ -1655,6 +1655,30 @@
         </button>
       </p>
       <div id="sprint-review-body"></div>
+      <section
+        id="sprint-carry"
+        class="review-carry"
+        aria-labelledby="sprint-carry-heading"
+        hidden
+      >
+        <h3 id="sprint-carry-heading">
+          終わらなかった PBI を次の Sprint へ移す
+        </h3>
+        <p id="sprint-carry-note" class="review-carry-note"></p>
+        <ul id="sprint-carry-list" class="review-carry-list"></ul>
+        <div class="review-carry-actions">
+          <label for="sprint-carry-target">移す先</label>
+          <select id="sprint-carry-target"></select>
+          <button id="sprint-carry-move" type="button">
+            選んだ PBI を移す
+          </button>
+        </div>
+        <p
+          id="sprint-carry-status"
+          class="review-carry-status"
+          role="status"
+        ></p>
+      </section>
       <div
         id="sprint-review-slides"
         class="review-slides"

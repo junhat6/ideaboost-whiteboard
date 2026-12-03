@@ -7008,3 +7008,67 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
   background: var(--soft);
   border-color: var(--input-border);
 }
+
+/* 終わらなかった PBI の一括持ち越し（#272）。まとめの最後に、移す PBI を選び外して移す先の Sprint を選ぶ。 */
+.sprint-review-dialog .review-carry {
+  margin: 24px 0 0;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--line);
+}
+.sprint-review-dialog .review-carry[hidden] {
+  display: none;
+}
+.sprint-review-dialog .review-carry h3 {
+  margin-top: 0;
+}
+.sprint-review-dialog .review-carry-note {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sprint-review-dialog .review-carry-note:empty {
+  display: none;
+}
+.sprint-review-dialog .review-carry-list {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.sprint-review-dialog .review-carry-list label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.sprint-review-dialog .review-carry-list input {
+  margin: 0;
+  align-self: center;
+}
+.sprint-review-dialog .review-carry-count {
+  font-size: 12px;
+  color: var(--muted);
+}
+.sprint-review-dialog .review-carry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.sprint-review-dialog .review-carry-actions select {
+  min-width: 12em;
+  max-width: 100%;
+}
+.sprint-review-dialog .review-carry-status {
+  min-height: 1.6em;
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sprint-review-dialog .review-carry-status[data-state="error"] {
+  color: var(--error);
+}
