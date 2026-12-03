@@ -279,3 +279,56 @@ test("子タスクの途中で失敗したら残りを送らず、何件移し�
     ...CARRIED.slice(0, 3),
   ]);
 });
+
+// Sprint 違いのタスク（#292）。今後守る契約: 選んでいる Sprint の PBI 行にあり、タスク自身の milestone が
+// 空か別の Sprint のときだけ印を付ける（読めない形・PBI に milestone が無い行には付けない）。詳細の初期値は
+// PBI の Sprint で、人が押したときだけ送り、揃えると印が消える。印は担当者・見積と重ならない。
+test("Sprint 違いのタスクにだけ印が付き、詳細で PBI の Sprint に揃えると消える", async ({
+  page,
+}) => {
+  const f = await ready(page, undefined, (board) => {
+    board.scope.selectedMilestone = 1;
+    const task = (id: string) => board.tasks.find((t: any) => t.id === id);
+    task("t0-1-0").milestone = null; // #105: 空
+    task("t0-1-1").milestone = { ...SPRINT1, number: 2, title: "Sprint 2" }; // #106: 別
+    task("t0-1-2").milestone = { title: "?" }; // #107: 読めない形
+    board.lanes[1].milestone = null; // p1 の子は空でも別でも断定しない
+    task("t1-1-0").milestone = null;
+  });
+  const cue = page.locator(".sprint-mismatch-cue");
+  await expect(cue).toHaveCount(2);
+  for (const id of ["t0-1-0", "t0-1-1"]) {
+    const card = page.locator(`[data-task="${id}"]`);
+    await expect(card.locator(".sprint-mismatch-cue")).toHaveText("Sprint違い");
+    await expect(card).toHaveAttribute("aria-label", /親 PBI と Sprint が違う/);
+    // 4 件のセルでも担当者・見積と重ならない。
+    const boxes = await card.evaluate((el) =>
+      [".person", ".sprint-mismatch-cue", ".task-estimate"].map((s) => {
+        const r = el.querySelector(s)!.getBoundingClientRect();
+        return { left: r.left, right: r.right, width: r.width };
+      }),
+    );
+    // 札の文字を省略せずに見せる。
+    expect(
+      await card
+        .locator(".sprint-mismatch-cue")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    expect(boxes[1].left).toBeGreaterThanOrEqual(boxes[0].right);
+    expect(boxes[1].right).toBeLessThanOrEqual(boxes[2].left);
+  }
+  await openTask(page);
+  // 初期値は PBI の Sprint。開いただけでは送らない。
+  await expect(select(page)).toHaveValue("1");
+  await expect(page.locator("#milestone-note")).toContainText(
+    "親 PBI は Sprint 1 です",
+  );
+  expect(f.writes).toHaveLength(0);
+  await move(page).click();
+  await expect.poll(() => f.writes.length).toBe(1);
+  expect(f.writes[0]).toMatchObject({ milestone: 1, expectedMilestone: null });
+  await expect(
+    page.locator(`[data-task="${TASK}"] .sprint-mismatch-cue`),
+  ).toHaveCount(0);
+  await expect(cue).toHaveCount(1);
+});

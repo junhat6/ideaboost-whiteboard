@@ -201,3 +201,54 @@ export function routeSegments(text, current = null) {
     if (t) out.push({ field, text: t });
   }
 }
+
+// 「あとで話す」の置き場（#287）。発表で「〜をやって、あとで共有・相談したい」と言ったことを、
+// AI が整えた「今日やること」「困っていること」の行から拾い、最後（先生の講評の前）にまとめて出す。
+// 人に印や入力を求めないため、新しい保存先は作らず、保存済みの記入から毎回作り直す。
+const LATER_RE =
+  /(?:あと|後)で|後ほど|のちほど|(?:あと|後)から|(?:デイリー|朝会|スクラム|DS|これ|会議|ミーティング)の?(?:あと|後)|終わ(?:った|って)(?:あと|後|から)|最後に/i;
+const ASK_RE =
+  /共有|相談|話(?:し|す|そう|せ)|聞(?:き|く|い|か)|確認|見て|教え|決め|打ち合わせ|すり合わせ|擦り合わせ|レビュー|共有会/;
+const WANT_RE =
+  /(?:相談|共有|確認|すり合わせ|擦り合わせ|打ち合わせ|レビュー)(?:を)?(?:したい|させて|お願いしたい|してほしい|してもらいたい)|(?:話し|聞き|教えてもらい|見てもらい|決め)たい/;
+const LATER_FIELDS = ["today", "blockers"];
+
+/** 1 行が「あとで話したい」ことか。 */
+export const isLaterLine = (line) => {
+  const s = String(line || "");
+  return (LATER_RE.test(s) && ASK_RE.test(s)) || WANT_RE.test(s);
+};
+
+/**
+ * 今日の記入から「あとで話す」の一覧を作る。欠席の人は除く。
+ * members: [{login, names: 呼ばれうる名前（callNames）}] を発表の順で。
+ * 行に出てくるほかのメンバーの名前を「関係する人」（with）にする。
+ * @returns {{login: string, field: "today"|"blockers", text: string, with: string[]}[]}
+ */
+export function laterItems(members, entries) {
+  const out = [];
+  for (const m of members) {
+    const e = entries?.[m.login];
+    if (!e || e.absent) continue;
+    const seen = new Set();
+    for (const field of LATER_FIELDS) {
+      for (const raw of String(e[field] || "").split("\n")) {
+        const text = raw.replace(/^\s*(?:[-*・●○]|\d+[.)．])\s*/, "").trim();
+        if (!text || seen.has(text) || !isLaterLine(text)) continue;
+        seen.add(text);
+        const lower = text.toLowerCase();
+        const withWho = members
+          .filter(
+            (o) =>
+              o.login !== m.login &&
+              (o.names || []).some(
+                (n) => n.length >= 2 && lower.includes(n.toLowerCase()),
+              ),
+          )
+          .map((o) => o.login);
+        out.push({ login: m.login, field, text, with: withWho });
+      }
+    }
+  }
+  return out;
+}

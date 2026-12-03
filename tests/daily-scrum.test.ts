@@ -13,6 +13,7 @@ import {
   sheetRows,
   toTsv,
   stepPhase,
+  laterItems,
 } from "../web/daily-phrases.js";
 
 class MemoryLedger implements Ledger {
@@ -696,6 +697,40 @@ test("管理簿の形: 日付・氏名・出欠・昨日・今日・困りごと
     toTsv(rows),
     '2026/12/03\tA\t出席\tx\t"y\nz"\t\n2026/12/03\tB\t欠席\t\t\t\n2026/12/03\tC\t出席\t\t\t',
   );
+});
+
+test("あとで話す: 今日やること・困りごとの「あとで共有・相談したい」行だけを拾い、名前の出た人を添える。欠席は除く", () => {
+  const members = [
+    { login: "a", names: ["じゅん"] },
+    { login: "b", names: ["りおん", "rion0918"] },
+    { login: "c", names: ["まめ"] },
+  ];
+  const items = laterItems(members, {
+    a: {
+      yesterday: "あとで共有したいと言っていた件を共有した",
+      today:
+        "LP の文言を直す（あとで りおん と相談したい）\nあとで実装する\n#12 のレビュー",
+      blockers: "デザインの方向をみんなに聞きたい",
+      absent: false,
+    },
+    b: { today: "・デイリーの後で共有します", absent: false },
+    c: { today: "あとで相談したい", absent: true },
+  });
+  assert.deepEqual(items, [
+    {
+      login: "a",
+      field: "today",
+      text: "LP の文言を直す（あとで りおん と相談したい）",
+      with: ["b"],
+    },
+    {
+      login: "a",
+      field: "blockers",
+      text: "デザインの方向をみんなに聞きたい",
+      with: [],
+    },
+    { login: "b", field: "today", text: "デイリーの後で共有します", with: [] },
+  ]);
 });
 
 test("次へは欠席の人を飛ばし、端で止まる", () => {

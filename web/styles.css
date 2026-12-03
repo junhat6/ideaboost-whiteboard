@@ -7072,3 +7072,24 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
 .sprint-review-dialog .review-carry-status[data-state="error"] {
   color: var(--error);
 }
+
+/* Sprint 違いのタスク（#292）: 親 PBI の Sprint にいないタスク。デイリーの印（実線の accent）・停滞（橙）・
+   Open のまま完了（橙の破線の枠）と区別できるよう、文字色のままの破線の小さな札にする。4 件のセルでも
+   見える下段に置き、担当者と見積を押し出さないよう縮められる。一覧の小型付箋は読み上げだけで示す。 */
+.sprint-mismatch-cue {
+  /* 幅が足りないときは担当者・吹き出し・見積より先に札が縮む（avatar を潰さない）。 */
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 2px;
+  border: 1px dashed currentColor;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#board.overview .sprint-mismatch-cue {
+  display: none;
+}

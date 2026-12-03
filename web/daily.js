@@ -9,6 +9,7 @@ import {
   stepPhase,
   routeSegments,
   stripFillers,
+  laterItems,
 } from "./daily-phrases.js";
 
 // ボードと同じ配色の選択（操作メニューの「配色切替」で保存した値）を使う。
@@ -345,7 +346,10 @@ function renderRail() {
       let badge = "";
       if (memo) {
         const n = state.day?.memos?.[key]?.length || 0;
-        badge = n ? `メモ ${n}` : "";
+        const later = key === "teacher" ? laterList().length : 0;
+        badge = [later ? `あとで ${later}` : "", n ? `メモ ${n}` : ""]
+          .filter(Boolean)
+          .join(" · ");
       } else if (entry?.absent) badge = "欠席";
       else if (draft?.problem) badge = "要確認";
       else if (entry && (entry.yesterday || entry.today || entry.blockers))
@@ -485,6 +489,8 @@ function refreshStageParts() {
   if (pl && !(login in MEMO_TITLES)) pl.replaceWith(planLinks(login));
   const tt = $("#stage .today-table");
   if (tt) tt.replaceWith(todayTable());
+  const lb = $("#stage .later-box");
+  if (lb) lb.replaceWith(laterBox());
   const du = $("#stage .duties");
   if (du && !du.contains(document.activeElement))
     du.replaceWith(dutiesBlock(login));
@@ -1226,11 +1232,14 @@ function transcriptBox(phase) {
       el(
         "span",
         { class: "muted" },
-        voice.active
-          ? voice.phaseLock
-            ? ""
-            : "話すとここに出ます"
-          : "音声入力は止まっています",
+        // 見ている画面では、自分の音声入力ではなく進行役の画面で聞き取っていることを示す。
+        remote
+          ? `${hostName()} さんの画面で聞き取っています`
+          : voice.active
+            ? voice.phaseLock
+              ? ""
+              : "話すとここに出ます"
+            : "音声入力は止まっています",
       ),
     ),
     el(
@@ -1351,6 +1360,7 @@ function memoStage(phase) {
     "div",
     { class: "stage-inner memo-stage" },
     stageHead(MEMO_TITLES[phase]),
+    phase === "teacher" ? laterBox() : null,
     list,
     el(
       "form",
@@ -1368,6 +1378,91 @@ function memoStage(phase) {
     transcriptBox(phase),
   );
 }
+// 「あとで話す」（#287）: 今日の記入のうち「あとで共有・相談したい」と言ったことを、講評の前にまとめて出す。
+// 保存先は持たず、保存済み（書いている途中なら手元の下書き）の「今日やること」「困っていること」から毎回作る。
+function laterList() {
+  if (!state.day) return [];
+  const entries = {};
+  for (const login of state.roster) {
+    const e = entryOf(login);
+    const d = state.drafts.get(state.date + "|" + login);
+    entries[login] = { ...(e || {}), ...(d ? d.fields : {}) };
+  }
+  return laterItems(
+    state.roster.map((login) => ({
+      login,
+      names: [
+        ...callNames({
+          name: memberName(login),
+          aliases: [
+            state.settings.members?.[login]?.aliases,
+            state.defaultAliases?.[login],
+          ]
+            .filter(Boolean)
+            .join("、"),
+          login,
+        }),
+      ],
+    })),
+    entries,
+  );
+}
+function laterBox() {
+  const items = laterList();
+  return el(
+    "section",
+    { class: "later-box", "aria-labelledby": "later-title" },
+    el(
+      "h2",
+      { id: "later-title" },
+      "あとで話す",
+      el(
+        "span",
+        { class: "later-count" },
+        items.length ? `${items.length} 件` : "",
+      ),
+    ),
+    items.length
+      ? el(
+          "ul",
+          { class: "later-items" },
+          ...items.map((it) =>
+            el(
+              "li",
+              { class: "later-item" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "link later-who",
+                  onclick: () => selectPhase(it.login),
+                },
+                memberName(it.login),
+              ),
+              el("p", { class: "later-text" }, it.text),
+              it.with.length
+                ? el(
+                    "span",
+                    { class: "later-with" },
+                    "関係する人: " + it.with.map(memberName).join("・"),
+                  )
+                : null,
+            ),
+          ),
+        )
+      : el(
+          "p",
+          { class: "muted later-empty" },
+          "今日の発表に「あとで共有・相談したい」ことはありませんでした。",
+        ),
+    el(
+      "p",
+      { class: "later-note" },
+      "発表の「今日やること」「困っていること」から拾っています。直すときはその人の欄を直してください。",
+    ),
+  );
+}
+
 const memoDraftOf = (phase) =>
   state.memoDraft.get(state.date + "|" + phase) || "";
 function setMemoDraft(phase, text) {

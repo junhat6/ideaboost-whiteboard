@@ -2397,6 +2397,25 @@ function commentBubble(t) {
   return `<span class="task-comments" role="img" aria-label="コメント ${n}件">${iconMarkup("comment")}<span aria-hidden="true">${n > 99 ? "99+" : n}</span></span>`;
 }
 const OPEN_IN_DONE_TEXT = "Issue は Open のまま（Status は完了）";
+// Sprint 違いのタスク（#292）。ボードは選んだ Sprint の PBI の子なら、タスク自身の milestone が空・別でも
+// PBI 行に出すが、バーンダウンとまとめはタスク自身の milestone で数える（ADR 022）。そのずれを付箋で示し、
+// 詳細の Sprint の付け替え（#186）の初期値を PBI の Sprint にする。書き換えは人が「変更する」で行う。
+// 「すべての Sprint」・PBI に milestone が無い・タスクの milestone が読めない形のときは断定しない。
+function sprintMismatch(t) {
+  const selected = state.scope?.selectedMilestone;
+  if (!t || !Number.isSafeInteger(selected) || selected <= 0) return null;
+  const pbi = state.lanes.find((l) => l.id === t.lane)?.milestone;
+  if (!pbi || pbi.number !== selected) return null;
+  const m = t.milestone;
+  if (m === null) return { pbi, task: null };
+  if (!m || !Number.isSafeInteger(m.number) || m.number === selected)
+    return null;
+  return { pbi, task: m };
+}
+const sprintName = (m) => (m ? m.title || `#${m.number}` : "Sprint なし");
+function sprintMismatchText(mismatch) {
+  return `親 PBI と Sprint が違う（タスクは ${sprintName(mismatch.task)}、PBI は ${sprintName(mismatch.pbi)}）`;
+}
 function card(t) {
   const { kind } = issueTypeStyle(t.type);
   const label = typeof t.type === "string" && t.type ? t.type : "未設定";
@@ -2407,8 +2426,9 @@ function card(t) {
     // Done 列なのに Issue が Open（#259）。再開（#253）や GitHub 側の操作で残った付箋を、
     // 詳細を開かなくても気づけるようにする。枠を破線にするだけで配置は変えず、読み上げと
     // 使い方の説明で同じことを文字でも伝える（付箋に title は付けない契約）。Status は推測で変えない。
-    openInDone = t.state === "OPEN" && statusColumn(t.status) === "Done";
-  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
+    openInDone = t.state === "OPEN" && statusColumn(t.status) === "Done",
+    mismatch = sprintMismatch(t);
+  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
 }
 // Fit only the presentation, never the Issue title. If the available area is
 // genuinely too small at 11px, expose whole scrollable lines (and the drawer).
@@ -4000,16 +4020,28 @@ function renderMilestoneEditor() {
     note = $("#milestone-note");
   const choices = milestoneOptions || [];
   const currentValue = view.current ? String(view.current.number) : "";
+  // Sprint 違いのタスク（#292）は、PBI の Sprint が開いた候補にあればそれを初期値にする（送るのは人が押したとき）。
+  const mismatch = sprintMismatch(view.item);
+  const suggested =
+    mismatch && choices.some((m) => m.number === mismatch.pbi.number)
+      ? String(mismatch.pbi.number)
+      : currentValue;
+  if (select.dataset.item !== view.item.id) {
+    select.dataset.item = view.item.id;
+    delete select.dataset.picked;
+  }
   const key = JSON.stringify([
     view.item.id,
     currentValue,
+    suggested,
     view.current?.title ?? null,
     !!milestoneOptions,
     choices.map((m) => [m.number, m.title]),
   ]);
   if (select.dataset.key !== key) {
     // 候補か今の Sprint が変わったときだけ作り直す（選びかけの値を描き直しで消さない）。
-    const chosen = select.dataset.key ? select.value : currentValue;
+    // 別の Issue を開いた・人がまだ選んでいないときは初期値に戻す。
+    const chosen = select.dataset.picked ? select.value : suggested;
     select.dataset.key = key;
     const here = (n) => (n === view.current?.number ? "（いま）" : "");
     const options = [
@@ -4052,7 +4084,9 @@ function renderMilestoneEditor() {
           ? activeSave()?.phase === "posting"
             ? "保存中です。"
             : "前の保存の結果を確認してから変更してください。"
-          : "開いている Sprint から選びます。GitHub の milestone を書き換えます。";
+          : mismatch
+            ? `親 PBI は ${sprintName(mismatch.pbi)} です。揃えると、このタスクがバーンダウンとまとめに入ります。`
+            : "開いている Sprint から選びます。GitHub の milestone を書き換えます。";
 }
 async function moveMilestone() {
   const view = milestoneEditorState();
@@ -4392,7 +4426,10 @@ $("#sprint-carry-target").addEventListener("change", (event) => {
   renderSprintCarry();
 });
 $("#sprint-carry-move").addEventListener("click", () => void moveSprintCarry());
-$("#milestone-select").addEventListener("change", renderMilestoneEditor);
+$("#milestone-select").addEventListener("change", (event) => {
+  event.target.dataset.picked = "true";
+  renderMilestoneEditor();
+});
 $("#milestone-move").addEventListener("click", () => void moveMilestone());
 function canCloseIssue() {
   const job = activeSave();
