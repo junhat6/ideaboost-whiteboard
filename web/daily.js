@@ -1481,6 +1481,7 @@ function memoStage(phase) {
     "div",
     { class: "stage-inner memo-stage" },
     stageHead(MEMO_TITLES[phase]),
+    phase === "general" ? focusBox() : null,
     phase === "teacher" ? laterBox() : null,
     list,
     el(
@@ -1580,6 +1581,109 @@ function laterBox() {
       "p",
       { class: "later-note" },
       "発表の「今日やること」「困っていること」から拾っています。直すときはその人の欄を直してください。",
+    ),
+  );
+}
+
+// 今日気にかけること（#308）: 全体の連絡の番に、全員分の「期限が来た約束」（#285）と、前の記録の日から
+// LONG_CARRY 回以上続けて言っている「今日やること」（#288 の持ち越し）をまとめて出す。進行役が最初に
+// 「今日はここを聞こう」と分かるようにするため。保存先・経路・AI の呼び出しは持たず、/api/daily の
+// promises と carry から毎回作る。今日欠席の人は出さず、「昨日やったこと」に出てきた項目はその場で消える。
+const LONG_CARRY = 3;
+function focusList() {
+  if (!state.day) return [];
+  const absent = absentSet();
+  const out = [];
+  for (const login of state.roster) {
+    if (absent.has(login)) continue;
+    const promises = duePromisesOf(login);
+    for (const p of promises)
+      out.push({ login, kind: "promise", text: p.text, p });
+    const carry = state.carry?.[login];
+    if (!carry?.items?.length) continue;
+    const d = state.drafts.get(state.date + "|" + login);
+    const done = planLines(d ? d.fields.yesterday : entryOf(login)?.yesterday);
+    for (const it of carry.items) {
+      if (it.count < LONG_CARRY) continue;
+      if (done.some((l) => touchesPlan(it.text, l))) continue;
+      // 同じ項目を期限の約束として出していれば、そちらだけにする。
+      if (promises.some((p) => samePlan(p.text, it.text))) continue;
+      out.push({ login, kind: "carry", text: it.text, it, date: carry.date });
+    }
+  }
+  // 期限を過ぎた約束 → 今日までの約束 → 長く続いている項目（回数の多い順）。同じ並びなら進行の順。
+  const rank = (x) => (x.kind === "promise" ? 1000 + x.p.late : x.it.count);
+  return out
+    .map((x, i) => ({ x, i }))
+    .sort((a, b) => rank(b.x) - rank(a.x) || a.i - b.i)
+    .map(({ x }) => x);
+}
+function focusBox() {
+  const items = focusList();
+  return el(
+    "section",
+    { class: "focus-box", "aria-labelledby": "focus-title" },
+    el(
+      "h2",
+      { id: "focus-title" },
+      "今日気にかけること",
+      el(
+        "span",
+        { class: "focus-count" },
+        items.length ? `${items.length} 件` : "",
+      ),
+    ),
+    items.length
+      ? el(
+          "ul",
+          { class: "focus-items" },
+          ...items.map((it) =>
+            el(
+              "li",
+              {
+                class:
+                  "focus-item " +
+                  it.kind +
+                  (it.kind === "promise" && it.p.late > 0 ? " late" : ""),
+              },
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "link focus-who",
+                  onclick: () => selectPhase(it.login),
+                },
+                memberName(it.login),
+              ),
+              el(
+                "span",
+                { class: "focus-tag" },
+                it.kind === "promise"
+                  ? it.p.late > 0
+                    ? `期限 ${it.p.late} 日過ぎ`
+                    : "期限 今日まで"
+                  : `${it.it.count} 回続けて言っている`,
+              ),
+              el("p", { class: "focus-text" }, it.text),
+              el(
+                "span",
+                { class: "focus-said" },
+                it.kind === "promise"
+                  ? `${shortDate(it.p.said)} に「${it.p.phrase}」（${shortDate(it.p.due)}）`
+                  : `${shortDate(it.it.since)} から ${shortDate(it.date)} まで`,
+              ),
+            ),
+          ),
+        )
+      : el(
+          "p",
+          { class: "muted focus-empty" },
+          `期限が来た約束や、${LONG_CARRY} 回以上続けて言っている「今日やること」はありません。`,
+        ),
+    el(
+      "p",
+      { class: "focus-note" },
+      "前の記録の「今日やること」から拾っています。その人の番で「昨日やったこと」に出てくると消えます。",
     ),
   );
 }
