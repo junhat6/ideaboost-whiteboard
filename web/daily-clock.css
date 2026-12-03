@@ -1,0 +1,94 @@
+/* デイリーの画面の経過時間（#280）。左の進行の欄の上に置き、色は daily.css のトークンを使う。
+   毎秒変わる数字は等幅にして幅を揺らさない。15 分を超えたら赤の面に「超過」の文言を添える（色だけにしない）。 */
+.daily-clock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.daily-clock[hidden],
+.clock-display[hidden],
+.clock-lap[hidden],
+.clock-round[hidden],
+.clock-note[hidden],
+.daily-clock:not(.over) .clock-over,
+.daily-clock.over .clock-limit {
+  display: none;
+}
+.clock-display {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--selected);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.daily-clock.over .clock-display {
+  border-color: var(--error);
+  background: var(--error-surface);
+}
+.clock-caption,
+.clock-limit {
+  color: var(--muted);
+  font-size: 13px;
+}
+.clock-total {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.clock-over {
+  color: var(--error);
+  font-size: 14px;
+  font-weight: 700;
+}
+.clock-lap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.clock-speaker {
+  max-width: 9em;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+.clock-lap-time {
+  font-size: 20px;
+}
+.clock-round {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+.clock-round.complete {
+  color: var(--accent);
+}
+#clock-toggle {
+  flex: 1;
+}
+#clock-toggle[aria-pressed="true"] {
+  background: var(--selected);
+}
+.clock-note {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
