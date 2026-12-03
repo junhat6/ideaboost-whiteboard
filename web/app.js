@@ -1963,6 +1963,60 @@ function paintUndecomposed() {
     } else if (!active) cue?.remove();
   }
 }
+// 子タスクが全て終わったのに PBI が Done でない行（#311）: PBI の Status を完了へ動かし忘れると、
+// その SP がベロシティ・バーンダウン・レビュー用まとめの完了に入らず、レビュー直前に慌てて直すため。
+// GitHub の sub-issue 件数と、ボードに読めた直接の子（parentId がこの PBI）の件数が一致し、
+// その全てが Done 列か見送り/取消のときだけ出す（1 件でも読めていない子があれば推測で出さない）。
+// U の強調とは別に常に出し、全画面の閲覧モードでも読める。表示だけで Status・Issue は変えない。
+function childrenDoneEligible(lane) {
+  if (
+    !adapter ||
+    snapshotPending ||
+    lane?.type !== "PBI" ||
+    lane.state === "CLOSED" ||
+    canceledLane(lane) ||
+    statusColumn(lane.status) === "Done" ||
+    !Number.isSafeInteger(lane.subIssueCount) ||
+    lane.subIssueCount < 1
+  )
+    return false;
+  const children = state.tasks.filter((t) => t.parentId === lane.id);
+  return (
+    children.length === lane.subIssueCount &&
+    children.every((t) => statusColumn(t.status) === "Done" || canceledLane(t))
+  );
+}
+function childrenDoneLabel(lane) {
+  const checks = typeof lane.body === "string" ? goalChecks(lane.body) : null;
+  const rest = !checks
+    ? ""
+    : !checks.total
+      ? "受け入れ条件のチェック項目はありません"
+      : checks.done === checks.total
+        ? "受け入れ条件は全てチェック済み"
+        : `未チェックの受け入れ条件 ${checks.total - checks.done} 件`;
+  return `子タスクは全て完了、PBI は未完了です${rest ? `（${rest}）` : ""}。PBI の Status を完了にすると SP がベロシティに入ります`;
+}
+function paintChildrenDone() {
+  for (const cell of $("#board").querySelectorAll("[data-pbi-row]")) {
+    const lane = state.lanes.find((l) => l.id === cell.dataset.pbiRow);
+    const active = childrenDoneEligible(lane);
+    let cue = cell.querySelector(".children-done-cue");
+    if (active) {
+      if (!cue) {
+        cue = document.createElement("span");
+        cue.className = "children-done-cue";
+        cue.textContent = "子タスク完了";
+        const context = cell.querySelector(".pbi-context");
+        context?.insertBefore(cue, context.querySelector(".pbi-assignees"));
+      }
+      const label = childrenDoneLabel(lane);
+      cue.title = label;
+      cue.setAttribute("role", "img");
+      cue.setAttribute("aria-label", `子タスク完了: ${label}`);
+    } else cue?.remove();
+  }
+}
 // 表示中の PBI 行の受け入れ条件が全て書かれている（見送り・取消は問わない）。本文が未取得なら断定しない。
 function confirmedNoGoalMissing() {
   return [...$("#board").querySelectorAll("[data-pbi-row]")].every((cell) => {
@@ -2094,6 +2148,7 @@ function paintUnestimatedHighlights() {
   paintPointsUnset();
   paintGoalMissing();
   paintUndecomposed();
+  paintChildrenDone();
 }
 const dailyKinds = {
   added: { cue: "追加", label: "前の学校日の後に追加" },

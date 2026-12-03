@@ -4383,6 +4383,23 @@ input[type="checkbox"] {
   line-height: 16px;
   white-space: nowrap;
 }
+/* 子タスクが全て完了で PBI が未完了の行（#311）: 未分解と同じ大きさの文字と 1px 枠を、完了色で。
+   accent の「未分解」と色と語の両方で区別し、行の高さは変えない。U に関係なく常に出す。 */
+.children-done-cue {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--status-green);
+  border-radius: 4px;
+  color: var(--status-green);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+[data-theme="dark"] .children-done-cue {
+  color: #3fb950;
+  border-color: #3fb950;
+}
 .points-unset-cue,
 .undecomposed-detail {
   position: absolute;
