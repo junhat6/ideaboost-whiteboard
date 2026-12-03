@@ -5,7 +5,8 @@
 // (3) ElevenLabs の音声認識の一時トークンの発行（ELEVENLABS_API_KEY が無ければ閉じる）、だけを行う。
 // GitHub へは書かない（Issue mutation の DO queue は通さない）。発言・本文・キーはログにもエラーにも出さない。
 import { appJwt } from "./github.mjs";
-import { generateJson, geminiConfigured, GeminiError } from "./gemini.mjs";
+import { GeminiError } from "./gemini.mjs";
+import { aiJson, aiAvailable } from "./ai.mjs";
 
 const OWNER = "engineer-first";
 const REPO = "idea-boost";
@@ -16,6 +17,8 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 export const SINCE_MAX_DAYS = 14;
 /** AI の呼び出しの 1 日の上限（チーム全体）。1 回数百〜数千トークンで、月 10 ドルの枠を大きく下回る。 */
 export const AI_DAILY_LIMIT = 120;
+// 会議まとめと共有の Workers AI の 1 日の予算（8,000 neurons）のうち、デイリーが使ってよい見積りの上限。
+export const AI_DAILY_NEURONS = 2000;
 /** 音声のトークン発行の 1 日の上限（チーム全体）。1 回のデイリーで数回つなぎ直す程度。 */
 export const VOICE_DAILY_LIMIT = 40;
 export const AI_INPUT_MAX = 16000;
@@ -332,6 +335,15 @@ const SUGGEST_SCHEMA = {
   },
   required: ["yesterday", "today", "blockers", "continuity"],
 };
+const SHEET_SCHEMA = {
+  type: "object",
+  properties: {
+    yesterday: { type: "string", description: "昨日したこと。1〜3 行" },
+    today: { type: "string", description: "今日すること。1〜3 行" },
+    blockers: { type: "string", description: "困っていること。無ければ空文字" },
+  },
+  required: ["yesterday", "today", "blockers"],
+};
 const MEMO_SCHEMA = {
   type: "object",
   properties: {
@@ -516,7 +528,7 @@ export function createDailyHandler({
   }
 
   async function handleAi(request, env, deps) {
-    if (!geminiConfigured(env)) throw new DailyError(404, "ai_not_configured");
+    if (!aiAvailable(env)) throw new DailyError(404, "ai_not_configured");
     if (
       !/^application\/json(?:;|$)/i.test(
         request.headers.get("content-type") ?? "",
@@ -533,9 +545,18 @@ export function createDailyHandler({
       throw new DailyError(400, "invalid_json");
     }
     const mode = d?.mode;
-    if (!["suggest", "sort", "memo"].includes(mode))
+    if (!["suggest", "sort", "memo", "sheet"].includes(mode))
       throw new DailyError(400, "invalid_mode");
-    const fields = ["name", "plan", "activity", "transcript", "draft"];
+    const fields = [
+      "name",
+      "plan",
+      "activity",
+      "transcript",
+      "draft",
+      "yesterday",
+      "today",
+      "blockers",
+    ];
     for (const f of fields)
       if (
         d[f] !== undefined &&
@@ -547,14 +568,44 @@ export function createDailyHandler({
       !String(d.transcript ?? "").trim()
     )
       throw new DailyError(400, "transcript_required");
+    if (
+      mode === "sheet" &&
+      !["yesterday", "today", "blockers"].some((k) => String(d[k] ?? "").trim())
+    )
+      throw new DailyError(400, "entry_required");
     if (!(await deps.reserve("ai", AI_DAILY_LIMIT)))
       throw new DailyError(429, "ai_daily_limit");
     const block = (tag, value) =>
       value ? `<${tag}>\n${value}\n</${tag}>` : "";
+    const guard = (estimate) =>
+      deps.reserve("ai-neurons", AI_DAILY_NEURONS, estimate);
     let result;
     try {
-      if (mode === "memo") {
-        const out = await generateJson(env, {
+      if (mode === "sheet") {
+        const out = await aiJson(env, {
+          now,
+          guard,
+          system: SYSTEM,
+          schema: SHEET_SCHEMA,
+          fetch: fetcher,
+          maxOutputTokens: 800,
+          prompt: [
+            `<member>${cut(d.name ?? "", 40)}</member>`,
+            block("yesterday", d.yesterday),
+            block("today", d.today),
+            block("blockers", d.blockers),
+            "これはデイリースクラムでこのメンバーが話した内容の記入（音声の文字起こしを含む）です。学校の DS 管理簿の「昨日したこと」「今日すること」「困っていること」の欄にそのまま貼れるよう、それぞれ 1〜3 行の短く分かりやすい文にまとめてください。言い直し・相づち・前置き（「昨日やったことは」など）は除きます。書かれていないことは足しません。困っていることが無ければ空文字にします。",
+          ].join("\n\n"),
+        });
+        result = {
+          yesterday: text(out?.yesterday),
+          today: text(out?.today),
+          blockers: text(out?.blockers),
+        };
+      } else if (mode === "memo") {
+        const out = await aiJson(env, {
+          now,
+          guard,
           system: SYSTEM,
           schema: MEMO_SCHEMA,
           fetch: fetcher,
@@ -565,7 +616,9 @@ export function createDailyHandler({
         });
         result = { memo: text(out?.memo) };
       } else {
-        const out = await generateJson(env, {
+        const out = await aiJson(env, {
+          now,
+          guard,
           system: SYSTEM,
           schema: SUGGEST_SCHEMA,
           fetch: fetcher,
@@ -641,7 +694,7 @@ export function createDailyHandler({
 
   /**
    * /api/daily/activity・/api/daily/ai・/api/daily/voice-token。それ以外は null。
-   * @param {{roster: string[], reserve: (kind: "ai"|"voice", limit: number) => Promise<boolean>, board?: () => Promise<Response>, plan?: (date: string, login: string) => Promise<string>}} deps
+   * @param {{roster: string[], reserve: (kind: "ai"|"voice"|"ai-neurons", limit: number, amount?: number) => Promise<boolean>, board?: () => Promise<Response>, plan?: (date: string, login: string) => Promise<string>}} deps
    */
   return async function handleDaily(request, env, deps) {
     const path = new URL(request.url).pathname;

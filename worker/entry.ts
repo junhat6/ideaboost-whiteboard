@@ -5,7 +5,7 @@ import { MutationCoordinator } from "./coordinator";
 import { BurnHistory } from "./burndown";
 import { TeamNotesStore } from "./team-notes";
 import { MeetingsBudgetStore } from "./meetings-budget";
-import { DailyScrumStore } from "./daily-scrum";
+import { DailyScrumStore, type DailyQuotaKind } from "./daily-scrum";
 import type { Env } from "./index";
 export { default } from "./index";
 export class HistoryCoordinator extends DurableObject<Env> {
@@ -146,7 +146,7 @@ export class DailyScrumCoordinator extends DurableObject<Env> {
     return this.store.fetch(request);
   }
   /** AI・音声の 1 日の回数の上限（全体）。Worker の内部から RPC でだけ呼ぶ。 */
-  reserve(kind: "ai" | "voice", day: string, limit: number) {
-    return this.store.reserve(kind, day, limit);
+  reserve(kind: DailyQuotaKind, day: string, limit: number, amount = 1) {
+    return this.store.reserve(kind, day, limit, amount);
   }
 }

@@ -24,6 +24,8 @@ function server(
     memos: { general: [] as object[], teacher: [] as object[] },
   };
   let settings = { rev: 0, order: [] as string[], members: {} as object };
+  const duties: Record<string, { duties: string[]; rev: number }> = {};
+  const aiCalls: Record<string, unknown>[] = [];
   const posts: Record<string, unknown>[] = [];
   const control = { failNext: "" as "" | "conflict" | "unknown" };
   page.route("**/api/daily?**", (route) => read(route));
@@ -76,6 +78,16 @@ function server(
       };
       day.memos[body.phase as "general"].push(memo);
       return route.fulfill({ json: { ok: true, memo } });
+    }
+    if (body.op === "duties") {
+      const cur = duties[body.login] ?? { duties: [], rev: 0 };
+      if (cur.rev !== body.rev)
+        return route.fulfill({
+          status: 409,
+          json: { ok: false, error: "daily_conflict", duties: cur },
+        });
+      duties[body.login] = { duties: body.duties, rev: cur.rev + 1 };
+      return route.fulfill({ json: { ok: true, duties: duties[body.login] } });
     }
     if (body.op === "settings") {
       settings = {
@@ -130,6 +142,30 @@ function server(
       },
     }),
   );
+  page.route("**/api/daily/ai", (route) => {
+    const body = route.request().postDataJSON();
+    aiCalls.push(body);
+    return route.fulfill({
+      json: {
+        ok: true,
+        mode: body.mode,
+        result: {
+          yesterday: "ログイン画面を直した",
+          today: "発表資料を作る",
+          blockers: "",
+        },
+      },
+    });
+  });
+  page.route("**/api/daily/voice-token", (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        token: "sutkn_test",
+        params: { model_id: "scribe_v2_realtime", language_code: "ja" },
+      },
+    }),
+  );
   page.route("**/api/board", (route) =>
     route.fulfill({
       json: {
@@ -150,11 +186,12 @@ function server(
           plans: { alice: "#12 ログイン画面を直す\n発表資料を作る" },
         },
         dates: ["2026-12-02", "2026-12-03"],
+        duties,
         features,
       },
     });
   }
-  return { posts, control, day };
+  return { posts, control, day, aiCalls };
 }
 
 test("8 つのフェーズを左に並べ、キーボードと「次へ」で欠席を飛ばして進む", async ({
@@ -430,4 +467,264 @@ test("返事を待つ間に日付を変えても、前の日の保存結果を�
     "欠席",
   );
   await expect(page.locator("#f-today")).toHaveValue("");
+});
+
+// 音声認識の接続とマイクを、ページの中の偽物に置き換える（外へ接続しない）。
+async function fakeVoice(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    class FakeSocket extends EventTarget {
+      static OPEN = 1;
+      readyState = 1;
+      sent: string[] = [];
+      constructor(public url: string) {
+        super();
+        w.__socket = this;
+        setTimeout(() => this.dispatchEvent(new Event("open")), 0);
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    w.WebSocket = FakeSocket;
+    w.__say = (message_type: string, text: string) =>
+      (w.__socket as EventTarget).dispatchEvent(
+        new MessageEvent("message", {
+          data: JSON.stringify({ message_type, text }),
+        }),
+      );
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: {
+        getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+      },
+    });
+    w.AudioContext = class {
+      audioWorklet = { addModule: async () => {} };
+      createMediaStreamSource() {
+        return { connect() {} };
+      }
+      close() {
+        return Promise.resolve();
+      }
+    };
+    w.AudioWorkletNode = class {
+      port = {};
+    };
+  });
+}
+
+test("音声: 前置きで欄に振り分けてその場で入れ、確定前の文字は行き先の欄の下に出す", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  const { posts } = server(page, {
+    features: { ai: false, voice: true, github: false },
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = (type: string, text: string) =>
+    page.evaluate(
+      ([t, x]) =>
+        (window as unknown as { __say: (a: string, b: string) => void }).__say(
+          t,
+          x,
+        ),
+      [type, text],
+    );
+  await say("partial_transcript", "今日やることは発表");
+  await expect(page.locator("#live-today")).toHaveText("今日やることは発表");
+  await say(
+    "committed_transcript",
+    "昨日やったことはログイン画面を直しました。今日やることは発表資料を作ります",
+  );
+  await expect(page.locator("#f-yesterday")).toHaveValue(
+    "ログイン画面を直しました。",
+  );
+  await expect(page.locator("#f-today")).toHaveValue("発表資料を作ります");
+  await expect(page.locator("#live-today")).toHaveText("");
+  // 前置きの無い続きは、直前の欄へ。
+  await say("committed_transcript", "あとスライドの図も");
+  await expect(page.locator("#f-today")).toHaveValue(
+    "発表資料を作ります\nあとスライドの図も",
+  );
+  await expect(page.locator(".save-state")).toHaveText("保存済み");
+  expect(posts.at(-1)).toMatchObject({
+    op: "entry",
+    login: "alice",
+    fields: { yesterday: "ログイン画面を直しました。" },
+  });
+  // 「選んだ欄へ」では、最後に触れた欄へそのまま入れる。
+  await page.getByRole("button", { name: "選んだ欄へ" }).click();
+  await page.locator("#f-blockers").focus();
+  await say("committed_transcript", "今日はレビュー待ちで困っています");
+  await expect(page.locator("#f-blockers")).toHaveValue(
+    "今日はレビュー待ちで困っています",
+  );
+  // 「〇〇が話します」で、その人のフェーズへ切り替え、元に戻せる。
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  await say("committed_transcript", "では次はcarolさんお願いします");
+  await expect(page.locator("#stage-title")).toHaveText("carol");
+  await page
+    .locator("#toast")
+    .getByRole("button", { name: "元に戻す" })
+    .click();
+  await expect(page.locator("#stage-title")).toHaveText("Alice Example");
+});
+
+test("音声: 話している途中で次の人へ移っても、確定した発言は話し始めた人の欄に入る", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  const { posts } = server(page, {
+    features: { ai: false, voice: true, github: false },
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = (type: string, text: string) =>
+    page.evaluate(
+      ([t, x]) =>
+        (window as unknown as { __say: (a: string, b: string) => void }).__say(
+          t,
+          x,
+        ),
+      [type, text],
+    );
+  await say("partial_transcript", "今日やることは発表");
+  await page.getByRole("button", { name: /次へ/ }).click();
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  // 移った先の欄の下に、前の人の途中の文字を出さない。
+  await say("partial_transcript", "今日やることは発表資料");
+  await expect(page.locator("#live-today")).toHaveText("");
+  await say("committed_transcript", "今日やることは発表資料を作ります");
+  await expect(page.locator("#f-today")).toHaveValue("");
+  await expect
+    .poll(() => posts.at(-1))
+    .toMatchObject({
+      op: "entry",
+      login: "alice",
+      fields: { today: "発表資料を作ります" },
+    });
+  // 次の発言からは今の人（bob）の欄へ。
+  await say("committed_transcript", "今日やることはテストを書きます");
+  await expect(page.locator("#f-today")).toHaveValue("テストを書きます");
+});
+
+test("次の人へ移ると前の人の記入を管理簿用にまとめた案を出し、採用すると置き換える", async ({
+  page,
+}) => {
+  const { aiCalls } = server(page, {
+    features: { ai: true, voice: false, github: false },
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page
+    .locator("#f-yesterday")
+    .fill("えーと昨日はログイン画面をですね直しました");
+  await page.getByRole("button", { name: /次へ/ }).click();
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  await expect(page.locator(".today-table .sheet-row")).toContainText(
+    "ログイン画面を直した",
+  );
+  expect(aiCalls[0]).toMatchObject({
+    mode: "sheet",
+    yesterday: "えーと昨日はログイン画面をですね直しました",
+  });
+  await page
+    .locator(".today-table .sheet-row")
+    .getByRole("button", { name: "採用" })
+    .click();
+  await page.locator('#phases [data-phase="alice"]').click();
+  await expect(page.locator("#f-yesterday")).toHaveValue(
+    "ログイン画面を直した",
+  );
+  await expect(page.locator(".save-state")).toHaveText("保存済み");
+  // 同じ記入では、まとめ直さない。
+  await page.getByRole("button", { name: /次へ/ }).click();
+  await page.waitForTimeout(3000);
+  expect(aiCalls).toHaveLength(1);
+  // 案を作った後に記入を足したら、古い案は採用できない（足した記入を消さない）。
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.locator("#f-today").fill("発表の準備");
+  await page.getByRole("button", { name: /次へ/ }).click();
+  await expect(page.locator(".today-table .sheet-row")).toHaveCount(1);
+  aiCalls.length = 0;
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.locator("#f-today").fill("発表の準備と練習");
+  const row = page.locator(".today-table .sheet-row");
+  await expect(row.getByRole("button", { name: "採用" })).toBeDisabled();
+  await expect(row).toContainText("古い案");
+});
+
+test("ほかの画面で書かれた記入を見て人を順に移るだけでは、AI のまとめを呼ばない", async ({
+  page,
+}) => {
+  const written = {
+    yesterday: "ログイン画面を直した",
+    today: "発表資料",
+    blockers: "",
+    absent: false,
+    rev: 1,
+    by: "",
+    at: 0,
+  };
+  const { aiCalls } = server(page, {
+    features: { ai: true, voice: false, github: false },
+    entries: { alice: written, bob: written },
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await expect(page.locator("#f-yesterday")).toHaveValue(
+    "ログイン画面を直した",
+  );
+  await page.getByRole("button", { name: /次へ/ }).click();
+  await page.getByRole("button", { name: /次へ/ }).click();
+  await page.waitForTimeout(3000);
+  expect(aiCalls).toHaveLength(0);
+  // 人が「まとめる」を押せば呼ぶ。
+  await page
+    .locator(".today-table")
+    .getByRole("button", { name: "まとめる" })
+    .first()
+    .click();
+  await expect.poll(() => aiCalls.length).toBe(1);
+});
+
+test("第一責任は人ごとに直せて、直近 1 週間の日付のバーから日を選べる", async ({
+  page,
+}) => {
+  const { posts } = server(page);
+  await page.goto("/daily");
+  const days = page.locator("#days .day");
+  await expect(days).toHaveCount(7);
+  await expect(days.first()).toHaveAttribute("aria-current", "date");
+  await expect(days.nth(1)).toHaveAttribute("aria-label", /12\/2.*記録あり/);
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.locator(".duties").getByRole("button", { name: "書く" }).click();
+  await page
+    .getByLabel("第一責任 1")
+    .fill("IdeaBoost をより良いものにしていく");
+  await page.getByLabel("第一責任 2").fill("ハッカソンの準備");
+  await page.getByLabel("第一責任 2").press("Enter");
+  await expect(page.locator(".duties li")).toHaveText([
+    "IdeaBoost をより良いものにしていく",
+    "ハッカソンの準備",
+  ]);
+  expect(posts.at(-1)).toMatchObject({
+    op: "duties",
+    login: "alice",
+    rev: 0,
+    duties: ["IdeaBoost をより良いものにしていく", "ハッカソンの準備"],
+  });
+  const asked = page.waitForRequest((r) =>
+    r.url().includes("api/daily?date=2026-12-02"),
+  );
+  await days.nth(1).click();
+  await asked;
 });

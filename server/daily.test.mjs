@@ -10,6 +10,7 @@ import {
   planLines,
   jstStart,
   AI_DAILY_LIMIT,
+  AI_DAILY_NEURONS,
   VOICE_DAILY_LIMIT,
 } from "./daily.mjs";
 import { generateJson, GEMINI_MODEL } from "./gemini.mjs";
@@ -455,4 +456,170 @@ test("Gemini の共通の口: キーが無ければ呼ばず、思考を最小�
     ),
     { code: "ai_busy" },
   );
+});
+
+test("AI の口: Gemini のキーが無ければ Workers AI を会議まとめと同じ予算で使い、予算に届かなければ呼ばない", async () => {
+  const { aiJson, aiAvailable, estimateNeurons } = await import("./ai.mjs");
+  const runs = [];
+  const budget = {
+    used: 0,
+    reserve: async (_d, n) => ({ ok: (budget.used += n) <= 100 }),
+    settle: async () => {},
+  };
+  const env = {
+    MEETINGS_AI_ENABLED: "true",
+    AI: {
+      run: async (model, input) => {
+        runs.push({ model, input });
+        return {
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: '{"yesterday":"a","today":"b","blockers":""}',
+              },
+            },
+          ],
+          usage: { neurons: 3 },
+        };
+      },
+    },
+    MEETINGS_BUDGET: {
+      getByName: (name) => (assert.equal(name, "meetings-ai"), budget),
+    },
+  };
+  assert.equal(aiAvailable({}), false);
+  assert.equal(aiAvailable(env), true);
+  // 一部だけの構成（予算・有効化・AI のどれかが無い）では呼ばない。
+  for (const partial of [
+    { ...env, MEETINGS_BUDGET: undefined },
+    { ...env, MEETINGS_AI_ENABLED: undefined },
+    { ...env, AI: undefined },
+  ]) {
+    assert.equal(aiAvailable(partial), false);
+    await assert.rejects(
+      aiJson(partial, { system: "s", prompt: "p", schema: {} }),
+      { code: "ai_not_configured" },
+    );
+  }
+  assert.equal(runs.length, 0);
+  // 呼び出し側の枠（guard）が断れば、共有の予算も AI も使わない。
+  const before = budget.used;
+  await assert.rejects(
+    aiJson(env, {
+      system: "s",
+      prompt: "p",
+      schema: {},
+      guard: async () => false,
+    }),
+    { code: "ai_daily_limit" },
+  );
+  await assert.rejects(
+    aiJson(env, {
+      system: "s",
+      prompt: "p",
+      schema: {},
+      guard: async () => {
+        throw new Error("down");
+      },
+    }),
+    { code: "ai_daily_limit" },
+  );
+  assert.equal(budget.used, before);
+  assert.equal(runs.length, 0);
+  const out = await aiJson(env, {
+    system: "s",
+    prompt: SECRET,
+    schema: { type: "object" },
+    maxOutputTokens: 800,
+  });
+  assert.deepEqual(out, { yesterday: "a", today: "b", blockers: "" });
+  assert.equal(runs[0].input.chat_template_kwargs.enable_thinking, false);
+  assert.ok(
+    estimateNeurons(1000, 800) < 50,
+    "1 回は予算 8000 に対して十分小さい",
+  );
+  budget.used = 1000;
+  await assert.rejects(aiJson(env, { system: "s", prompt: "p", schema: {} }), {
+    code: "ai_daily_limit",
+  });
+  assert.equal(runs.length, 1);
+  // Gemini のキーがあれば Gemini を先に使う（Workers AI は呼ばない）。
+  let gemini = 0;
+  await aiJson(
+    { ...env, GEMINI_API_KEY: "k".repeat(39) },
+    {
+      system: "s",
+      prompt: "p",
+      schema: {},
+      fetch: async () => (
+        gemini++,
+        Response.json({
+          candidates: [
+            { finishReason: "STOP", content: { parts: [{ text: "{}" }] } },
+          ],
+        })
+      ),
+    },
+  );
+  assert.equal(gemini, 1);
+  assert.equal(runs.length, 1);
+});
+
+test("管理簿用のまとめ（sheet）は記入が空なら呼ばず、Workers AI だけの構成でも使える", async () => {
+  const quota = [];
+  let neuronsLeft = true;
+  const h = harness({
+    reserve: async (kind, limit, amount) => {
+      quota.push([kind, limit, amount]);
+      return kind === "ai-neurons" ? neuronsLeft : true;
+    },
+    env: {
+      MEETINGS_AI_ENABLED: "true",
+      AI: {
+        run: async () => ({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content: '{"yesterday":"直した","today":"作る","blockers":""}',
+              },
+            },
+          ],
+        }),
+      },
+      MEETINGS_BUDGET: {
+        getByName: () => ({
+          reserve: async () => ({ ok: true }),
+          settle: async () => {},
+        }),
+      },
+    },
+  });
+  assert.equal(
+    (await h.run("/api/daily/ai", post({ mode: "sheet" }))).status,
+    400,
+  );
+  const r = await (
+    await h.run(
+      "/api/daily/ai",
+      post({ mode: "sheet", name: "A", yesterday: SECRET }),
+    )
+  ).json();
+  assert.deepEqual(r.result, {
+    yesterday: "直した",
+    today: "作る",
+    blockers: "",
+  });
+  // Workers AI ではデイリー専用の neurons の枠を見積りの量で確かめてから呼ぶ。
+  const neurons = quota.find(([k]) => k === "ai-neurons");
+  assert.equal(neurons[1], AI_DAILY_NEURONS);
+  assert.ok(neurons[2] > 0);
+  neuronsLeft = false;
+  const denied = await h.run(
+    "/api/daily/ai",
+    post({ mode: "sheet", name: "A", yesterday: "x" }),
+  );
+  assert.equal(denied.status, 429);
+  assert.equal((await denied.json()).error, "ai_daily_limit");
 });

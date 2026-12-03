@@ -109,3 +109,48 @@ export function stepPhase(keys, current, delta, absent) {
   }
   return current;
 }
+
+// 前置きの言い方。話す人は「昨日やったことは〜、今日やることは〜、困っていることは〜」のように区切って話す。
+// 「終わっていること・できたこと」は昨日の欄に入れる。前置きそのものは欄に入れない。
+const PREFIXES = [
+  [
+    "yesterday",
+    "(?:昨日|きのう)(?:は|やった(?:こと)?(?:は|が)?|した(?:こと)?(?:は|が)?|の(?:作業|こと|進捗)(?:は|が)?)|(?:もう)?終わ(?:って(?:いる|る)|った)(?:こと|もの|作業)(?:は|が)?|完了した(?:こと|もの)(?:は|が)?|できた(?:こと)(?:は|が)?",
+  ],
+  [
+    "today",
+    "(?:今日|きょう)(?:は|やる(?:こと)?(?:は|が)?|する(?:こと)?(?:は|が)?|の(?:予定|作業)(?:は|が)?)|これから(?:やる(?:こと)?(?:は|が)?|は)",
+  ],
+  [
+    "blockers",
+    "困って(?:いる|る)(?:こと|ところ)(?:は|が)?|困りごと(?:は|が)?|詰まって(?:いる|る)(?:こと|ところ)(?:は|が)?|課題(?:は|が)|相談(?:したい)?(?:こと)?(?:は|が)|ブロッカー(?:は|が)?",
+  ],
+];
+const PREFIX_RE = new RegExp(
+  PREFIXES.map(([key, re]) => `(?<${key}>${re})`).join("|"),
+  "g",
+);
+
+/**
+ * 確定した文字起こし 1 区切りを、前置きで欄ごとに分ける。
+ * current は直前に入れた欄（前置きの無い続きはそこへ）。無ければ null の欄（振り分け先なし）。
+ * @returns {{field: "yesterday"|"today"|"blockers"|null, text: string}[]}
+ */
+export function routeSegments(text, current = null) {
+  const src = String(text || "");
+  const out = [];
+  let field = current;
+  let last = 0;
+  for (const m of src.matchAll(PREFIX_RE)) {
+    const before = src.slice(last, m.index);
+    push(before);
+    field = Object.keys(m.groups).find((k) => m.groups[k] !== undefined);
+    last = m.index + m[0].length;
+  }
+  push(src.slice(last));
+  return out;
+  function push(part) {
+    const t = part.replace(/^[\s、。,.：:]+|[\s、,：:]+$/g, "");
+    if (t) out.push({ field, text: t });
+  }
+}
