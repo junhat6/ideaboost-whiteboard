@@ -1,14 +1,11 @@
-// 会議まとめ: 利用者が開いて「AIで整理」を押したときだけ、議事録・文字起こしを
-// 決定・やること・未決・話題に分けて一枚で見せる。結果は保存せず、このタブの
-// セッション中だけ同じ記録の再表示に使う (再整理は明示操作のみ)。
+// 会議まとめ: 利用者が議事録・文字起こしを貼り付けて「AIで整理」を押したときだけ、
+// 決定・やること・未決・話題に分けて一枚で見せる。結果は保存しない (再整理は明示操作のみ)。
 (() => {
   const $ = (s) => document.querySelector(s);
   const dialog = $("#meeting-dialog");
   const openButton = $("#meeting-open");
   if (!dialog || !openButton) return;
   const form = $("#meeting-form"),
-    dateSelect = $("#meeting-date"),
-    transcript = $("#meeting-transcript"),
     textarea = $("#meeting-text"),
     run = $("#meeting-run"),
     status = $("#meeting-status"),
@@ -17,13 +14,8 @@
   const MESSAGES = {
     meeting_ai_not_configured:
       "AI整理はまだ有効になっていません。管理者の設定をお待ちください。",
-    meeting_logger_not_configured:
-      "議事録リポジトリの読み取りは未承認です。いまは「貼り付け」で使えます。",
-    meeting_source_unavailable:
-      "議事録リポジトリを読めませんでした。権限または接続を確認してください。",
-    meeting_not_found: "この日の議事録が見つかりません。",
     meeting_input_too_long:
-      "記録が長すぎます（20万字まで）。文字起こしを外すか、分けて貼り付けてください。",
+      "記録が長すぎます（20万字まで）。分けて貼り付けてください。",
     meeting_digest_in_progress:
       "別の整理を実行中です。終わってからもう一度押してください。",
     meeting_ai_daily_limit:
@@ -40,9 +32,7 @@
     sign_in_required: "サインインが必要です。",
   };
   const STATE_LABEL = { decided: "結論あり", open: "未決", discussed: "共有" };
-  const cache = new Map();
-  let shownKey = null,
-    capabilities = null,
+  let capabilities = null,
     running = null,
     lastRequest = null,
     timer = null;
@@ -82,40 +72,14 @@
     return data;
   }
 
-  const source = () =>
-    form.querySelector('input[name="meeting-source"]:checked')?.value ||
-    "logger";
   function syncForm() {
-    const paste = source() === "paste";
-    textarea.hidden = !paste;
-    dateSelect.hidden = paste;
-    transcript.closest("label").hidden = paste;
-    run.disabled =
-      !!running ||
-      !capabilities?.ai ||
-      (paste ? !textarea.value.trim() : !dateSelect.value);
+    run.disabled = !!running || !capabilities?.ai || !textarea.value.trim();
   }
-  // 選んだ記録に合う結果だけを見せる。別の日の結果を残したままにしない。
-  function showSelected() {
-    if (running) return;
-    const key = cacheKey();
-    if (key === shownKey) return;
-    errorBox.hidden = true;
-    if (key && cache.has(key)) render(cache.get(key), true, key);
-    else if (shownKey !== null || key !== null) {
-      result.replaceChildren();
-      shownKey = null;
-    }
-  }
-  form.addEventListener("change", (e) => {
-    syncForm();
-    if (e.target !== textarea) showSelected();
-  });
   textarea.addEventListener("input", syncForm);
 
   async function loadCapabilities() {
     if (capabilities) return capabilities;
-    status.textContent = "会議の一覧を確認しています…";
+    status.textContent = "会議まとめを準備しています…";
     try {
       capabilities = await call("api/meetings");
     } catch (error) {
@@ -123,24 +87,9 @@
       showError(error.message, false);
       return null;
     }
-    dateSelect.replaceChildren(
-      ...capabilities.meetings.map((m) => {
-        const o = document.createElement("option");
-        o.value = m.date;
-        o.textContent = m.date;
-        return o;
-      }),
-    );
-    const loggerRadio = form.querySelector('input[value="logger"]');
-    if (!capabilities.logger || !capabilities.meetings.length) {
-      loggerRadio.disabled = true;
-      form.querySelector('input[value="paste"]').checked = true;
-    }
-    status.textContent = !capabilities.ai
-      ? MESSAGES.meeting_ai_not_configured
-      : !capabilities.logger
-        ? "議事録リポジトリは未接続です。議事録や文字起こしを貼り付けて整理できます。"
-        : "";
+    status.textContent = capabilities.ai
+      ? ""
+      : MESSAGES.meeting_ai_not_configured;
     return capabilities;
   }
 
@@ -150,8 +99,7 @@
     syncForm();
     loadCapabilities().then(() => {
       syncForm();
-      if (!result.childElementCount) showSelected();
-      (source() === "paste" ? textarea : dateSelect).focus();
+      textarea.focus();
     });
   }
   // 閉じた後のフォーカスはネイティブ dialog が起点へ戻す (PBIを開く時に奪わない)。
@@ -180,17 +128,16 @@
   new MutationObserver(() => {
     openButton.hidden =
       document.documentElement.dataset.accessMode === "public-temporary";
+    // デイリースクラムの画面（ADR 028）も公開モードでは存在しない。入口も隠す。
+    const daily = document.getElementById("daily-open");
+    if (daily)
+      daily.hidden =
+        document.documentElement.dataset.accessMode === "public-temporary";
   }).observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["data-access-mode"],
   });
 
-  function cacheKey() {
-    if (source() === "paste") return null;
-    return dateSelect.value
-      ? `${dateSelect.value}|${transcript.checked ? "t" : "m"}`
-      : null;
-  }
   function pbis() {
     const lanes = window.Whiteboard?.getSnapshot?.().lanes || [];
     return lanes
@@ -209,15 +156,7 @@
 
   async function start(request) {
     if (running || !capabilities?.ai) return;
-    const body = request || {
-      ...(source() === "paste"
-        ? { text: textarea.value }
-        : { date: dateSelect.value, transcript: transcript.checked }),
-      pbis: pbis(),
-    };
-    const key = body.date
-      ? `${body.date}|${body.transcript ? "t" : "m"}`
-      : null;
+    const body = request || { text: textarea.value, pbis: pbis() };
     lastRequest = body;
     errorBox.hidden = true;
     result.replaceChildren();
@@ -227,11 +166,7 @@
       const s = Math.round((Date.now() - began) / 1000);
       status.textContent =
         `AIが整理しています… ${s}秒` +
-        (s >= 7
-          ? body.transcript
-            ? "（文字起こし込みは1〜2分かかることがあります）"
-            : "（応答を待っています）"
-          : "");
+        (s >= 7 ? "（長い記録は1分ほどかかることがあります）" : "");
     };
     tick();
     timer = setInterval(tick, 1000);
@@ -244,12 +179,11 @@
     syncForm();
     try {
       const data = await running;
-      if (key) cache.set(key, data);
       status.textContent = "";
-      render(data, false, key);
+      render(data);
     } catch (error) {
       status.textContent = "";
-      // 読み取り専用なので再実行は安全だが、費用がかかるため自動では送らない。
+      // 読み取り専用なので再実行は安全だが、AI の 1 日の枠を使うため自動では送らない。
       showError(error.message, true);
     } finally {
       clearInterval(timer);
@@ -271,26 +205,6 @@
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
-  }
-  const safeUrl = (u) =>
-    typeof u === "string" && u.startsWith("https://github.com/") ? u : null;
-  function link(href, text, className = "") {
-    const a = el("a", className, text);
-    a.href = href;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    return a;
-  }
-  function evidence(list) {
-    const wrap = el("span", "meeting-evidence");
-    for (const e of list || []) {
-      const href = safeUrl(e.url);
-      if (!href) continue;
-      const a = link(href, e.from || "原文", "meeting-time");
-      a.setAttribute("aria-label", `文字起こし ${e.from}〜${e.to} を開く`);
-      wrap.append(a);
-    }
-    return wrap.childElementCount ? wrap : null;
   }
   function pbiChips(numbers) {
     const lanes = new Map(
@@ -345,31 +259,15 @@
     if (row.childElementCount) li.append(row);
   }
 
-  function render(data, fromCache, key = null) {
-    shownKey = key;
-    const { digest, source: src } = data;
+  function render(data) {
+    const { digest } = data;
     errorBox.hidden = true;
     const head = el("header", "meeting-head");
-    const kicker = el(
-      "p",
-      "meeting-kicker",
-      [
-        src.date || "貼り付けた記録",
-        src.transcripts?.length ? "議事録＋文字起こし" : "議事録",
-        "AIによる整理",
-      ].join(" · "),
-    );
+    const kicker = el("p", "meeting-kicker", "貼り付けた記録 · AIによる整理");
     head.append(kicker, el("h3", "meeting-headline", digest.headline));
     if (digest.overview)
       head.append(el("p", "meeting-overview", digest.overview));
     const links = el("div", "meeting-links");
-    if (safeUrl(src.minutesUrl))
-      links.append(link(src.minutesUrl, "議事録の原文 ↗"));
-    for (const t of src.transcripts || [])
-      if (safeUrl(t.url))
-        links.append(
-          link(t.url, `文字起こし（${t.half === "am" ? "午前" : "午後"}）↗`),
-        );
     const copy = el("button", "quiet-button", "Markdownでコピー");
     copy.type = "button";
     copy.addEventListener("click", async () => {
@@ -396,7 +294,6 @@
             li,
             d.needsConfirmation ? el("span", "meeting-flag", "要確認") : null,
             topicRef(digest, d.topic),
-            evidence(d.evidence),
           );
         },
         "決まったことは記録にありません。",
@@ -417,7 +314,6 @@
             a.due ? el("span", "meeting-due", a.due) : null,
             pbiChips(a.pbis),
             topicRef(digest, a.topic),
-            evidence(a.evidence),
           );
         },
         "やることは記録にありません。",
@@ -428,29 +324,13 @@
         digest.openQuestions,
         (li, q) => {
           li.append(el("span", "meeting-text", q.text));
-          meta(li, topicRef(digest, q.topic), evidence(q.evidence));
+          meta(li, topicRef(digest, q.topic));
         },
         "未決の事項は記録にありません。",
       ),
     );
 
     const parts = [head, columns];
-    if (digest.timeline.length) {
-      const tl = el("section", "meeting-timeline");
-      tl.append(el("h4", "", "会議の流れ"));
-      const ol = el("ol");
-      for (const t of digest.timeline) {
-        const li = el("li");
-        const href = safeUrl(t.url);
-        const time = href
-          ? link(href, t.from, "meeting-time")
-          : el("span", "meeting-time", t.from);
-        li.append(time, el("span", "meeting-text", t.label));
-        ol.append(li);
-      }
-      tl.append(ol);
-      parts.push(tl);
-    }
     const topics = el("section", "meeting-topics");
     topics.append(el("h4", "", "話題"));
     const grid = el("div", "meeting-topic-grid");
@@ -476,12 +356,12 @@
         for (const p of t.points) ul.append(el("li", "", p));
         card.append(ul);
       }
-      const foot = el("div", "meeting-meta");
-      const chips = pbiChips(t.pbis),
-        ev = evidence(t.evidence);
-      if (chips) foot.append(chips);
-      if (ev) foot.append(ev);
-      if (foot.childElementCount) card.append(foot);
+      const chips = pbiChips(t.pbis);
+      if (chips) {
+        const foot = el("div", "meeting-meta");
+        foot.append(chips);
+        card.append(foot);
+      }
       grid.append(card);
     });
     topics.append(grid);
@@ -490,16 +370,9 @@
       "p",
       "meeting-foot",
       `AIが記録から整理した内容です。担当・期限・決定は原文で確認してください。` +
-        ` ${data.model || ""} · ${new Date(data.generatedAt).toLocaleString("ja-JP")}` +
-        (fromCache ? "（このタブで整理済みの結果）" : ""),
+        ` ${data.model || ""} · ${new Date(data.generatedAt).toLocaleString("ja-JP")}`,
     );
     parts.push(foot);
-    if (fromCache) {
-      const again = el("button", "quiet-button", "もう一度整理する");
-      again.type = "button";
-      again.addEventListener("click", () => start());
-      foot.append(" ", again);
-    }
     result.replaceChildren(...parts);
     result.scrollTop = 0;
   }
@@ -544,9 +417,8 @@
     }
   });
 
-  function toMarkdown({ digest, source: src }) {
+  function toMarkdown({ digest }) {
     const lines = [`# ${digest.headline}`, ""];
-    if (src.date) lines.push(`${src.date}（AIによる整理）`, "");
     if (digest.overview) lines.push(digest.overview, "");
     const section = (title, items, fmt) => {
       if (!items.length) return;
@@ -571,7 +443,6 @@
       digest.topics,
       (t) => `${t.title}（${STATE_LABEL[t.state]}）: ${t.summary}`,
     );
-    if (src.minutesUrl) lines.push(`原文: ${src.minutesUrl}`);
     return lines.join("\n");
   }
 })();

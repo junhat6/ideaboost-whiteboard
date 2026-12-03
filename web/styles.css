@@ -6537,49 +6537,10 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
   gap: 10px;
   flex-wrap: wrap;
 }
-.meeting-source {
-  display: inline-flex;
-  border: 1px solid var(--input-border);
-  border-radius: 6px;
-  overflow: hidden;
-}
-.meeting-source label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px;
-  min-height: 34px;
-  font-size: 13px;
-  color: var(--ink);
-  cursor: pointer;
-}
-.meeting-source label + label {
-  border-left: 1px solid var(--line);
-}
-.meeting-source label:has(input:checked) {
-  background: var(--selected);
-}
-.meeting-source label:has(input:disabled) {
-  color: var(--muted);
-  cursor: not-allowed;
-}
-.meeting-form select,
 .meeting-dialog textarea {
   border: 1px solid var(--input-border);
   border-radius: 6px;
   background: var(--surface);
-  color: var(--ink);
-}
-.meeting-form select {
-  min-height: 34px;
-  padding: 0 10px;
-  font-size: 13px;
-}
-.meeting-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
   color: var(--ink);
 }
 .meeting-form button.primary {
@@ -6696,8 +6657,7 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
   --meeting-mark: var(--status-orange);
 }
 .meeting-col h4,
-.meeting-topics > h4,
-.meeting-timeline > h4 {
+.meeting-topics > h4 {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -6778,8 +6738,7 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
   border-color: var(--status-gray);
   background: color-mix(in srgb, var(--status-gray) 10%, var(--surface));
 }
-.meeting-pbis,
-.meeting-evidence {
+.meeting-pbis {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 4px;
@@ -6809,43 +6768,6 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .meeting-pbi:hover,
 .meeting-topic-ref:hover {
   background: var(--selected);
-}
-.meeting-time {
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.meeting-timeline {
-  margin: 0 0 16px;
-}
-.meeting-timeline ol {
-  display: flex;
-  gap: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  overflow-x: auto;
-}
-.meeting-timeline li {
-  position: relative;
-  flex: 1 0 120px;
-  display: grid;
-  gap: 4px;
-  padding: 14px 10px 0 0;
-  border-top: 2px solid var(--line);
-}
-.meeting-timeline li::before {
-  content: "";
-  position: absolute;
-  top: -6px;
-  left: 0;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.meeting-timeline .meeting-text {
-  font-size: 13px;
-  line-height: 1.6;
 }
 .meeting-topic-grid {
   display: grid;
@@ -7049,4 +6971,20 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
 [data-theme="dark"] .task[data-open-in-done="true"] {
   border-color: #ffa657;
   outline-color: #ffa657;
+}
+/* デイリースクラムの画面への入口（ADR 028）。ボタンと同じ見た目のリンク。 */
+.toolbar-link {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 8px 12px;
+  font-size: 12px;
+  text-decoration: none;
+}
+.toolbar-link:hover {
+  background: var(--soft);
+  border-color: var(--input-border);
 }

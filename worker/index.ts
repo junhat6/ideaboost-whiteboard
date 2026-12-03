@@ -2,6 +2,7 @@ import { authenticate, AccessError, type AuthConfig } from "./auth";
 import { handleApi, githubWritesDisabled } from "../server/github.mjs";
 import { handleMcp, MCP_BODY_MAX } from "./mcp";
 import { handleMeetings } from "../server/meetings.mjs";
+import { handleDaily, dailyJstDate } from "../server/daily.mjs";
 export interface Env extends AuthConfig {
   ASSETS: Fetcher;
   AUTH_MODE?: string;
@@ -37,7 +38,6 @@ export interface Env extends AuthConfig {
   GITHUB_INSTALLATION_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
   MEETINGS_AI_ENABLED?: string;
-  MEETINGS_LOGGER_READ_ENABLED?: string;
   /**
    * Cloudflare Workers AI の binding（ADR 015）。アカウントは Workers Paid で、無料枠を超えると課金されるため、
    * MEETINGS_BUDGET の 1 日の予算と組で使う（どちらかが無ければ AI を呼ばない）。
@@ -47,11 +47,47 @@ export interface Env extends AuthConfig {
   MEETINGS_BUDGET?: DurableObjectNamespace<import("./entry").MeetingsBudget>;
   /**
    * "true" の間だけ、CI の service token に会議まとめの「貼り付け」での生成（POST /api/meetings/digest）を許す。
-   * 本番での動作確認の間だけ `wrangler secret put` で置き、終わったら消す（OPERATIONS.md）。会議記録の読み取りは常に不可。
+   * 本番での動作確認の間だけ `wrangler secret put` で置き、終わったら消す（OPERATIONS.md）。
    */
   MEETINGS_SERVICE_SMOKE?: string;
+  /** デイリースクラムの記録（ADR 028）。無ければ /api/daily は 503。 */
+  DAILY?: DurableObjectNamespace<import("./entry").DailyScrumCoordinator>;
+  /** デイリーの既定の並び（login のカンマ区切り）。画面で並べ替えた順が優先する。 */
+  DAILY_DEFAULT_ORDER?: string;
+  /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
+  GEMINI_API_KEY?: string;
+  /** ElevenLabs の API キー（secret）。Worker の外へ出さず、音声認識の一時トークンだけを発行する。無ければ音声は閉じる。 */
+  ELEVENLABS_API_KEY?: string;
 }
-function secure(response: Response) {
+/** デイリーのメンバー（login）。MEMBER_DIRECTORY のキーを、既定の並びを先にして返す。 */
+export function dailyRoster(env: Env) {
+  const order = (env.DAILY_DEFAULT_ORDER ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/.test(s));
+  let members: string[] = [];
+  if (env.MEMBER_DIRECTORY !== undefined) {
+    try {
+      members = Object.keys(JSON.parse(env.MEMBER_DIRECTORY)).map((k) =>
+        k.toLowerCase(),
+      );
+    } catch {
+      members = [];
+    }
+  } else members = order;
+  const known = new Set(members);
+  return [
+    ...order.filter((l) => known.has(l)),
+    ...members.filter((l) => !order.includes(l)),
+  ].slice(0, 20);
+}
+const DAILY_PAGES = ["/daily", "/daily.html"];
+const isDailyPath = (path: string) =>
+  DAILY_PAGES.includes(path) ||
+  /^\/daily(?:\.|-|\/)/.test(path) ||
+  path === "/api/daily" ||
+  path.startsWith("/api/daily/");
+function secure(response: Response, page: "board" | "daily" = "board") {
   const r = new Response(response.body, response);
   r.headers.set("Cache-Control", "private, no-store");
   r.headers.set("X-Content-Type-Options", "nosniff");
@@ -60,11 +96,14 @@ function secure(response: Response) {
   r.headers.set("X-Frame-Options", "DENY");
   r.headers.set(
     "Permissions-Policy",
-    "camera=(), microphone=(), geolocation=()",
+    // デイリーの画面だけ、発表に使う PC のマイクを同じ origin に許す（ADR 028）。
+    page === "daily"
+      ? "camera=(), microphone=(self), geolocation=()"
+      : "camera=(), microphone=(), geolocation=()",
   );
   r.headers.set(
     "Content-Security-Policy",
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://avatars.githubusercontent.com https://github.com/user-attachments/ https://user-images.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com; media-src https://github.com/user-attachments/ https://user-images.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com; connect-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://avatars.githubusercontent.com https://github.com/user-attachments/ https://user-images.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com; media-src https://github.com/user-attachments/ https://user-images.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com; connect-src 'self'${page === "daily" ? " wss://api.elevenlabs.io" : ""}; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
   );
   return r;
 }
@@ -216,6 +255,7 @@ export function createWorker(
   auth = authenticate,
   api = handleApi,
   meetings = handleMeetings,
+  daily = handleDaily,
 ) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
@@ -239,6 +279,9 @@ export function createWorker(
             throw new AccessError(404, "not_found");
           url.pathname = url.pathname.slice(env.PUBLIC_PATH.length);
           request = new Request(url, request);
+          // デイリースクラムの発言は私的データ。匿名の公開モードでは画面も API も存在しない経路と同じにする（ADR 028）。
+          if (isDailyPath(url.pathname))
+            throw new AccessError(404, "not_found");
           // 無効な付箋の経路は DO も GitHub も呼ばず 404 で終わる。画面が読み込みごとに
           // 1 回確かめるだけなので、共有の public-read 枠を使わせない。
           const disabledTeamNotes =
@@ -309,8 +352,8 @@ export function createWorker(
                 url.pathname,
               ) ||
               (!url.pathname.startsWith("/api/") && url.pathname !== "/mcp");
-            // 例外は会議まとめの本番確認だけ（明示の secret がある間）。GitHub へは書かず、
-            // 貼り付けた本文を整理して返すだけ。会議記録の読み取りは meetings.mjs が断る。
+            // 例外は会議まとめの本番確認だけ（明示の secret がある間）。GitHub へは読みにも書きにも行かず、
+            // 送った本文を整理して返すだけ。漏れたときの影響は AI の 1 日の予算を使われることに限られる。
             const meetingSmoke =
               env.MEETINGS_SERVICE_SMOKE === "true" &&
               url.pathname === "/api/meetings/digest" &&
@@ -714,6 +757,112 @@ export function createWorker(
             );
           }
         }
+        const dailyPath = new URL(request.url).pathname;
+        if (dailyPath === "/api/daily") {
+          // デイリーの記録（ADR 028）。GET は date だけ（DO が検査）、POST は query なし。
+          if (request.method === "POST" && new URL(request.url).search)
+            throw new AccessError(400, "invalid_query");
+          if (!env.DAILY) throw new AccessError(503, "daily_not_configured");
+          const headers = new Headers(internal.headers);
+          headers.set("x-daily-roster", dailyRoster(env).join(","));
+          let response: Response;
+          try {
+            response = await env.DAILY.getByName(
+              "engineer-first/idea-boost:daily-scrum",
+            ).fetch(new Request(internal, { headers }));
+          } catch {
+            // 転送で失敗しても DO 側で書き込みが済んでいる可能性がある。再送を促さない。
+            return secure(
+              Response.json(
+                {
+                  ok: false,
+                  error:
+                    request.method === "POST"
+                      ? "daily_outcome_unresolved"
+                      : "service_unavailable",
+                  ambiguous: request.method === "POST",
+                },
+                { status: 503 },
+              ),
+            );
+          }
+          if (request.method !== "GET" || !response.ok) return secure(response);
+          // 使える補助（AI・音声）は秘密の有無で決まる。画面はこれを見てボタンを出す（表示用。認可は各経路）。
+          const data = (await response.json()) as Record<string, unknown>;
+          return secure(
+            Response.json({
+              ...data,
+              features: {
+                ai:
+                  typeof env.GEMINI_API_KEY === "string" &&
+                  env.GEMINI_API_KEY.length >= 20,
+                voice: !!env.ELEVENLABS_API_KEY,
+                github:
+                  !!env.GITHUB_APP_ID &&
+                  !!env.GITHUB_INSTALLATION_ID &&
+                  !!env.GITHUB_APP_PRIVATE_KEY,
+              },
+            }),
+          );
+        }
+        if (dailyPath.startsWith("/api/daily/")) {
+          if (!env.DAILY) throw new AccessError(503, "daily_not_configured");
+          const store = env.DAILY.getByName(
+            "engineer-first/idea-boost:daily-scrum",
+          );
+          const result = await daily(internal, env, {
+            roster: dailyRoster(env),
+            reserve: async (kind: "ai" | "voice", limit: number) => {
+              try {
+                return await store.reserve(
+                  kind,
+                  dailyJstDate(Date.now()),
+                  limit,
+                );
+              } catch {
+                return false; // 上限を確かめられないときは外部 API を呼ばない（fail closed）。
+              }
+            },
+            // 前日の「今日やること」は記録の DO から読む（URL に本文を載せない）。
+            plan: async (date: string, login: string) => {
+              const url = new URL("/api/daily", request.url);
+              url.searchParams.set("date", date);
+              const r = await store.fetch(
+                new Request(url, {
+                  headers: {
+                    "x-verified-user-id": user.id,
+                    "x-daily-roster": dailyRoster(env).join(","),
+                  },
+                }),
+              );
+              if (!r.ok) return "";
+              const data = (await r.json()) as {
+                previous?: { plans?: Record<string, string> } | null;
+              };
+              return data.previous?.plans?.[login] ?? "";
+            },
+            board: async () => {
+              const board = new Request(new URL("/api/board", request.url), {
+                headers: {
+                  "x-verified-user-id": user.id,
+                  "X-Board-Snapshot": "1",
+                },
+              });
+              if (env.MUTATIONS)
+                return env.MUTATIONS.getByName(
+                  "engineer-first/idea-boost:board-reader",
+                ).fetch(board);
+              return (
+                (await api(board, env)) ??
+                Response.json({ error: "not_found" }, { status: 404 })
+              );
+            },
+          });
+          return secure(
+            result ??
+              Response.json({ ok: false, error: "not_found" }, { status: 404 }),
+          );
+        }
         // 会議まとめの生成は Workers AI の 1 日の無料枠をチームで分け合う。isolate ごとの同時実行 409 だけでは
         // 上限にならないので、AI が有効なチームモードでは利用者ごとの枠で数え、binding が無い構成では閉じる。
         if (
@@ -737,7 +886,12 @@ export function createWorker(
         if (result) return secure(result);
         if (request.method === "POST")
           return secure(new Response(null, { status: 405 }));
-        return secure(await env.ASSETS.fetch(request));
+        return secure(
+          await env.ASSETS.fetch(request),
+          DAILY_PAGES.includes(new URL(request.url).pathname)
+            ? "daily"
+            : "board",
+        );
       } catch (error) {
         const status = error instanceof AccessError ? error.status : 503;
         const code =

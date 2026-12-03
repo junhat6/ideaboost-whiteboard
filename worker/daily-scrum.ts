@@ -1,0 +1,564 @@
+/**
+ * デイリースクラムの記録（ADR 028）。GitHub には書かない。
+ * 全体で 1 つの Durable Object に、日ごとの「昨日 / 今日 / 困りごと・欠席」と、全体連絡・先生の講評のメモ、
+ * 並び順・呼び名の設定を置く。書き込みは明示 queue で 1 件ずつ処理し、項目ごとの rev で楽観的競合を検出し、
+ * requestId の記録で同じ要求の二重適用を防ぐ（付箋の DO と同じ規則）。
+ * 発言の内容は私的データなので、ログ・エラー応答へ本文を出さない。保存期間は RETENTION_DAYS 日。
+ */
+import type { Ledger } from "./coordinator";
+
+export interface DailyEntry {
+  yesterday: string;
+  today: string;
+  blockers: string;
+  absent: boolean;
+  rev: number;
+  by: string;
+  at: number;
+}
+export interface DailyMemo {
+  id: string;
+  text: string;
+  rev: number;
+  by: string;
+  at: number;
+}
+export type MemoPhase = "general" | "teacher";
+export interface DailyDay {
+  date: string;
+  entries: Record<string, DailyEntry>;
+  memos: Record<MemoPhase, DailyMemo[]>;
+}
+export interface DailyMember {
+  /** 画面に出す呼び名。空ならボードの名前か login。 */
+  name?: string;
+  /** 音声でのフェーズ切り替えに使う別名（読点・カンマ区切り）。 */
+  aliases?: string;
+}
+export interface DailySettings {
+  rev: number;
+  order: string[];
+  members: Record<string, DailyMember>;
+}
+interface RequestRecord {
+  digest: string;
+  status: number;
+  body: unknown;
+  at: number;
+}
+
+export const FIELD_MAX = 2000;
+export const MEMO_MAX = 2000;
+export const MEMOS_PER_PHASE_MAX = 50;
+export const NAME_MAX = 40;
+export const ALIASES_MAX = 120;
+/** 記録を残す日数。学期（半年）を振り返れる長さに限り、それより古い日は書き込みのたびに消す。 */
+export const RETENTION_DAYS = 180;
+const REQUESTS_KEEP = 300;
+const BODY_MAX = 32000;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/;
+const REQUEST_ID = /^[A-Za-z0-9_-]{12,80}$/;
+const MEMO_ID = /^m_[a-z0-9]{8,32}$/;
+export const FIELDS = ["yesterday", "today", "blockers"] as const;
+
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+const fail = (error: string, status = 400, extra: object = {}) =>
+  json({ ok: false, error, ...extra }, status);
+
+async function sha(value: string) {
+  return [
+    ...new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
+    ),
+  ]
+    .map((n) => n.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/** 日本時間の日付（YYYY-MM-DD）。 */
+export function jstDate(at: number) {
+  return new Date(at + 9 * 3600_000).toISOString().slice(0, 10);
+}
+export function addDays(date: string, days: number) {
+  return new Date(Date.parse(date + "T00:00:00Z") + days * 86400_000)
+    .toISOString()
+    .slice(0, 10);
+}
+export function validDate(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    DATE.test(value) &&
+    Number.isFinite(Date.parse(value + "T00:00:00Z")) &&
+    new Date(value + "T00:00:00Z").toISOString().slice(0, 10) === value
+  );
+}
+
+/** 複数行の文。改行とタブは残し、ほかの制御文字は空白にする。長すぎれば null。 */
+export function normalizeMultiline(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value
+    .replace(/\r\n?/g, "\n")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, " ")
+    .replace(/[ \t]+$/gm, "")
+    .trim();
+  return [...text].length > max ? null : text;
+}
+function normalizeLine(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  // eslint-disable-next-line no-control-regex
+  const text = value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  return [...text].length > max ? null : text;
+}
+
+type Fields = Partial<Record<(typeof FIELDS)[number], string>> & {
+  absent?: boolean;
+};
+type Op =
+  | { op: "entry"; date: string; login: string; rev: number; fields: Fields }
+  | { op: "memo-add"; date: string; phase: MemoPhase; text: string }
+  | {
+      op: "memo-edit";
+      date: string;
+      phase: MemoPhase;
+      id: string;
+      rev: number;
+      text: string;
+    }
+  | {
+      op: "memo-remove";
+      date: string;
+      phase: MemoPhase;
+      id: string;
+      rev: number;
+    }
+  | {
+      op: "settings";
+      rev: number;
+      order: string[];
+      members: Record<string, DailyMember>;
+    };
+
+const validRev = (v: unknown, min = 1): v is number =>
+  Number.isSafeInteger(v) && (v as number) >= min;
+const validPhase = (v: unknown): v is MemoPhase =>
+  v === "general" || v === "teacher";
+
+export function parseOp(data: unknown): Op | string {
+  if (!data || typeof data !== "object") return "invalid_fields";
+  const d = data as Record<string, unknown>;
+  if (d.op !== "settings" && !validDate(d.date)) return "invalid_date";
+  switch (d.op) {
+    case "entry": {
+      if (typeof d.login !== "string" || !LOGIN.test(d.login))
+        return "invalid_member";
+      // rev 0 は「まだ記録が無い」と見て書く（初回の作成）。
+      if (!validRev(d.rev, 0)) return "invalid_fields";
+      if (!d.fields || typeof d.fields !== "object") return "invalid_fields";
+      const f = d.fields as Record<string, unknown>;
+      const fields: Fields = {};
+      for (const key of Object.keys(f)) {
+        if (key === "absent") {
+          if (typeof f.absent !== "boolean") return "invalid_fields";
+          fields.absent = f.absent;
+          continue;
+        }
+        if (!(FIELDS as readonly string[]).includes(key))
+          return "invalid_fields";
+        const text = normalizeMultiline(f[key], FIELD_MAX);
+        if (text === null) return "text_too_long";
+        fields[key as (typeof FIELDS)[number]] = text;
+      }
+      if (!Object.keys(fields).length) return "invalid_fields";
+      return {
+        op: "entry",
+        date: d.date as string,
+        login: d.login,
+        rev: d.rev,
+        fields,
+      };
+    }
+    case "memo-add": {
+      if (!validPhase(d.phase)) return "invalid_phase";
+      const text = normalizeMultiline(d.text, MEMO_MAX);
+      if (text === null) return "text_too_long";
+      if (!text) return "invalid_text";
+      return { op: "memo-add", date: d.date as string, phase: d.phase, text };
+    }
+    case "memo-edit":
+    case "memo-remove": {
+      if (!validPhase(d.phase)) return "invalid_phase";
+      if (typeof d.id !== "string" || !MEMO_ID.test(d.id) || !validRev(d.rev))
+        return "invalid_fields";
+      if (d.op === "memo-remove")
+        return {
+          op: "memo-remove",
+          date: d.date as string,
+          phase: d.phase,
+          id: d.id,
+          rev: d.rev,
+        };
+      const text = normalizeMultiline(d.text, MEMO_MAX);
+      if (text === null) return "text_too_long";
+      if (!text) return "invalid_text";
+      return {
+        op: "memo-edit",
+        date: d.date as string,
+        phase: d.phase,
+        id: d.id,
+        rev: d.rev,
+        text,
+      };
+    }
+    case "settings": {
+      if (!validRev(d.rev, 0)) return "invalid_fields";
+      if (
+        !Array.isArray(d.order) ||
+        d.order.length > 20 ||
+        d.order.some((l) => typeof l !== "string" || !LOGIN.test(l)) ||
+        new Set(d.order).size !== d.order.length
+      )
+        return "invalid_order";
+      if (!d.members || typeof d.members !== "object") return "invalid_fields";
+      const members: Record<string, DailyMember> = {};
+      const entries = Object.entries(d.members as Record<string, unknown>);
+      if (entries.length > 20) return "invalid_fields";
+      for (const [login, raw] of entries) {
+        if (!LOGIN.test(login) || !raw || typeof raw !== "object")
+          return "invalid_member";
+        const m = raw as Record<string, unknown>;
+        const name =
+          m.name === undefined ? "" : normalizeLine(m.name, NAME_MAX);
+        const aliases =
+          m.aliases === undefined ? "" : normalizeLine(m.aliases, ALIASES_MAX);
+        if (name === null || aliases === null) return "text_too_long";
+        members[login] = {
+          ...(name ? { name } : {}),
+          ...(aliases ? { aliases } : {}),
+        };
+      }
+      return {
+        op: "settings",
+        rev: d.rev,
+        order: d.order as string[],
+        members,
+      };
+    }
+  }
+  return "invalid_op";
+}
+
+const emptyDay = (date: string): DailyDay => ({
+  date,
+  entries: {},
+  memos: { general: [], teacher: [] },
+});
+const emptyEntry = (): DailyEntry => ({
+  yesterday: "",
+  today: "",
+  blockers: "",
+  absent: false,
+  rev: 0,
+  by: "",
+  at: 0,
+});
+
+/** ロースター（Worker が MEMBER_DIRECTORY から決めて内部ヘッダーで渡す）。並びは設定の順を優先する。 */
+export function rosterFrom(header: string | null) {
+  return (header ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => LOGIN.test(s))
+    .slice(0, 20);
+}
+export function orderedRoster(roster: string[], order: string[]) {
+  const known = new Set(roster);
+  const head = order.filter((l) => known.has(l));
+  return [...head, ...roster.filter((l) => !head.includes(l))];
+}
+
+export class DailyScrumStore {
+  private tail: Promise<unknown> = Promise.resolve();
+  private waiting = 0;
+  constructor(
+    private storage: Ledger,
+    private newId: () => string = () =>
+      "m_" + crypto.randomUUID().replace(/-/g, "").slice(0, 20),
+    private now: () => number = Date.now,
+  ) {}
+
+  fetch(request: Request): Promise<Response> {
+    const roster = rosterFrom(request.headers.get("x-daily-roster"));
+    if (request.method === "GET" || request.method === "HEAD")
+      return this.read(request, roster).catch(() =>
+        fail("service_unavailable", 503),
+      );
+    if (request.method !== "POST")
+      return Promise.resolve(fail("method_not_allowed", 405));
+    if (this.waiting >= 32)
+      return Promise.resolve(fail("daily_queue_full", 429));
+    this.waiting++;
+    // await をまたいでも 1 件ずつ処理する（DO の単一スレッドだけに頼らない）。
+    const result = this.tail.then(() => this.write(request, roster));
+    this.tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result
+      .catch(() => fail("daily_outcome_unresolved", 503, { ambiguous: true }))
+      .finally(() => {
+        this.waiting--;
+      });
+  }
+
+  /** AI・音声の 1 日の回数の上限（全体）。超えるなら false。日付は呼び出し側の JST。 */
+  async reserve(kind: "ai" | "voice", day: string, limit: number) {
+    if (!validDate(day) || !Number.isSafeInteger(limit) || limit < 1)
+      return false;
+    return this.serialized(async () => {
+      const key = `quota:${kind}`;
+      const current = (await this.storage.get<{ day: string; used: number }>(
+        key,
+      )) ?? { day, used: 0 };
+      const used = current.day === day ? current.used : 0;
+      if (used >= limit) return false;
+      await this.storage.put(key, { day, used: used + 1 });
+      return true;
+    });
+  }
+
+  private serialized<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(task);
+    this.tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  private async settings(): Promise<DailySettings> {
+    return (
+      (await this.storage.get<DailySettings>("settings")) ?? {
+        rev: 0,
+        order: [],
+        members: {},
+      }
+    );
+  }
+  private async dates(): Promise<string[]> {
+    return (await this.storage.get<string[]>("dates")) ?? [];
+  }
+  private async day(date: string): Promise<DailyDay> {
+    return (await this.storage.get<DailyDay>("day:" + date)) ?? emptyDay(date);
+  }
+
+  private async read(request: Request, roster: string[]) {
+    const url = new URL(request.url);
+    const keys = [...url.searchParams.keys()];
+    const date = url.searchParams.get("date") ?? jstDate(this.now());
+    if (keys.some((k) => k !== "date") || keys.length > 1 || !validDate(date))
+      return fail("invalid_query");
+    const [settings, dates] = await Promise.all([
+      this.settings(),
+      this.dates(),
+    ]);
+    const live = this.liveDates(dates);
+    // 前日のつながり: この日より前で、誰かが「今日やること」を言った最後の日（メモだけ・全員欠席の日は飛ばす）。
+    let prev: DailyDay | null = null;
+    for (const d of [...live]
+      .reverse()
+      .filter((d) => d < date)
+      .slice(0, 10)) {
+      const day = await this.day(d);
+      if (Object.values(day.entries).some((e) => !e.absent && e.today)) {
+        prev = day;
+        break;
+      }
+    }
+    // 保存期間を過ぎた日は、まだ消えていなくても読ませない（消すのは次の書き込みのとき）。
+    const expired = date < addDays(jstDate(this.now()), -RETENTION_DAYS);
+    return json({
+      ok: true,
+      today: jstDate(this.now()),
+      roster: orderedRoster(roster, settings.order),
+      settings,
+      day: expired ? emptyDay(date) : await this.day(date),
+      previous: prev
+        ? {
+            date: prev.date,
+            plans: Object.fromEntries(
+              Object.entries(prev.entries)
+                .filter(([, e]) => !e.absent && e.today)
+                .map(([login, e]) => [login, e.today]),
+            ),
+          }
+        : null,
+      dates: live.slice(-120),
+    });
+  }
+
+  private liveDates(dates: string[]) {
+    const oldest = addDays(jstDate(this.now()), -RETENTION_DAYS);
+    return dates.filter((d) => d >= oldest);
+  }
+
+  private async write(request: Request, roster: string[]): Promise<Response> {
+    const user = request.headers.get("x-verified-user-id");
+    if (!user) return fail("sign_in_required", 401);
+    if (
+      !/^application\/json(?:;|$)/i.test(
+        request.headers.get("content-type") ?? "",
+      )
+    )
+      return fail("json_required", 415);
+    const raw = await request.text();
+    if (raw.length > BODY_MAX) return fail("body_too_large", 413);
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return fail("invalid_json");
+    }
+    if (typeof data?.requestId !== "string" || !REQUEST_ID.test(data.requestId))
+      return fail("invalid_request_id");
+    const op = parseOp(data);
+    if (typeof op === "string") return fail(op);
+
+    const key = "request:" + (await sha(user + ":" + data.requestId));
+    const digest = await sha(raw);
+    const prior = await this.storage.get<RequestRecord>(key);
+    if (prior) {
+      if (prior.digest !== digest) return fail("request_id_reused", 409);
+      // 同じ要求の再送は前回の結果を返し、二重に適用しない。
+      return json(
+        { ...(prior.body as object), alreadyProcessed: true },
+        prior.status,
+      );
+    }
+
+    const at = this.now();
+    const today = jstDate(at);
+    if (op.op !== "settings") {
+      // 保存期間より古い日・明日より先の日は書かない（消える日に書かせない・日付の打ち間違いを残さない）。
+      if (
+        op.date < addDays(today, -RETENTION_DAYS) ||
+        op.date > addDays(today, 1)
+      )
+        return fail("date_out_of_range");
+    }
+    let status = 200;
+    let body: Record<string, unknown> = { ok: true };
+    const puts: [string, unknown][] = [];
+    const deletes: string[] = [];
+
+    if (op.op === "settings") {
+      const settings = await this.settings();
+      const known = new Set(roster);
+      if (
+        op.order.some((l) => !known.has(l)) ||
+        Object.keys(op.members).some((l) => !known.has(l))
+      )
+        return fail("invalid_member");
+      if (settings.rev !== op.rev) {
+        status = 409;
+        body = { ok: false, error: "daily_conflict", settings };
+      } else {
+        const next: DailySettings = {
+          rev: settings.rev + 1,
+          order: op.order,
+          members: op.members,
+        };
+        puts.push(["settings", next]);
+        body = { ok: true, settings: next };
+      }
+    } else {
+      if (op.op === "entry" && !roster.includes(op.login))
+        return fail("invalid_member");
+      const day = await this.day(op.date);
+      if (op.op === "entry") {
+        const current = day.entries[op.login] ?? emptyEntry();
+        if (current.rev !== op.rev) {
+          status = 409;
+          body = {
+            ok: false,
+            error: "daily_conflict",
+            entry: day.entries[op.login] ?? null,
+          };
+        } else {
+          const next: DailyEntry = {
+            ...current,
+            ...op.fields,
+            rev: current.rev + 1,
+            by: user,
+            at,
+          };
+          day.entries[op.login] = next;
+          body = { ok: true, entry: next };
+        }
+      } else if (op.op === "memo-add") {
+        const list = day.memos[op.phase];
+        if (list.length >= MEMOS_PER_PHASE_MAX) {
+          status = 409;
+          body = { ok: false, error: "memos_full" };
+        } else {
+          const memo: DailyMemo = {
+            id: this.newId(),
+            text: op.text,
+            rev: 1,
+            by: user,
+            at,
+          };
+          list.push(memo);
+          body = { ok: true, memo };
+        }
+      } else {
+        const list = day.memos[op.phase];
+        const index = list.findIndex((m) => m.id === op.id);
+        const current = list[index];
+        if (!current) {
+          status = 404;
+          body = { ok: false, error: "memo_not_found" };
+        } else if (current.rev !== op.rev) {
+          status = 409;
+          body = { ok: false, error: "daily_conflict", memo: current };
+        } else if (op.op === "memo-remove") {
+          list.splice(index, 1);
+          body = { ok: true, removed: op.id };
+        } else {
+          const memo = {
+            ...current,
+            text: op.text,
+            rev: current.rev + 1,
+            by: user,
+            at,
+          };
+          list[index] = memo;
+          body = { ok: true, memo };
+        }
+      }
+      if (status === 200) {
+        puts.push(["day:" + op.date, day]);
+        const dates = await this.dates();
+        const oldest = addDays(today, -RETENTION_DAYS);
+        const kept = [...new Set([...dates, op.date])]
+          .sort()
+          .filter((d) => d >= oldest);
+        for (const d of dates) if (d < oldest) deletes.push("day:" + d);
+        puts.push(["dates", kept]);
+      }
+    }
+
+    const order = (await this.storage.get<string[]>("requests")) ?? [];
+    const keep = [key, ...order].slice(0, REQUESTS_KEEP);
+    const expired = [key, ...order].slice(REQUESTS_KEEP);
+    await this.storage.transaction(async (tx) => {
+      for (const [k, v] of puts) await tx.put(k, v);
+      for (const k of deletes) await tx.delete(k);
+      await tx.put(key, { digest, status, body, at } satisfies RequestRecord);
+      await tx.put("requests", keep);
+      for (const k of expired) await tx.delete(k);
+    });
+    return json(body, status);
+  }
+}

@@ -9,6 +9,8 @@
       { "name": "TEAM_NOTES", "class_name": "TeamNotesCoordinator" },
       // 会議まとめの Workers AI の 1 日の予算（ADR 015）。dev は AI を持たないので置かない。
       { "name": "MEETINGS_BUDGET", "class_name": "MeetingsBudget" },
+      // デイリースクラムの記録（ADR 028）。全体で 1 つ。
+      { "name": "DAILY", "class_name": "DailyScrumCoordinator" },
     ],
   },
   "migrations": [
@@ -16,6 +18,7 @@
     { "tag": "v2", "new_sqlite_classes": ["HistoryCoordinator"] },
     { "tag": "v3", "new_sqlite_classes": ["TeamNotesCoordinator"] },
     { "tag": "v4", "new_sqlite_classes": ["MeetingsBudget"] },
+    { "tag": "v5", "new_sqlite_classes": ["DailyScrumCoordinator"] },
   ],
   "compatibility_date": "2026-10-26",
   "ratelimits": [
@@ -70,6 +73,9 @@
     // 会議まとめ（ADR 015）。Workers AI（上の "ai"）で、貼り付けの整理が使える。公開モードでは常に 404。
     // 議事録の日付選択（MEETINGS_LOGGER_READ_ENABLED）は GitHub App の権限の承認後に足す。
     "MEETINGS_AI_ENABLED": "true",
+    // デイリースクラム（ADR 028）の既定の発表順。画面で並べ替えた順が優先する。メンバーは MEMBER_DIRECTORY が正本。
+    // AI（GEMINI_API_KEY）と音声（ELEVENLABS_API_KEY）は secret が置かれたときだけ開く。
+    "DAILY_DEFAULT_ORDER": "junhat6,mame77,rion0918,noodle345,k-okamoto213,ni-gihub",
   },
   // 付箋とリモート MCP を実際の AI クライアントで試す dev（ADR 017）。CI・release は deploy しない。
   // 人が `wrangler deploy --env dev` するときだけ使う。本番の値・URL・secret はここへ写さない。
@@ -83,6 +89,7 @@
           { "name": "MUTATIONS", "class_name": "IssueCoordinator" },
           { "name": "HISTORY", "class_name": "HistoryCoordinator" },
           { "name": "TEAM_NOTES", "class_name": "TeamNotesCoordinator" },
+          { "name": "DAILY", "class_name": "DailyScrumCoordinator" },
         ],
       },
       // ratelimits の PUBLIC_LIMITER は置かない。dev は public-temporary を使わず、

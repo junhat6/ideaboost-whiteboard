@@ -67,7 +67,7 @@ Cloudflare OAuthとGitHub sudo本人確認は完了。指定アカウントだ�
 
 ## 会議まとめ（ADR 015）— Workers AI で有効
 
-2026-12-03 から本番で有効（`MEETINGS_AI_ENABLED: "true"`、`"ai": { "binding": "AI" }`、Durable Object `MEETINGS_BUDGET`）。「貼り付け」での整理が使える。公開モードでは常に 404。秘密・API キー・新しい契約は要らない。
+2026-12-03 から本番で有効（`MEETINGS_AI_ENABLED: "true"`、`"ai": { "binding": "AI" }`、Durable Object `MEETINGS_BUDGET`）。入力は貼り付けだけで、GitHub へは読みにも書きにも行かない。公開モードでは常に 404。秘密・API キー・新しい契約・App 権限は要らない。
 
 - モデルは `@cf/google/gemma-4-26b-a4b-it`（思考オフ）で固定。替えるときはコードの変更として実際の記録で試す（ADR 015）。
 - 費用: アカウントは **Workers Paid** で、Workers AI の無料枠（1 日 1 万 neurons、日本時間 9 時にリセット）を超えると課金される。Worker の 1 日の予算 8,000 neurons を超える生成は AI を呼ばずに `meeting_ai_daily_limit`（429）で断る。利用者ごとに 3 回 / 60 秒（`MEETINGS_LIMITER`）。
@@ -76,8 +76,16 @@ Cloudflare OAuthとGitHub sudo本人確認は完了。指定アカウントだ�
 
 本番の動作確認（service token、読み取りのみ・GitHub へは書かない）:
 
-1. `npx wrangler secret put MEETINGS_SERVICE_SMOKE --name ideaboost-whiteboard` に標準入力で `true`。この間だけ CI の service token が「貼り付け」の生成（POST `/api/meetings/digest`）を呼べる。会議記録の一覧・日付選択は secret があっても 403。
+1. `npx wrangler secret put MEETINGS_SERVICE_SMOKE --name ideaboost-whiteboard` に標準入力で `true`。この間だけ CI の service token が生成（POST `/api/meetings/digest`）を呼べる。ほかの経路は secret があっても 403。
 2. キーチェーンの service token（`ideaboost-ci-smoke`）の `CF-Access-Client-Id`・`CF-Access-Client-Secret` と `Origin: https://ideaboost.junhat6.com` を付けて、短い架空の議事録を `{"text": "...", "pbis": []}` で POST する。値はログに出さない。
 3. 終わったらすぐ `npx wrangler secret delete MEETINGS_SERVICE_SMOKE --name ideaboost-whiteboard`。消えた後の同じ POST が 403（`service_token_read_only`）になることを確かめる。
 
-議事録の日付選択（オーナーに残る作業）: GitHub App 5473658 に Repository permission `Contents: Read-only` を追加し org owner が再承認 → installation 175301060 の対象に `engineer-first/meeting-logger` を追加 → `vars` に `MEETINGS_LOGGER_READ_ENABLED: "true"`。トークンは `meeting-logger` 限定・`contents:read` のみで別発行され、ボードの書き込み権限とは混ざらない。確認は読み取りだけで行う: チームモードで「会議まとめ」→ 直近の日付を議事録のみで整理 → 文字起こし込みで整理。実 Issue への書き込みは発生しない。
+## デイリースクラム（ADR 028）
+
+- 画面 `/daily` と記録（Durable Object `DAILY`、migration v5）は秘密なしで本番に出る。GitHub の履歴からの案も既存の App の鍵だけで動く（`issues: read` のトークンを別に発行）。
+- AI（Gemini）と音声（ElevenLabs）は secret が置かれたときだけ開く。値はリポジトリ・ログ・Issue に書かない。オーナーが mini で次を実行する（プロンプトに値を貼る）:
+  - `npx wrangler secret put GEMINI_API_KEY --name ideaboost-whiteboard`（Google AI Studio で、Google AI Pro のクレジットが付いた＝請求先のあるプロジェクトのキーを発行する。無料枠のキーだと入力が Google の改善に使われうる）
+  - `npx wrangler secret put ELEVENLABS_API_KEY --name ideaboost-whiteboard`（ElevenLabs の API キー。権限は Speech to Text だけにしてよい）
+- secret は置いた直後から効く（deploy は要らない）。外すときは `npx wrangler secret delete <名前> --name ideaboost-whiteboard`。外すと画面のボタンが消え、API は 404。
+- 1 日の上限: AI 120 回・音声のトークン 40 回（チーム全体、DO で数える）。音声は 1 回 30 分で自動で止まる。
+- 記録の保存期間は 180 日。確認は読み取りだけで行う: チームモードで `/daily` を開き、自分の行に試しの文を書いて消す（実 Issue には書かない）。

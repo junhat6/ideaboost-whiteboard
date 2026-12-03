@@ -368,7 +368,7 @@ test("service token の会議まとめは、確認用の secret がある間の 
     assert.equal(((await r.json()) as any).error, "service_token_read_only");
   }
   const smoke = { ...base, MEETINGS_SERVICE_SMOKE: "true" };
-  // 一覧（会議記録の日付）や、ほかの書き込みは secret があっても 403。
+  // 一覧や、ほかの書き込みは secret があっても 403。
   for (const [path, method] of [
     ["/api/meetings", "GET"],
     ["/api/issues/2", "POST"],
