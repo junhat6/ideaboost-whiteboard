@@ -505,8 +505,13 @@ export function createMeetingHandler({
       throw new MeetingError(...aiFailure(error));
     }
     const neurons = response?.usage?.neurons;
-    if (typeof neurons === "number" && Number.isFinite(neurons))
-      await budget.settle(day, estimate, Math.ceil(neurons)).catch(() => {});
+    if (typeof neurons === "number" && Number.isFinite(neurons)) {
+      try {
+        await budget.settle(day, estimate, Math.ceil(neurons));
+      } catch {
+        // 精算できなくても見積り（多め）のまま残るだけで、結果は返してよい。
+      }
+    }
     const choice = Array.isArray(response?.choices)
       ? response.choices[0]
       : null;
