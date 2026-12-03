@@ -1,4 +1,11 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import {
+  test,
+  expect,
+  type Page,
+  type Route,
+  type WebSocketRoute,
+} from "@playwright/test";
+import { DailyLiveHub, type LiveSocket } from "../../worker/daily-live";
 
 // デイリースクラムの画面（ADR 028）。API は route で置き換え、実チームのデータは使わない。
 const roster = ["alice", "bob", "carol"];
@@ -16,16 +23,23 @@ function server(
   {
     features = { ai: false, voice: false, github: true },
     entries = {} as Record<string, Entry>,
+    shared = undefined as undefined | { day: unknown },
+    defaultAliases = {} as Record<string, string>,
+    onWrite = undefined as
+      undefined | ((body: Record<string, unknown>, result: unknown) => void),
     ai = undefined as
       | undefined
       | ((body: Record<string, unknown>) => unknown | Promise<unknown>),
   } = {},
 ) {
-  const day = {
+  // shared を渡すと、別の画面（別のブラウザ）と同じ記録を読み書きする。
+  const fresh = {
     date: "2026-12-03",
     entries: structuredClone(entries),
     memos: { general: [] as object[], teacher: [] as object[] },
   };
+  const day = (shared?.day as typeof fresh | undefined) ?? fresh;
+  let cleared: typeof fresh | null = null;
   let settings = { rev: 0, order: [] as string[], members: {} as object };
   const duties: Record<string, { duties: string[]; rev: number }> = {};
   const aiCalls: Record<string, unknown>[] = [];
@@ -69,6 +83,7 @@ function server(
         });
       const next = { ...cur, ...body.fields, rev: cur.rev + 1, at: Date.now() };
       day.entries[body.login] = next;
+      onWrite?.(body, next);
       return route.fulfill({ json: { ok: true, entry: next } });
     }
     if (body.op === "memo-add") {
@@ -80,7 +95,31 @@ function server(
         at: Date.parse("2026-12-03T00:05:00Z"),
       };
       day.memos[body.phase as "general"].push(memo);
+      onWrite?.(body, memo);
       return route.fulfill({ json: { ok: true, memo } });
+    }
+    if (body.op === "clear") {
+      // 本物の DO と同じく、記入は空にして rev を進め、メモを消す（元に戻す用に控える）。
+      cleared = structuredClone(day);
+      for (const [login, e] of Object.entries(day.entries))
+        day.entries[login] = {
+          ...e,
+          yesterday: "",
+          today: "",
+          blockers: "",
+          absent: false,
+          rev: e.rev + 1,
+        };
+      day.memos = { general: [], teacher: [] };
+      onWrite?.(body, null);
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (body.op === "clear-undo" && cleared) {
+      for (const [login, e] of Object.entries(cleared.entries))
+        day.entries[login] = { ...e, rev: day.entries[login].rev + 1 };
+      day.memos = cleared.memos;
+      cleared = null;
+      return route.fulfill({ json: { ok: true } });
     }
     if (body.op === "duties") {
       const cur = duties[body.login] ?? { duties: [], rev: 0 };
@@ -193,6 +232,7 @@ function server(
         dates: ["2026-12-02", "2026-12-03"],
         duties,
         features,
+        defaultAliases,
       },
     });
   }
@@ -497,7 +537,16 @@ async function fakeVoice(page: Page) {
         this.readyState = 3;
       }
     }
-    w.WebSocket = FakeSocket;
+    // 音声認識の接続だけを作り物にする（画面どうしの中継 /api/daily/live は本物の経路か routeWebSocket へ）。
+    const Real = window.WebSocket;
+    w.WebSocket = Object.assign(
+      function (url: string | URL) {
+        return String(url).includes("elevenlabs")
+          ? new FakeSocket(String(url))
+          : new Real(url);
+      },
+      { OPEN: 1, CONNECTING: 0, CLOSING: 2, CLOSED: 3 },
+    );
     w.__say = (message_type: string, text: string) =>
       (w.__socket as EventTarget).dispatchEvent(
         new MessageEvent("message", {
@@ -592,17 +641,9 @@ test("音声: 生の文字は字幕に流すだけで、欄には AI が番の�
   expect(String(tidy.at(-1)!.transcript).split("\n")).toHaveLength(3);
   // 言いよどみを含む生の文字は保存に送らない。
   for (const p of posts) expect(JSON.stringify(p)).not.toContain("えーっと");
-  // 「じゃあ次」で、欄を操作せずに次の人へ進む（元に戻せる）。
-  await say("committed_transcript", "はい。じゃあ次。");
-  await expect(page.locator("#stage-title")).toHaveText("bob");
-  await page
-    .locator("#toast")
-    .getByRole("button", { name: "元に戻す" })
-    .click();
-  await expect(page.locator("#stage-title")).toHaveText("Alice Example");
 });
 
-test("音声: 話している途中で次の人へ移っても、確定した発言は話し始めた人の番に入り、移った後に整え直す", async ({
+test("音声: 話している途中で次の人へ移っても、確定した発言は話し始めた人の番に入る。番は音声では動かない", async ({
   page,
 }) => {
   await fakeVoice(page);
@@ -629,9 +670,13 @@ test("音声: 話している途中で次の人へ移っても、確定した発
       .transcript,
   ).toBe("今日やることは発表資料を作ります");
   await expect(page.locator("#f-today")).toHaveValue("");
-  // 名前を呼んでも切り替わる（読点をはさんだ呼び方）。
-  await say("committed_transcript", "で、次は、carol。");
-  await expect(page.locator("#stage-title")).toHaveText("carol");
+  // 番は人が動かす。音声の「じゃあ次」「次は〇〇」では動かさない（オーナーの判断、ADR 028 改訂 3）。
+  await say("committed_transcript", "はい。じゃあ次。");
+  await say("committed_transcript", "で、次は、carol。carolさんお願いします");
+  await expect(page.locator(".caption-text")).toContainText(
+    "carolさんお願いします",
+  );
+  await expect(page.locator("#stage-title")).toHaveText("bob");
 });
 
 test("音声: AI が使えないときは、言いよどみを消して前置きで欄へ振り分ける", async ({
@@ -817,46 +862,6 @@ test("「聞こえた言葉を消す」の後も、それまでに整えた欄�
   await expect(page.locator("#f-yesterday")).toHaveValue("企画書の修正");
 });
 
-test("音声で移った後の「元に戻す」は、移った後の発言を元の人へ返し、移った先の欄を戻す", async ({
-  page,
-}) => {
-  await fakeVoice(page);
-  const { aiCalls } = server(page, {
-    features: { ai: true, voice: true, github: false },
-  });
-  await page.goto("/daily");
-  await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
-  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
-  const say = sayer(page);
-  // 呼んだ文より前は、話していた人の発言として残る。
-  await say(
-    "committed_transcript",
-    "昨日は API を直しました。次はbobさんお願いします",
-  );
-  await expect(page.locator("#stage-title")).toHaveText("bob");
-  await say("committed_transcript", "今日は台本を書きます");
-  await page
-    .locator("#toast")
-    .getByRole("button", { name: "元に戻す" })
-    .click();
-  await expect(page.locator("#stage-title")).toHaveText("Alice Example");
-  await expect(page.locator(".caption-text")).toContainText(
-    "今日は台本を書きます",
-  );
-  await expect
-    .poll(
-      () =>
-        aiCalls
-          .filter((c) => c.mode === "tidy" && c.name === "Alice Example")
-          .at(-1)?.transcript,
-      { timeout: 12000 },
-    )
-    .toBe("昨日は API を直しました。\n今日は台本を書きます");
-  await page.locator('#phases [data-phase="bob"]').click();
-  await expect(page.locator("#f-today")).toHaveValue("");
-});
-
 test("AI が止まった後の発言は、予備の振り分けで欄に入れて落とさない", async ({
   page,
 }) => {
@@ -938,4 +943,254 @@ test("第一責任は人ごとに直せて、直近 1 週間の日付のバー�
   );
   await days.nth(1).click();
   await asked;
+});
+
+// 画面どうしの中継（ADR 028 改訂 3）。本物の中継の処理（DailyLiveHub）に、2 つのブラウザの接続をつなぐ。
+function liveHub() {
+  const sockets: (LiveSocket & { closed: boolean; tags: string[] })[] = [];
+  const hub = new DailyLiveHub({
+    acceptWebSocket: (ws, tags) =>
+      Object.assign(ws as (typeof sockets)[number], { tags }),
+    getWebSockets: (tag) =>
+      sockets.filter((s) => !s.closed && (!tag || s.tags.includes(tag))),
+    ensureAlarm: () => {},
+  });
+  const seats = new Map<string, (typeof sockets)[number]>();
+  const connect = (page: Page, user: string) =>
+    page.routeWebSocket(/\/api\/daily\/live/, (ws) => {
+      let attachment: unknown = null;
+      const sock = {
+        closed: false,
+        tags: [] as string[],
+        send: (m: string) => {
+          if (!sock.closed) ws.send(m);
+        },
+        close: () => {
+          if (sock.closed) return;
+          sock.closed = true;
+          ws.close();
+        },
+        serializeAttachment: (v: unknown) => (attachment = structuredClone(v)),
+        deserializeAttachment: () => structuredClone(attachment),
+      };
+      sockets.push(sock);
+      seats.set(user, sock);
+      hub.join(sock, user, new URL(ws.url()).searchParams.get("date")!);
+      ws.onMessage((m) => hub.message(sock, String(m)));
+      ws.onClose(() => {
+        if (sock.closed) return;
+        hub.close(sock);
+      });
+    });
+  // 記録の DO と同じく、保存が済んだらその日の画面へ知らせる。
+  const onWrite = (body: Record<string, unknown>, result: unknown) =>
+    body.op === "clear" || body.op === "clear-undo"
+      ? hub.notify(String(body.date), { t: "cleared" })
+      : body.op === "entry"
+        ? hub.notify(String(body.date), {
+            t: "entry",
+            login: body.login,
+            entry: result,
+          })
+        : hub.notify(String(body.date), { t: "changed" });
+  // 接続が切れたとき（DO の webSocketClose と同じ）。
+  const drop = (user: string) => {
+    const s = seats.get(user)!;
+    if (!s.closed) hub.close(s);
+  };
+  return { connect, onWrite, drop };
+}
+
+test("中継: 音声入力を始めた画面が進行役になり、同じ日の他の画面に番・字幕・欄とメモの更新が出る", async ({
+  page,
+  browser,
+}) => {
+  const live = liveHub();
+  const shared = {
+    day: {
+      date: "2026-12-03",
+      entries: {},
+      memos: { general: [], teacher: [] },
+    },
+  };
+  const options = {
+    features: { ai: true, voice: true, github: false },
+    shared,
+    onWrite: live.onWrite,
+    ai: (body: Record<string, unknown>) =>
+      body.mode === "tidy"
+        ? {
+            json: {
+              ok: true,
+              mode: "tidy",
+              result: { yesterday: "企画書の修正", today: "", blockers: "" },
+            },
+          }
+        : undefined,
+  };
+  await fakeVoice(page);
+  server(page, options);
+  await live.connect(page, "member:alice");
+  const other = await browser.newContext({
+    baseURL: test.info().project.use.baseURL,
+  });
+  const viewer = await other.newPage();
+  await fakeVoice(viewer);
+  server(viewer, options);
+  await live.connect(viewer, "member:bob");
+  await page.goto("/daily");
+  await viewer.goto("/daily");
+
+  // 中継を routeWebSocket でつなぐと音声認識の接続もその仕組みを通るので、こちらも routeWebSocket で受ける。
+  let recognizer: WebSocketRoute | null = null;
+  await page.routeWebSocket(/elevenlabs/, (ws) => {
+    recognizer = ws;
+    ws.onMessage(() => {});
+  });
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#live-state")).toContainText("この画面が進行役");
+  await expect(viewer.locator("#live-state")).toHaveText(
+    "Alice Example さんの画面に合わせています",
+  );
+  await expect(viewer.locator("#stage-title")).toHaveText("Alice Example");
+
+  // 字幕（聞こえている言葉）は、確定前の文字から流れる。
+  const say = async (message_type: string, text: string) =>
+    recognizer!.send(JSON.stringify({ message_type, text }));
+  await say("partial_transcript", "昨日は企画書");
+  await expect(viewer.locator(".caption-text .partial")).toHaveText(
+    "昨日は企画書",
+  );
+  await say("committed_transcript", "昨日は企画書の修正をしました。");
+  await expect(viewer.locator(".caption-text")).toContainText(
+    "昨日は企画書の修正をしました。",
+  );
+  await expect(viewer.locator(".caption-clear")).toHaveCount(0);
+
+  // 進行役の画面で AI が整えて保存した欄が出る。見ている画面では読むだけ。
+  await expect(viewer.locator("#f-yesterday")).toHaveValue("企画書の修正");
+  await expect(viewer.locator("#f-yesterday")).toHaveJSProperty(
+    "readOnly",
+    true,
+  );
+  await expect(viewer.locator(".absent-toggle input")).toBeDisabled();
+  await expect(viewer.locator('#phases [data-phase="alice"]')).toContainText(
+    "記入済み",
+  );
+  // 見ている画面からは進行役になれない。
+  await viewer.getByRole("button", { name: "音声入力" }).click();
+  await expect(viewer.locator("#toast")).toHaveText(
+    "Alice Example さんの画面が進行役です。終わってから「音声入力」を押してください。",
+  );
+  await expect(viewer.locator("#voice-state")).toBeHidden();
+
+  // 番は進行役に合わせて動く。自分で選ぶと合わせるのをやめ、ボタンで戻る。
+  await page.getByRole("button", { name: /次へ/ }).click();
+  await expect(viewer.locator("#stage-title")).toHaveText("bob");
+  await viewer.locator('#phases [data-phase="carol"]').click();
+  await page.locator('#phases [data-phase="general"]').click();
+  await expect(viewer.locator("#stage-title")).toHaveText("carol");
+  await expect(viewer.locator("#live-state")).toContainText(
+    "Alice Example さんが進行中",
+  );
+  await viewer.getByRole("button", { name: "進行に合わせる" }).click();
+  await expect(viewer.locator("#stage-title")).toHaveText(
+    "全体の連絡・共有事項",
+  );
+
+  // 進行役の画面で足したメモが出る。
+  await page.locator("#memo-input").fill("発表会は金曜");
+  await page.getByRole("button", { name: "追加", exact: true }).click();
+  await expect(viewer.locator(".memo-text")).toHaveText(["発表会は金曜"]);
+
+  // 進行役の画面で今日の分をクリアすると、見ている画面の欄も空になる。
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "今日の分をクリア" }).click();
+  await expect(viewer.locator(".memo-text")).toHaveCount(0);
+  await viewer.locator('#phases [data-phase="alice"]').click();
+  await expect(viewer.locator("#f-yesterday")).toHaveValue("");
+  await viewer.getByRole("button", { name: "進行に合わせる" }).click();
+
+  // 進行役の画面が切れたら、見ている画面が代われる。
+  await page.close();
+  live.drop("member:alice");
+  await expect(viewer.locator("#toast")).toContainText(
+    "進行役の画面がいなくなりました",
+  );
+  await expect(viewer.locator("#f-yesterday")).toHaveCount(0);
+  await viewer.locator('#phases [data-phase="alice"]').click();
+  await expect(viewer.locator("#f-yesterday")).toHaveJSProperty(
+    "readOnly",
+    false,
+  );
+  await viewer.getByRole("button", { name: "音声入力" }).click();
+  await expect(viewer.locator("#live-state")).toContainText("この画面が進行役");
+  await other.close();
+});
+
+test("今日の分をクリア: 確かめてから今日の全員の記入・欠席・メモを消し、すぐ元に戻せる。名前は既定の別名の 1 つ目", async ({
+  page,
+}) => {
+  const entry = (today: string, absent = false) => ({
+    yesterday: "",
+    today,
+    blockers: "",
+    absent,
+    rev: 1,
+    by: "member:alice",
+    at: 0,
+  });
+  const { posts, day } = server(page, {
+    entries: { alice: entry("資料を作る"), bob: entry("", true) },
+    // 既定の別名の 1 つ目を表示名にする（呼び名を保存していない人）。
+    defaultAliases: { bob: "ぼぶ、ボブ" },
+  });
+  day.memos.general.push({
+    id: "m_test00000001",
+    text: "金曜は発表会",
+    rev: 1,
+    by: "member:alice",
+    at: 0,
+  });
+  await page.goto("/daily");
+  await expect(page.locator('#phases [data-phase="bob"] .name')).toHaveText(
+    "ぼぶ",
+  );
+  await expect(page.locator('#phases [data-phase="bob"] .login')).toHaveText(
+    "bob",
+  );
+  // 名前と login が同じ文字なら 2 行並べない。
+  await expect(page.locator('#phases [data-phase="carol"] .login')).toHaveCount(
+    0,
+  );
+
+  await page.locator('#phases [data-phase="alice"]').click();
+  await expect(page.locator("#f-today")).toHaveValue("資料を作る");
+  // 確認で「キャンセル」なら何も送らない。
+  page.once("dialog", (d) => d.dismiss());
+  await page.getByRole("button", { name: "今日の分をクリア" }).click();
+  expect(posts.filter((p) => p.op === "clear")).toHaveLength(0);
+  page.once("dialog", (d) => {
+    expect(d.message()).toContain("本当に削除しますか");
+    d.accept();
+  });
+  await page.getByRole("button", { name: "今日の分をクリア" }).click();
+  await expect(page.locator("#f-today")).toHaveValue("");
+  await expect(page.locator('#phases [data-phase="bob"]')).not.toContainText(
+    "欠席",
+  );
+  await expect(
+    page.locator('#phases [data-phase="general"]'),
+  ).not.toContainText("メモ");
+  expect(posts.at(-1)).toMatchObject({ op: "clear", date: "2026-12-03" });
+  await page
+    .locator("#toast")
+    .getByRole("button", { name: "元に戻す" })
+    .click();
+  await expect(page.locator("#f-today")).toHaveValue("資料を作る");
+  await expect(page.locator('#phases [data-phase="bob"]')).toContainText(
+    "欠席",
+  );
+  expect(posts.at(-1)).toMatchObject({ op: "clear-undo", date: "2026-12-03" });
 });

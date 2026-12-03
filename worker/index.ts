@@ -898,6 +898,31 @@ export function createWorker(
             Response.json({ ...data, features: dailyFeatures(env) }),
           );
         }
+        if (dailyPath === "/api/daily/live") {
+          // 同じ日の画面どうしの中継（ADR 028 改訂 3）。ログイン済みの会員だけ（service token は上で 403、公開モードは 404）。
+          // WebSocket は CORS の対象外なので、他サイトのページからの接続（CSWSH）を Origin で閉じる。
+          const params = new URL(request.url).searchParams;
+          if (
+            request.method !== "GET" ||
+            request.headers.get("Upgrade")?.toLowerCase() !== "websocket"
+          )
+            throw new AccessError(426, "upgrade_required");
+          if (
+            request.headers.get("Origin") !== env.APP_ORIGIN ||
+            request.headers.get("Sec-Fetch-Site") === "cross-site"
+          )
+            throw new AccessError(403, "origin_mismatch");
+          if (
+            [...params.keys()].some((k) => k !== "date") ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(params.get("date") ?? "")
+          )
+            throw new AccessError(400, "invalid_query");
+          if (!env.DAILY) throw new AccessError(503, "daily_not_configured");
+          // 101 の応答は secure() で包み直さない（webSocket が落ちる）。本文を持たないので見出しも要らない。
+          return env.DAILY.getByName(
+            "engineer-first/idea-boost:daily-scrum",
+          ).fetch(internal);
+        }
         if (dailyPath === "/api/daily/features") {
           // 使える補助だけ（記録は含まない）。本番確認で画面のボタンが出るかを確かめるのに使う。
           if (request.method !== "GET")

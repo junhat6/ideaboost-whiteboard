@@ -68,6 +68,14 @@ export interface DailyDuties {
 /** 記録を残す日数。学期（半年）を振り返れる長さに限り、それより古い日は書き込みのたびに消す。 */
 export const RETENTION_DAYS = 180;
 const REQUESTS_KEEP = 300;
+/** 「今日の分をクリア」を元に戻せる時間。控えはこれを過ぎるか、その日に書き込みがあれば消す。 */
+export const CLEAR_UNDO_MS = 10 * 60_000;
+interface ClearBackup {
+  date: string;
+  day: DailyDay; // 消す前の内容
+  revs: Record<string, number>; // 消した直後の rev（その後に書き込みが無いかを確かめる）
+  at: number;
+}
 const BODY_MAX = 32000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/;
@@ -152,7 +160,9 @@ type Op =
       order: string[];
       members: Record<string, DailyMember>;
     }
-  | { op: "duties"; login: string; rev: number; duties: string[] };
+  | { op: "duties"; login: string; rev: number; duties: string[] }
+  | { op: "clear"; date: string }
+  | { op: "clear-undo"; date: string };
 
 const validRev = (v: unknown, min = 1): v is number =>
   Number.isSafeInteger(v) && (v as number) >= min;
@@ -226,6 +236,9 @@ export function parseOp(data: unknown): Op | string {
         text,
       };
     }
+    case "clear":
+    case "clear-undo":
+      return { op: d.op, date: d.date as string };
     case "duties": {
       if (typeof d.login !== "string" || !LOGIN.test(d.login))
         return "invalid_member";
@@ -279,6 +292,14 @@ export function parseOp(data: unknown): Op | string {
   return "invalid_op";
 }
 
+/** クリアの後、その日に書き込みが無いか（rev が消した直後のまま・メモも空）。 */
+function untouchedSince(backup: ClearBackup, day: DailyDay) {
+  return (
+    !day.memos.general.length &&
+    !day.memos.teacher.length &&
+    Object.keys(day.entries).every((l) => day.entries[l].rev === backup.revs[l])
+  );
+}
 const emptyDay = (date: string): DailyDay => ({
   date,
   entries: {},
@@ -362,6 +383,18 @@ export class DailyScrumStore {
       if (used + amount > limit) return false;
       await this.storage.put(key, { day, used: used + amount });
       return true;
+    });
+  }
+
+  /** 期限の過ぎたクリアの控えを消す（DO の alarm から）。まだ残す控えがあれば、その期限を返す。 */
+  purgeClearBackup(): Promise<number | null> {
+    return this.serialized(async () => {
+      const b = await this.storage.get<ClearBackup>("clear-backup");
+      if (!b) return null;
+      const until = b.at + CLEAR_UNDO_MS;
+      if (this.now() <= until) return until;
+      await this.storage.delete("clear-backup");
+      return null;
     });
   }
 
@@ -497,6 +530,11 @@ export class DailyScrumStore {
     let body: Record<string, unknown> = { ok: true };
     const puts: [string, unknown][] = [];
     const deletes: string[] = [];
+    // クリアの控え（発言を含む）は、元に戻せる間だけ持つ。期限切れなら消す（alarm でも消す）。
+    const stored = await this.storage.get<ClearBackup>("clear-backup");
+    const backup =
+      stored && at - stored.at <= CLEAR_UNDO_MS ? stored : undefined;
+    if (stored && !backup) deletes.push("clear-backup");
 
     if (op.op === "duties") {
       if (!roster.includes(op.login)) return fail("invalid_member");
@@ -535,6 +573,62 @@ export class DailyScrumStore {
         };
         puts.push(["settings", next]);
         body = { ok: true, settings: next };
+      }
+    } else if (op.op === "clear") {
+      // 今日の全員の記入・欠席・メモを消す（過去の日は消さない）。記入は空にして rev を進め、
+      // 開いている画面の下書きが新しい rev として取り込み、古い下書きの保存は競合になるようにする。
+      if (op.date !== today) return fail("clear_today_only");
+      const day = await this.day(op.date);
+      const cleared: DailyDay = {
+        date: op.date,
+        entries: {},
+        memos: { general: [], teacher: [] },
+      };
+      const revs: Record<string, number> = {};
+      // 元に戻せる間にもう一度クリアしたら（その間の書き込みなし）、最初の控えを残す（空の日で上書きしない）。
+      const keep =
+        backup?.date === op.date && untouchedSince(backup, day) ? backup : null;
+      for (const [login, e] of Object.entries(day.entries)) {
+        cleared.entries[login] = {
+          ...emptyEntry(),
+          rev: e.rev + 1,
+          by: user,
+          at,
+        };
+        revs[login] = e.rev + 1;
+      }
+      puts.push(["day:" + op.date, cleared]);
+      // 古い控えを消す予定は取りやめ、新しい控えで置き換える（transaction は put の後に delete する）。
+      if (deletes.includes("clear-backup"))
+        deletes.splice(deletes.indexOf("clear-backup"), 1);
+      puts.push([
+        "clear-backup",
+        keep
+          ? ({ ...keep, revs } satisfies ClearBackup)
+          : ({ date: op.date, day, revs, at } satisfies ClearBackup),
+      ]);
+      // 結果（要求の記録に残る）に消した内容を入れない。
+      body = { ok: true, undoMs: CLEAR_UNDO_MS };
+    } else if (op.op === "clear-undo") {
+      const current = await this.day(op.date);
+      if (
+        !backup ||
+        backup.date !== op.date ||
+        !untouchedSince(backup, current)
+      ) {
+        status = 409;
+        body = { ok: false, error: "clear_undo_unavailable" };
+      } else {
+        const restored: DailyDay = structuredClone(backup.day);
+        for (const [login, e] of Object.entries(restored.entries))
+          restored.entries[login] = {
+            ...e,
+            rev: current.entries[login].rev + 1,
+            by: user,
+            at,
+          };
+        puts.push(["day:" + op.date, restored]);
+        deletes.push("clear-backup");
       }
     } else {
       if (op.op === "entry" && !roster.includes(op.login))
@@ -613,6 +707,18 @@ export class DailyScrumStore {
       }
     }
 
+    // クリアの後にその日へ書き込みが済んだら、もう元に戻せないので控えを消す（失敗した書き込みでは消さない）。
+    if (
+      status === 200 &&
+      backup &&
+      !deletes.includes("clear-backup") &&
+      (op.op === "entry" ||
+        op.op === "memo-add" ||
+        op.op === "memo-edit" ||
+        op.op === "memo-remove") &&
+      op.date === backup.date
+    )
+      deletes.push("clear-backup");
     const order = (await this.storage.get<string[]>("requests")) ?? [];
     const keep = [key, ...order].slice(0, REQUESTS_KEEP);
     const expired = [key, ...order].slice(REQUESTS_KEEP);

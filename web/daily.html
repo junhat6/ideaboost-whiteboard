@@ -45,6 +45,7 @@
         ></section>
       </div>
       <div class="head-actions">
+        <span id="live-state" class="live-state" role="status" hidden></span>
         <span id="voice-state" class="voice-state" hidden></span>
         <button
           id="voice-toggle"
@@ -56,6 +57,9 @@
           音声入力
         </button>
         <button id="copy-sheet" type="button">管理簿の形でコピー</button>
+        <button id="clear-today" type="button" class="danger" hidden>
+          今日の分をクリア
+        </button>
         <a id="to-board" href="./">作業ボード</a>
       </div>
     </header>
@@ -100,7 +104,7 @@
         <form id="order-form" class="order-form" hidden>
           <p class="hint">
             ↑↓
-            で発表の順を入れ替えます。別名（読点区切り）は、音声で「〇〇が話します」と言ったときの切り替えに使います。
+            で発表の順を入れ替えます。別名（読点区切り）は、音声認識が名前を聞き取りやすくするのに使います。
           </p>
           <ol id="order-list"></ol>
           <div class="order-actions">
