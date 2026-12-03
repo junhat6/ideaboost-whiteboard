@@ -213,7 +213,7 @@ kbd {
 /* 本体: 左の進行と右の記入 */
 .daily-main {
   display: grid;
-  grid-template-columns: clamp(280px, 20vw, 380px) 1fr;
+  grid-template-columns: 76px clamp(260px, 18vw, 360px) 1fr;
   min-height: 0;
 }
 .rail {
@@ -423,7 +423,7 @@ kbd {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   flex: 1 0 auto;
-  min-height: 42vh;
+  min-height: 38vh;
 }
 .field {
   display: flex;
@@ -735,4 +735,215 @@ kbd {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* 直近 1 週間の日付（左端の細いバー） */
+.days {
+  min-height: 0;
+  padding: 16px 6px;
+  background: var(--soft);
+  border-right: 1px solid var(--line);
+  overflow: auto;
+}
+.days ol {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 56px;
+  padding: 6px 2px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+.day.recorded {
+  color: var(--ink);
+}
+.day.recorded .day-date::after {
+  content: "";
+  display: block;
+  width: 6px;
+  height: 6px;
+  margin: 2px auto 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.day.weekend {
+  opacity: 0.6;
+}
+.day.current {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--accent);
+  opacity: 1;
+}
+.day-date {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.day-week {
+  font-size: 12px;
+}
+
+/* 音声の振り分け */
+.route-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+}
+.route-label {
+  margin-right: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.route-mode button {
+  border-radius: 0;
+  font-size: 13px;
+}
+.route-mode button:first-of-type {
+  border-radius: 6px 0 0 6px;
+}
+.route-mode button:last-of-type {
+  border-left: 0;
+  border-radius: 0 6px 6px 0;
+}
+.route-mode button[aria-pressed="true"] {
+  background: var(--selected);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 第一責任 */
+.duties {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: -6px;
+}
+.duties-label {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.duties ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.duties li {
+  padding: 4px 12px;
+  border-left: 4px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+  font-size: 17px;
+  font-weight: 600;
+}
+.duties.editing input {
+  flex: 1 1 220px;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 15px;
+}
+
+/* 音声の確定前の文字（行き先の欄の下に出す） */
+.live {
+  min-height: 1.6em;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.6;
+}
+.live:empty::before {
+  content: "\00a0";
+}
+
+/* 今日の全員 */
+.today-table {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.today-table h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.today-table table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 14px;
+}
+.today-table th,
+.today-table td {
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.today-table thead th {
+  border-top: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.today-table thead th:first-child,
+.today-table tbody th {
+  width: 9em;
+}
+.today-table thead th:last-child {
+  width: 16em;
+}
+.today-table tr.current {
+  background: var(--selected);
+}
+.today-table tr.current th button {
+  font-weight: 700;
+}
+.today-table .clip {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.today-table tr.sheet-row td,
+.today-table tr.sheet-row th {
+  border-top: 1px dashed var(--accent);
+  background: var(--soft);
+}
+.sheet-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.assist-wrap > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+.assist-wrap[open] > summary {
+  margin-bottom: 8px;
 }

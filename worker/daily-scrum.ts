@@ -47,11 +47,23 @@ interface RequestRecord {
   at: number;
 }
 
+// ai: AI の回数、ai-neurons: デイリーが使う Workers AI の見積り neurons、voice: 音声の一時トークンの回数。
+export type DailyQuotaKind = "ai" | "voice" | "ai-neurons";
+const QUOTA_KINDS: DailyQuotaKind[] = ["ai", "voice", "ai-neurons"];
 export const FIELD_MAX = 2000;
 export const MEMO_MAX = 2000;
 export const MEMOS_PER_PHASE_MAX = 50;
 export const NAME_MAX = 40;
 export const ALIASES_MAX = 120;
+/** 人ごとの第一責任（担当・命題）。日をまたいで残る。 */
+export const DUTIES_MAX = 3;
+export const DUTY_MAX = 60;
+export interface DailyDuties {
+  duties: string[];
+  rev: number;
+  by: string;
+  at: number;
+}
 /** 記録を残す日数。学期（半年）を振り返れる長さに限り、それより古い日は書き込みのたびに消す。 */
 export const RETENTION_DAYS = 180;
 const REQUESTS_KEEP = 300;
@@ -138,7 +150,8 @@ type Op =
       rev: number;
       order: string[];
       members: Record<string, DailyMember>;
-    };
+    }
+  | { op: "duties"; login: string; rev: number; duties: string[] };
 
 const validRev = (v: unknown, min = 1): v is number =>
   Number.isSafeInteger(v) && (v as number) >= min;
@@ -148,7 +161,8 @@ const validPhase = (v: unknown): v is MemoPhase =>
 export function parseOp(data: unknown): Op | string {
   if (!data || typeof data !== "object") return "invalid_fields";
   const d = data as Record<string, unknown>;
-  if (d.op !== "settings" && !validDate(d.date)) return "invalid_date";
+  if (d.op !== "settings" && d.op !== "duties" && !validDate(d.date))
+    return "invalid_date";
   switch (d.op) {
     case "entry": {
       if (typeof d.login !== "string" || !LOGIN.test(d.login))
@@ -210,6 +224,21 @@ export function parseOp(data: unknown): Op | string {
         rev: d.rev,
         text,
       };
+    }
+    case "duties": {
+      if (typeof d.login !== "string" || !LOGIN.test(d.login))
+        return "invalid_member";
+      if (!validRev(d.rev, 0)) return "invalid_fields";
+      if (!Array.isArray(d.duties) || d.duties.length > DUTIES_MAX)
+        return "invalid_fields";
+      const duties: string[] = [];
+      for (const raw of d.duties) {
+        if (typeof raw !== "string") return "invalid_fields";
+        const line = normalizeLine(raw, DUTY_MAX);
+        if (line === null) return "text_too_long";
+        if (line) duties.push(line);
+      }
+      return { op: "duties", login: d.login, rev: d.rev, duties };
     }
     case "settings": {
       if (!validRev(d.rev, 0)) return "invalid_fields";
@@ -312,9 +341,16 @@ export class DailyScrumStore {
       });
   }
 
-  /** AI・音声の 1 日の回数の上限（全体）。超えるなら false。日付は呼び出し側の JST。 */
-  async reserve(kind: "ai" | "voice", day: string, limit: number) {
-    if (!validDate(day) || !Number.isSafeInteger(limit) || limit < 1)
+  /** AI・音声の 1 日の上限（全体）。amount 分足すと超えるなら false。日付は呼び出し側の JST。 */
+  async reserve(kind: DailyQuotaKind, day: string, limit: number, amount = 1) {
+    if (
+      !QUOTA_KINDS.includes(kind) ||
+      !validDate(day) ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      !Number.isSafeInteger(amount) ||
+      amount < 1
+    )
       return false;
     return this.serialized(async () => {
       const key = `quota:${kind}`;
@@ -322,8 +358,8 @@ export class DailyScrumStore {
         key,
       )) ?? { day, used: 0 };
       const used = current.day === day ? current.used : 0;
-      if (used >= limit) return false;
-      await this.storage.put(key, { day, used: used + 1 });
+      if (used + amount > limit) return false;
+      await this.storage.put(key, { day, used: used + amount });
       return true;
     });
   }
@@ -345,6 +381,14 @@ export class DailyScrumStore {
         members: {},
       }
     );
+  }
+  private async duties(roster: string[]) {
+    const out: Record<string, DailyDuties> = {};
+    for (const login of roster) {
+      const d = await this.storage.get<DailyDuties>("duty:" + login);
+      if (d) out[login] = d;
+    }
+    return out;
   }
   private async dates(): Promise<string[]> {
     return (await this.storage.get<string[]>("dates")) ?? [];
@@ -383,6 +427,7 @@ export class DailyScrumStore {
       today: jstDate(this.now()),
       roster: orderedRoster(roster, settings.order),
       settings,
+      duties: await this.duties(roster),
       day: expired ? emptyDay(date) : await this.day(date),
       previous: prev
         ? {
@@ -439,7 +484,7 @@ export class DailyScrumStore {
 
     const at = this.now();
     const today = jstDate(at);
-    if (op.op !== "settings") {
+    if (op.op !== "settings" && op.op !== "duties") {
       // 保存期間より古い日・明日より先の日は書かない（消える日に書かせない・日付の打ち間違いを残さない）。
       if (
         op.date < addDays(today, -RETENTION_DAYS) ||
@@ -452,7 +497,25 @@ export class DailyScrumStore {
     const puts: [string, unknown][] = [];
     const deletes: string[] = [];
 
-    if (op.op === "settings") {
+    if (op.op === "duties") {
+      if (!roster.includes(op.login)) return fail("invalid_member");
+      const current = (await this.storage.get<DailyDuties>(
+        "duty:" + op.login,
+      )) ?? { duties: [], rev: 0, by: "", at: 0 };
+      if (current.rev !== op.rev) {
+        status = 409;
+        body = { ok: false, error: "daily_conflict", duties: current };
+      } else {
+        const next: DailyDuties = {
+          duties: op.duties,
+          rev: current.rev + 1,
+          by: user,
+          at,
+        };
+        puts.push(["duty:" + op.login, next]);
+        body = { ok: true, duties: next };
+      }
+    } else if (op.op === "settings") {
       const settings = await this.settings();
       const known = new Set(roster);
       if (
