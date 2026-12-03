@@ -199,9 +199,9 @@ test("alarm は一番早い進行役の期限に合わせ、別の日の生存�
   assert.equal(state.alarmAt, first, "早い alarm を後ろへずらさない");
   tick(HOST_TIMEOUT_MS);
   state.alarmAt = 0;
-  h.alarm();
+  const next = h.alarm();
   assert.deepEqual(watcher.last(), { t: "host", host: null });
-  assert.ok(state.alarmAt > 0, "残った進行役のために鳴らし直す");
+  assert.ok(next > 0, "残った進行役のために鳴らし直す");
 
   const viewer = join("member:carol", "2026-12-03");
   for (let i = 0; i < 30; i++)

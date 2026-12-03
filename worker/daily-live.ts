@@ -182,7 +182,7 @@ export class DailyLiveHub {
     }
   }
 
-  /** 生存通知が途絶えた進行役を外し、他の画面に「代われる」ことを伝える。 */
+  /** 生存通知が途絶えた進行役を外し、他の画面に「代われる」ことを伝える。次に鳴らす時刻を返す（無ければ 0）。 */
   alarm() {
     const dates = new Set<string>();
     let next = 0;
@@ -199,7 +199,7 @@ export class DailyLiveHub {
       this.dropStale(date);
       this.broadcast(date, { t: "host", host: this.hostView(date) });
     }
-    if (next) void this.state.ensureAlarm(next);
+    return next;
   }
 
   /** 記録の保存が済んだことを、その日を開いている画面へ知らせる（date が null なら全員）。 */

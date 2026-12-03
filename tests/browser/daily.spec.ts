@@ -984,13 +984,15 @@ function liveHub() {
     });
   // 記録の DO と同じく、保存が済んだらその日の画面へ知らせる。
   const onWrite = (body: Record<string, unknown>, result: unknown) =>
-    body.op === "entry"
-      ? hub.notify(String(body.date), {
-          t: "entry",
-          login: body.login,
-          entry: result,
-        })
-      : hub.notify(String(body.date), { t: "changed" });
+    body.op === "clear" || body.op === "clear-undo"
+      ? hub.notify(String(body.date), { t: "cleared" })
+      : body.op === "entry"
+        ? hub.notify(String(body.date), {
+            t: "entry",
+            login: body.login,
+            entry: result,
+          })
+        : hub.notify(String(body.date), { t: "changed" });
   // 接続が切れたとき（DO の webSocketClose と同じ）。
   const drop = (user: string) => {
     const s = seats.get(user)!;
@@ -1101,6 +1103,14 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
   await page.locator("#memo-input").fill("発表会は金曜");
   await page.getByRole("button", { name: "追加", exact: true }).click();
   await expect(viewer.locator(".memo-text")).toHaveText(["発表会は金曜"]);
+
+  // 進行役の画面で今日の分をクリアすると、見ている画面の欄も空になる。
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "今日の分をクリア" }).click();
+  await expect(viewer.locator(".memo-text")).toHaveCount(0);
+  await viewer.locator('#phases [data-phase="alice"]').click();
+  await expect(viewer.locator("#f-yesterday")).toHaveValue("");
+  await viewer.getByRole("button", { name: "進行に合わせる" }).click();
 
   // 進行役の画面が切れたら、見ている画面が代われる。
   await page.close();

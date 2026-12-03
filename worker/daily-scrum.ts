@@ -292,6 +292,14 @@ export function parseOp(data: unknown): Op | string {
   return "invalid_op";
 }
 
+/** クリアの後、その日に書き込みが無いか（rev が消した直後のまま・メモも空）。 */
+function untouchedSince(backup: ClearBackup, day: DailyDay) {
+  return (
+    !day.memos.general.length &&
+    !day.memos.teacher.length &&
+    Object.keys(day.entries).every((l) => day.entries[l].rev === backup.revs[l])
+  );
+}
 const emptyDay = (date: string): DailyDay => ({
   date,
   entries: {},
@@ -375,6 +383,18 @@ export class DailyScrumStore {
       if (used + amount > limit) return false;
       await this.storage.put(key, { day, used: used + amount });
       return true;
+    });
+  }
+
+  /** 期限の過ぎたクリアの控えを消す（DO の alarm から）。まだ残す控えがあれば、その期限を返す。 */
+  purgeClearBackup(): Promise<number | null> {
+    return this.serialized(async () => {
+      const b = await this.storage.get<ClearBackup>("clear-backup");
+      if (!b) return null;
+      const until = b.at + CLEAR_UNDO_MS;
+      if (this.now() <= until) return until;
+      await this.storage.delete("clear-backup");
+      return null;
     });
   }
 
@@ -510,17 +530,11 @@ export class DailyScrumStore {
     let body: Record<string, unknown> = { ok: true };
     const puts: [string, unknown][] = [];
     const deletes: string[] = [];
-    // クリアの控え（発言を含む）は、元に戻せる間だけ持つ。期限切れか、その日に別の書き込みがあれば消す。
-    const backup = await this.storage.get<ClearBackup>("clear-backup");
-    if (
-      backup &&
-      (at - backup.at > CLEAR_UNDO_MS ||
-        (op.op !== "clear-undo" &&
-          op.op !== "settings" &&
-          op.op !== "duties" &&
-          op.date === backup.date))
-    )
-      deletes.push("clear-backup");
+    // クリアの控え（発言を含む）は、元に戻せる間だけ持つ。期限切れなら消す（alarm でも消す）。
+    const stored = await this.storage.get<ClearBackup>("clear-backup");
+    const backup =
+      stored && at - stored.at <= CLEAR_UNDO_MS ? stored : undefined;
+    if (stored && !backup) deletes.push("clear-backup");
 
     if (op.op === "duties") {
       if (!roster.includes(op.login)) return fail("invalid_member");
@@ -571,6 +585,9 @@ export class DailyScrumStore {
         memos: { general: [], teacher: [] },
       };
       const revs: Record<string, number> = {};
+      // 元に戻せる間にもう一度クリアしたら（その間の書き込みなし）、最初の控えを残す（空の日で上書きしない）。
+      const keep =
+        backup?.date === op.date && untouchedSince(backup, day) ? backup : null;
       for (const [login, e] of Object.entries(day.entries)) {
         cleared.entries[login] = {
           ...emptyEntry(),
@@ -586,21 +603,19 @@ export class DailyScrumStore {
         deletes.splice(deletes.indexOf("clear-backup"), 1);
       puts.push([
         "clear-backup",
-        { date: op.date, day, revs, at } satisfies ClearBackup,
+        keep
+          ? ({ ...keep, revs } satisfies ClearBackup)
+          : ({ date: op.date, day, revs, at } satisfies ClearBackup),
       ]);
       // 結果（要求の記録に残る）に消した内容を入れない。
       body = { ok: true, undoMs: CLEAR_UNDO_MS };
     } else if (op.op === "clear-undo") {
       const current = await this.day(op.date);
-      const untouched =
-        backup?.date === op.date &&
-        at - backup.at <= CLEAR_UNDO_MS &&
-        !current.memos.general.length &&
-        !current.memos.teacher.length &&
-        Object.keys(current.entries).every(
-          (l) => current.entries[l].rev === backup.revs[l],
-        );
-      if (!untouched) {
+      if (
+        !backup ||
+        backup.date !== op.date ||
+        !untouchedSince(backup, current)
+      ) {
         status = 409;
         body = { ok: false, error: "clear_undo_unavailable" };
       } else {
@@ -613,7 +628,7 @@ export class DailyScrumStore {
             at,
           };
         puts.push(["day:" + op.date, restored]);
-        if (!deletes.includes("clear-backup")) deletes.push("clear-backup");
+        deletes.push("clear-backup");
       }
     } else {
       if (op.op === "entry" && !roster.includes(op.login))
@@ -692,6 +707,18 @@ export class DailyScrumStore {
       }
     }
 
+    // クリアの後にその日へ書き込みが済んだら、もう元に戻せないので控えを消す（失敗した書き込みでは消さない）。
+    if (
+      status === 200 &&
+      backup &&
+      !deletes.includes("clear-backup") &&
+      (op.op === "entry" ||
+        op.op === "memo-add" ||
+        op.op === "memo-edit" ||
+        op.op === "memo-remove") &&
+      op.date === backup.date
+    )
+      deletes.push("clear-backup");
     const order = (await this.storage.get<string[]>("requests")) ?? [];
     const keep = [key, ...order].slice(0, REQUESTS_KEEP);
     const expired = [key, ...order].slice(REQUESTS_KEEP);

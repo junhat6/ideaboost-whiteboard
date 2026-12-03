@@ -5,7 +5,11 @@ import { MutationCoordinator } from "./coordinator";
 import { BurnHistory } from "./burndown";
 import { TeamNotesStore } from "./team-notes";
 import { MeetingsBudgetStore } from "./meetings-budget";
-import { DailyScrumStore, type DailyQuotaKind } from "./daily-scrum";
+import {
+  CLEAR_UNDO_MS,
+  DailyScrumStore,
+  type DailyQuotaKind,
+} from "./daily-scrum";
 import { DailyLiveHub, type LiveSocket } from "./daily-live";
 import type { Env } from "./index";
 export { default } from "./index";
@@ -147,11 +151,12 @@ export class DailyScrumCoordinator extends DurableObject<Env> {
       acceptWebSocket: (ws, tags) =>
         ctx.acceptWebSocket(ws as unknown as WebSocket, tags),
       getWebSockets: (tag) => ctx.getWebSockets(tag) as unknown as LiveSocket[],
-      ensureAlarm: async (at) => {
-        const current = await ctx.storage.getAlarm();
-        if (current === null || current > at) await ctx.storage.setAlarm(at);
-      },
+      ensureAlarm: (at) => this.ensureAlarm(at),
     });
+  }
+  private async ensureAlarm(at: number) {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
   async fetch(request: Request) {
     if (new URL(request.url).pathname === "/api/daily/live")
@@ -176,7 +181,13 @@ export class DailyScrumCoordinator extends DurableObject<Env> {
               login: (op as { login?: string }).login,
               entry: body.entry,
             });
-          else if (op.op === "settings" || op.op === "duties")
+          else if (op.op === "clear" || op.op === "clear-undo") {
+            // 全部の画面で手元の下書き・聞こえた言葉を捨てさせる（消した発言を整え直して戻さない）。
+            this.live.notify(op.date!, { t: "cleared" });
+            // 控えは元に戻せる時間を過ぎたら、書き込みが無くても消す。
+            if (op.op === "clear")
+              await this.ensureAlarm(Date.now() + CLEAR_UNDO_MS + 1000);
+          } else if (op.op === "settings" || op.op === "duties")
             this.live.notify(null, { t: "changed" });
           else if (typeof op.date === "string")
             this.live.notify(op.date, { t: "changed" });
@@ -196,8 +207,12 @@ export class DailyScrumCoordinator extends DurableObject<Env> {
   webSocketError(ws: WebSocket) {
     this.live.close(ws as unknown as LiveSocket);
   }
-  alarm() {
-    this.live.alarm();
+  async alarm() {
+    // 鳴っている最中の getAlarm は今の alarm を返しうるので、ここでは比べずに次の時刻を直接置く。
+    const host = this.live.alarm();
+    const backup = await this.store.purgeClearBackup();
+    const next = [host, backup ? backup + 1000 : 0].filter(Boolean);
+    if (next.length) await this.ctx.storage.setAlarm(Math.min(...next));
   }
   /** AI・音声の 1 日の回数の上限（全体）。Worker の内部から RPC でだけ呼ぶ。 */
   reserve(kind: DailyQuotaKind, day: string, limit: number, amount = 1) {

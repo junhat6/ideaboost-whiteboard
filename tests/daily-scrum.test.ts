@@ -178,12 +178,28 @@ test("今日の分のクリアは今日だけ。記入は空にして rev を進
   const past = (await (await s.fetch(get("2026-12-02"))).json()).day;
   assert.equal(past.entries.alice.today, "前日", "過去の日は消さない");
 
+  // 元に戻せる間にもう一度クリアしても、最初の控えを空の日で上書きしない。
+  assert.equal((await write({ op: "clear", date: "2026-12-03" })).status, 200);
+  // 古い rev の保存（競合）や無いメモの編集は、元に戻せなくしない。
+  assert.equal(
+    (
+      await write({
+        op: "entry",
+        date: "2026-12-03",
+        login: "alice",
+        rev: 1,
+        fields: { today: "古い下書き" },
+      })
+    ).status,
+    409,
+  );
+  assert.equal(ledger.rows.has("clear-backup"), true);
   // 元に戻すと消す前の内容が新しい rev で戻り、控えは消える。
   const undo = await write({ op: "clear-undo", date: "2026-12-03" });
   assert.equal(undo.status, 200);
   const back = (await (await s.fetch(get("2026-12-03"))).json()).day;
   assert.equal(back.entries.alice.today, "資料を作る");
-  assert.equal(back.entries.alice.rev, 3);
+  assert.equal(back.entries.alice.rev, 4);
   assert.equal(back.entries.bob.absent, true);
   assert.equal(back.memos.general[0].text, "金曜は発表会");
   assert.equal(ledger.rows.has("clear-backup"), false);
@@ -198,7 +214,7 @@ test("今日の分のクリアは今日だけ。記入は空にして rev を進
     op: "entry",
     date: "2026-12-03",
     login: "alice",
-    rev: 4,
+    rev: 5,
     fields: { today: "新しい" },
   });
   assert.equal(ledger.rows.has("clear-backup"), false);
@@ -206,9 +222,12 @@ test("今日の分のクリアは今日だけ。記入は空にして rev を進
     (await write({ op: "clear-undo", date: "2026-12-03" })).body.error,
     "clear_undo_unavailable",
   );
-  // 10 分を過ぎたら元に戻せない。
+  // 10 分を過ぎたら元に戻せない。書き込みが無くても、alarm で控えを消す。
   await write({ op: "clear", date: "2026-12-03" });
+  assert.equal(await s.purgeClearBackup(), now + 10 * 60_000);
   now += 10 * 60_000 + 1;
+  assert.equal(await s.purgeClearBackup(), null);
+  assert.equal(ledger.rows.has("clear-backup"), false);
   assert.equal(
     (await write({ op: "clear-undo", date: "2026-12-03" })).status,
     409,

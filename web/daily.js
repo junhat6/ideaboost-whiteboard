@@ -554,6 +554,7 @@ function entryProblem(d) {
         {
           type: "button",
           onclick: () => {
+            if (watchingOnly(d)) return;
             d.problem = null;
             d.dirty = true;
             scheduleSave(d, 0);
@@ -1287,6 +1288,7 @@ function proposalBox(phase) {
           type: "button",
           class: "primary",
           onclick: () => {
+            if (watchingOnly(d)) return;
             for (const [k] of FIELDS) d.fields[k] = r[k] || "";
             afterInsert(d);
             dropProposal(phase);
@@ -1299,6 +1301,7 @@ function proposalBox(phase) {
         {
           type: "button",
           onclick: () => {
+            if (watchingOnly(d)) return;
             for (const [k] of FIELDS)
               if (r[k]) d.fields[k] = joinDraft(d.fields[k], r[k]);
             afterInsert(d);
@@ -2255,6 +2258,7 @@ const live = {
   captionTimer: null,
   refreshTimer: null,
   beatAt: 0,
+  ever: false, // 一度でもつながったか（つながらない構成で「切れています」と出さない）
   misses: 0, // 一度もつながらないまま閉じた回数（中継の無い構成でつなぎ直し続けない）
   // このタブの印。回線の瞬断でつなぎ直したとき、古い接続の席から進行役を名乗り直すのに使う。
   tab: Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
@@ -2262,6 +2266,7 @@ const live = {
   ).join(""),
 };
 const LIVE_MISSES_MAX = 5;
+const LIVE_SLOW_RETRY_MS = 90_000;
 const LIVE_BACK_MS = 15 * 60_000;
 /** 進行役が別の画面にいる間、見ている画面からその日の 3 欄・欠席を書かせない。 */
 function watchingOnly(d) {
@@ -2277,7 +2282,6 @@ const hostName = (h = live.host) =>
 
 function connectLive() {
   if (typeof WebSocket !== "function" || !state.date) return;
-  if (live.misses >= LIVE_MISSES_MAX) return;
   if (live.ws && live.date === state.date) return;
   closeLive();
   const date = state.date;
@@ -2300,11 +2304,15 @@ function connectLive() {
     Object.assign(live, { ws: null, you: "", host: null });
     live.remote.clear();
     if (had) render();
+    else renderLive();
     // 切れたらつなぎ直す（失敗が続くほど間を空ける）。
     clearTimeout(live.timer);
+    // 一度もつながらない構成（中継の無い手元の確認など）では間を大きく空ける。止めはしない（教室の回線断から戻す）。
     live.timer = setTimeout(
       connectLive,
-      Math.min(30_000, 1000 * 2 ** live.retry++),
+      live.misses >= LIVE_MISSES_MAX
+        ? LIVE_SLOW_RETRY_MS
+        : Math.min(30_000, 1000 * 2 ** live.retry++),
     );
   });
 }
@@ -2335,6 +2343,7 @@ function onLive(ws, raw) {
     live.you = m.you;
     live.retry = 0;
     live.misses = 0;
+    live.ever = true;
     setHost(m.host);
   } else if (m.t === "host") setHost(m.host);
   else if (m.t === "denied") {
@@ -2353,6 +2362,11 @@ function onLive(ws, raw) {
       partial: String(m.partial || ""),
     });
     if (otherHost() && state.phase === m.phase) refreshTranscript();
+  } else if (m.t === "cleared") {
+    // 今日の分がクリアされた（または元に戻された）: 手元の下書き・聞こえた言葉を捨てて読み直す
+    // （残した発言から AI が整え直して、消した内容を戻さないため）。
+    if (m.date) forgetDay(m.date);
+    refreshSoon();
   } else if (m.t === "entry") applyLiveEntry(m);
   else if (m.t === "changed") refreshSoon();
 }
@@ -2481,7 +2495,9 @@ function renderLive() {
   if (!box) return;
   let text = "";
   let action = null;
-  if (isHost())
+  if (!live.ws && live.ever && live.misses >= 2)
+    text = "ほかの画面との中継が切れています（つなぎ直しています）";
+  else if (isHost())
     text = "● この画面が進行役（番と字幕を全員の画面へ流しています）";
   else if (otherHost()) {
     if (live.follow) text = `${hostName()} さんの画面に合わせています`;
@@ -2623,6 +2639,7 @@ async function saveOrder(e) {
 
 // ---------- 管理簿のコピー ----------
 // ---------- 今日の分をクリア ----------
+let clearing = false;
 async function clearToday() {
   const date = state.date;
   if (!state.day || date !== state.today) return;
@@ -2630,16 +2647,21 @@ async function clearToday() {
     return toast(
       `${hostName()} さんの画面が進行中のため、ここではクリアできません。`,
     );
+  if (clearing) return;
   if (
     !confirm(
       `本当に削除しますか？\n今日（${shortDate(date)}）の全員の記入・欠席・メモを消します。`,
     )
   )
     return;
+  clearing = true;
+  $("#clear-today").disabled = true;
   const r = await api("api/daily", {
     method: "POST",
     body: { requestId: requestId(), op: "clear", date },
   });
+  clearing = false;
+  $("#clear-today").disabled = false;
   if (!r.ok) {
     // 結果が分からないときは送り直さない。読み直して確かめてもらう。
     return problem(
@@ -2816,6 +2838,17 @@ $("#clear-today").addEventListener("click", clearToday);
 $("#voice-toggle").addEventListener("click", () =>
   voice.active ? stopVoice() : startVoice(),
 );
+
+// 回線が戻った・画面に戻ったら、間を空けずにつなぎ直す。
+function reconnectLiveNow() {
+  if (live.ws || document.hidden) return;
+  live.misses = 0;
+  live.retry = 0;
+  clearTimeout(live.timer);
+  connectLive();
+}
+window.addEventListener("online", reconnectLiveNow);
+document.addEventListener("visibilitychange", reconnectLiveNow);
 
 document.addEventListener("keydown", (e) => {
   if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey)
