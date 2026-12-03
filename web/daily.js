@@ -162,6 +162,7 @@ async function load(date) {
   render();
   prefetchActivity();
   warmAi();
+  if (live.date !== state.date) live.misses = 0;
   connectLive();
   followPhase();
 }
@@ -1453,6 +1454,7 @@ function takeServer(d, entry) {
   rerenderStage();
 }
 function overwrite(d, entry) {
+  if (watchingOnly(d)) return;
   d.problem = null;
   d.rev = entry?.rev ?? 0;
   d.dirty = true;
@@ -1486,11 +1488,13 @@ function rerenderStage() {
   render();
 }
 function insertText(d, key, text) {
+  if (watchingOnly(d)) return;
   d.fields[key] = joinDraft(d.fields[key], text);
   afterInsert(d);
 }
 const joinDraft = (a, b) => (a?.trim() ? a.replace(/\s+$/, "") + "\n" + b : b);
 function afterInsert(d) {
+  if (watchingOnly(d)) return;
   d.dirty = true;
   scheduleSave(d);
   rerenderStage();
@@ -1498,6 +1502,7 @@ function afterInsert(d) {
 
 async function setAbsent(login, absent) {
   const d = draftOf(login);
+  if (watchingOnly(d)) return rerenderStage();
   if (d.saving || d.problem) {
     toast("保存の確認が終わってから切り替えてください。");
     rerenderStage();
@@ -2328,7 +2333,20 @@ const live = {
   captionTimer: null,
   refreshTimer: null,
   beatAt: 0,
+  misses: 0, // 一度もつながらないまま閉じた回数（中継の無い構成でつなぎ直し続けない）
+  // このタブの印。回線の瞬断でつなぎ直したとき、古い接続の席から進行役を名乗り直すのに使う。
+  tab: Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join(""),
 };
+const LIVE_MISSES_MAX = 5;
+const LIVE_BACK_MS = 15 * 60_000;
+/** 進行役が別の画面にいる間、見ている画面からその日の 3 欄・欠席を書かせない。 */
+function watchingOnly(d) {
+  if (!otherHost() || d.date !== state.date) return false;
+  toast(`${hostName()} さんの画面が進行中のため、ここでは読むだけです。`);
+  return true;
+}
 const isHost = () => !!live.host && !!live.you && live.host.id === live.you;
 const otherHost = () =>
   !!live.host && live.host.id !== live.you && live.date === state.date;
@@ -2337,6 +2355,7 @@ const hostName = (h = live.host) =>
 
 function connectLive() {
   if (typeof WebSocket !== "function" || !state.date) return;
+  if (live.misses >= LIVE_MISSES_MAX) return;
   if (live.ws && live.date === state.date) return;
   closeLive();
   const date = state.date;
@@ -2355,6 +2374,7 @@ function connectLive() {
   ws.addEventListener("close", () => {
     if (live.ws !== ws) return;
     const had = live.host;
+    if (!live.you) live.misses++;
     Object.assign(live, { ws: null, you: "", host: null });
     live.remote.clear();
     if (had) render();
@@ -2392,14 +2412,16 @@ function onLive(ws, raw) {
   if (m.t === "hello") {
     live.you = m.you;
     live.retry = 0;
+    live.misses = 0;
     setHost(m.host);
   } else if (m.t === "host") setHost(m.host);
   else if (m.t === "denied") {
-    setHost(m.host);
+    // 先に止める（止めずに setHost すると、音声入力中として名乗り直しをくり返す）。
     if (voice.active)
       stopVoice(
-        `${hostName()} さんの画面が進行役です。終わってから「音声入力」を押してください。`,
+        `${hostName(m.host)} さんの画面が進行役です。終わってから「音声入力」を押してください。`,
       );
+    setHost(m.host);
   } else if (m.t === "phase") {
     if (live.host) live.host.phase = m.phase;
     followPhase();
@@ -2417,12 +2439,9 @@ function setHost(h) {
   live.host = h || null;
   if (!h) live.remote.clear();
   if (voice.active && live.you && !isHost()) {
-    // 音声入力中なのに進行役でない: だれもいなければ名乗り、別の画面が進行役なら止める。
-    if (!h) claimHost();
-    else
-      stopVoice(
-        `${hostName(h)} さんの画面が進行役になったので、この画面の音声入力を止めました。`,
-      );
+    // 音声入力中なのに進行役でない（つなぎ直した・時間切れで外れた）: 名乗り直す。
+    // 同じタブの古い席なら DO が通し、別の画面が進行役になっていれば denied で止まる。
+    claimHost();
   } else if (otherHost()) {
     live.back = null;
     followPhase();
@@ -2438,7 +2457,7 @@ function claimHost() {
   live.follow = true;
   live.back = null;
   live.beatAt = Date.now();
-  sendLive({ t: "claim", phase: state.phase });
+  sendLive({ t: "claim", phase: state.phase, tab: live.tab });
 }
 function releaseHost() {
   if (isHost()) sendLive({ t: "release" });
@@ -2464,7 +2483,7 @@ function stopFollowing(toDate) {
   if (!otherHost()) return;
   live.follow = false;
   if (toDate && toDate !== live.date)
-    live.back = { date: live.date, user: live.host.user };
+    live.back = { date: live.date, user: live.host.user, at: Date.now() };
 }
 function resumeFollowing() {
   live.follow = true;
@@ -2548,7 +2567,11 @@ function renderLive() {
       text = `${hostName()} さんが進行中`;
       action = ["進行に合わせる", resumeFollowing];
     }
-  } else if (live.back && live.back.date !== state.date) {
+  } else if (
+    live.back &&
+    live.back.date !== state.date &&
+    Date.now() - live.back.at < LIVE_BACK_MS
+  ) {
     text = `${hostName(live.back)} さんが ${shortDate(live.back.date)} を進行中`;
     action = ["進行中の日に戻る", resumeFollowing];
   }
@@ -2721,7 +2744,7 @@ function toast(text, action) {
           },
           action.label,
         )
-      : null,
+      : "", // replaceChildren は null を "null" と描く
   );
   t.hidden = false;
   clearTimeout(toastTimer);
@@ -2743,7 +2766,7 @@ function problem(text, reload) {
           },
           "読み直す",
         )
-      : null,
+      : "",
     el(
       "button",
       { type: "button", class: "quiet", onclick: () => (p.hidden = true) },
@@ -2761,6 +2784,15 @@ function addDays(date, n) {
 }
 function goDate(date) {
   if (!date || date === state.date) return;
+  // 進行役が別の日へ移ると、今の日の全員の画面から進行役が外れる（移った先の日で進行役になる）。
+  if (
+    isHost() &&
+    voice.active &&
+    !confirm(
+      "この画面は進行役です。別の日へ移ると、今の日を見ている画面から進行役が外れます。移りますか？",
+    )
+  )
+    return renderHead();
   stopFollowing(date);
   load(date);
 }

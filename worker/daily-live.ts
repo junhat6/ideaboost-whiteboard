@@ -14,7 +14,8 @@ export interface LiveSocket {
 export interface LiveState {
   acceptWebSocket(ws: LiveSocket, tags: string[]): void;
   getWebSockets(tag?: string): LiveSocket[];
-  setAlarm(at: number): void | Promise<void>;
+  /** at までに alarm が鳴るようにする（もっと早い alarm があればそのまま。beat ごとに書き込まない）。 */
+  ensureAlarm(at: number): void | Promise<void>;
 }
 
 interface Seat {
@@ -24,6 +25,7 @@ interface Seat {
   host: boolean;
   beat: number; // 進行役の最後の生存通知
   phase: string | null; // 進行役が選んでいる番
+  tab: string; // 進行役のタブの印（同じタブがつなぎ直したら、古い席から名乗り直せる）
 }
 
 export const HOST_TIMEOUT_MS = 30_000; // これだけ生存通知が無い進行役は、いないものとして代われる
@@ -33,6 +35,9 @@ const CAPTION_LINES = 3;
 const CAPTION_CHARS = 400;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const PHASE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const TAB = /^[a-z0-9]{8,32}$/;
+const DATE_SPAN_MS = 400 * 86_400_000; // 保存期間（180 日）より広く、ありえない日付は閉じる
+const RELAY_PER_SECOND = 20; // 進行役から流す字幕・番の 1 秒の上限
 
 const seatOf = (ws: LiveSocket) => ws.deserializeAttachment() as Seat | null;
 const clip = (v: unknown) =>
@@ -52,7 +57,10 @@ export class DailyLiveHub {
     const date = new URL(request.url).searchParams.get("date") ?? "";
     if (!user)
       return Response.json({ error: "sign_in_required" }, { status: 401 });
-    if (!DATE.test(date))
+    if (
+      !DATE.test(date) ||
+      !(Math.abs(Date.parse(date + "T00:00:00Z") - this.now()) <= DATE_SPAN_MS)
+    )
       return Response.json({ error: "invalid_date" }, { status: 400 });
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
       return Response.json({ error: "upgrade_required" }, { status: 426 });
@@ -73,6 +81,7 @@ export class DailyLiveHub {
       host: false,
       beat: 0,
       phase: null,
+      tab: "",
     };
     this.state.acceptWebSocket(ws, [date]);
     ws.serializeAttachment(seat);
@@ -93,17 +102,25 @@ export class DailyLiveHub {
     switch (m.t) {
       case "claim": {
         // 進行役は 1 日に 1 画面。いる間は譲らない（見ている人が番や欄を動かして発表を崩さないため）。
+        // ただし同じ人の同じタブがつなぎ直した（古い接続の close がまだ届かない）ときは、古い席から名乗り直せる。
+        const tab = typeof m.tab === "string" && TAB.test(m.tab) ? m.tab : "";
         const current = this.liveHost(seat.date);
+        const prior = current && seatOf(current);
         if (current && current !== ws) {
-          this.send(ws, { t: "denied", host: this.hostView(seat.date) });
-          return;
+          if (!tab || prior?.user !== seat.user || prior?.tab !== tab) {
+            this.send(ws, { t: "denied", host: this.hostView(seat.date) });
+            return;
+          }
+          prior.host = false;
+          current.serializeAttachment(prior);
         }
         this.dropStale(seat.date);
         seat.host = true;
         seat.beat = now;
-        seat.phase = this.phase(m.phase) ?? seat.phase;
+        seat.tab = tab;
+        seat.phase = this.phase(m.phase) ?? prior?.phase ?? seat.phase;
         ws.serializeAttachment(seat);
-        void this.state.setAlarm(now + HOST_TIMEOUT_MS + 1000);
+        void this.state.ensureAlarm(now + HOST_TIMEOUT_MS + 1000);
         this.broadcast(seat.date, {
           t: "host",
           host: this.hostView(seat.date),
@@ -122,12 +139,12 @@ export class DailyLiveHub {
         if (!seat.host) return;
         seat.beat = now;
         ws.serializeAttachment(seat);
-        void this.state.setAlarm(now + HOST_TIMEOUT_MS + 1000);
+        void this.state.ensureAlarm(now + HOST_TIMEOUT_MS + 1000);
         return;
       }
       case "phase": {
         const phase = this.phase(m.phase);
-        if (!seat.host || !phase) return;
+        if (!seat.host || !phase || this.flooded(ws, now)) return;
         seat.phase = phase;
         seat.beat = now;
         ws.serializeAttachment(seat);
@@ -137,7 +154,7 @@ export class DailyLiveHub {
       case "caption": {
         // 字幕は保存しない。進行役から同じ日の他の画面へ流すだけ。
         const phase = this.phase(m.phase);
-        if (!seat.host || !phase) return;
+        if (!seat.host || !phase || this.flooded(ws, now)) return;
         const lines = Array.isArray(m.lines)
           ? m.lines.slice(-CAPTION_LINES).map(clip)
           : [];
@@ -173,13 +190,16 @@ export class DailyLiveHub {
       const seat = seatOf(ws);
       if (!seat?.host) continue;
       if (this.stale(seat)) dates.add(seat.date);
-      else next = Math.max(next, seat.beat + HOST_TIMEOUT_MS + 1000);
+      else {
+        const at = seat.beat + HOST_TIMEOUT_MS + 1000;
+        next = next ? Math.min(next, at) : at;
+      }
     }
     for (const date of dates) {
       this.dropStale(date);
       this.broadcast(date, { t: "host", host: this.hostView(date) });
     }
-    if (next) void this.state.setAlarm(next);
+    if (next) void this.state.ensureAlarm(next);
   }
 
   /** 記録の保存が済んだことを、その日を開いている画面へ知らせる（date が null なら全員）。 */
@@ -188,6 +208,17 @@ export class DailyLiveHub {
     else for (const ws of this.state.getWebSockets()) this.send(ws, payload);
   }
 
+  // 送信の回数はメモリーだけで数える（休んだら数え直してよい。attachment に毎回書かない）。
+  private counts = new WeakMap<LiveSocket, { second: number; n: number }>();
+  private flooded(ws: LiveSocket, now: number) {
+    const second = Math.floor(now / 1000);
+    const c = this.counts.get(ws);
+    if (!c || c.second !== second) {
+      this.counts.set(ws, { second, n: 1 });
+      return false;
+    }
+    return ++c.n > RELAY_PER_SECOND;
+  }
   private phase(v: unknown) {
     return typeof v === "string" && PHASE.test(v) ? v : null;
   }

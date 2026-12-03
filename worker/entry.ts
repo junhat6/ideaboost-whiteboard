@@ -147,7 +147,10 @@ export class DailyScrumCoordinator extends DurableObject<Env> {
       acceptWebSocket: (ws, tags) =>
         ctx.acceptWebSocket(ws as unknown as WebSocket, tags),
       getWebSockets: (tag) => ctx.getWebSockets(tag) as unknown as LiveSocket[],
-      setAlarm: (at) => ctx.storage.setAlarm(at),
+      ensureAlarm: async (at) => {
+        const current = await ctx.storage.getAlarm();
+        if (current === null || current > at) await ctx.storage.setAlarm(at);
+      },
     });
   }
   async fetch(request: Request) {
@@ -155,8 +158,10 @@ export class DailyScrumCoordinator extends DurableObject<Env> {
       return this.live.accept(request);
     if (request.method !== "POST") return this.store.fetch(request);
     // 保存が済んだら、同じ日を開いている画面へ知らせる（本文は会員にだけ届く。字幕と違い記録は保存済みのもの）。
-    const raw = await request.clone().text();
+    // 写しを読むのを待たずに queue へ入れる（届いた順に処理する）。
+    const copy = request.clone().text();
     const response = await this.store.fetch(request);
+    const raw = await copy.catch(() => "");
     if (response.status === 200) {
       try {
         const op = JSON.parse(raw) as { op?: string; date?: string };

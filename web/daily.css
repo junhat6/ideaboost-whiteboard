@@ -221,10 +221,6 @@ kbd {
 .live-state button {
   white-space: nowrap;
 }
-.field textarea[readonly] {
-  background: var(--soft);
-  cursor: default;
-}
 
 /* 本体: 左の進行と右の記入 */
 .daily-main {
@@ -956,4 +952,11 @@ kbd {
 }
 .tidy-state.error {
   color: var(--error);
+}
+
+/* 進行役が別の画面にいる間、見ている画面の欄は読むだけ（.field textarea より後に置いて上書きする） */
+.field textarea[readonly] {
+  background: var(--soft);
+  border-style: dashed;
+  cursor: default;
 }

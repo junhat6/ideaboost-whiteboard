@@ -971,7 +971,7 @@ function liveHub() {
       Object.assign(ws as (typeof sockets)[number], { tags }),
     getWebSockets: (tag) =>
       sockets.filter((s) => !s.closed && (!tag || s.tags.includes(tag))),
-    setAlarm: () => {},
+    ensureAlarm: () => {},
   });
   const seats = new Map<string, (typeof sockets)[number]>();
   const connect = (page: Page, user: string) =>
@@ -1096,8 +1096,8 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
   );
   // 見ている画面からは進行役になれない。
   await viewer.getByRole("button", { name: "音声入力" }).click();
-  await expect(viewer.locator("#toast")).toContainText(
-    "Alice Example さんの画面が進行役です",
+  await expect(viewer.locator("#toast")).toHaveText(
+    "Alice Example さんの画面が進行役です。終わってから「音声入力」を押してください。",
   );
   await expect(viewer.locator("#voice-state")).toBeHidden();
 

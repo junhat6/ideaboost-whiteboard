@@ -43,8 +43,8 @@ class FakeState implements LiveState {
       .filter((s) => !s.ws.closed && (!tag || s.tags.includes(tag)))
       .map((s) => s.ws);
   }
-  setAlarm(at: number) {
-    this.alarmAt = at;
+  ensureAlarm(at: number) {
+    if (!this.alarmAt || this.alarmAt > at) this.alarmAt = at;
   }
 }
 function hub() {
@@ -150,6 +150,7 @@ test("進行役が止める・切れる・生存通知が途絶えると、他�
   assert.equal(c.last()?.t, "denied", "通知が続いていれば譲らない");
   assert.ok(state.alarmAt > 0);
   tick(HOST_TIMEOUT_MS);
+  state.alarmAt = 0; // 鳴った alarm は消える
   h.alarm();
   assert.deepEqual(c.last(), { t: "host", host: null });
   say(c, { t: "claim", phase: "bob" });
@@ -160,6 +161,65 @@ test("進行役が止める・切れる・生存通知が途絶えると、他�
   );
   say(a, { t: "phase", phase: "general" });
   assert.notDeepEqual(c.last(), { t: "phase", phase: "general" });
+});
+
+test("同じタブのつなぎ直しは古い席から名乗り直せる。別のタブ・別の人は断る", () => {
+  const { join, say } = hub();
+  const old = join("member:alice");
+  say(old, { t: "claim", phase: "bob", tab: "tab00001" });
+  const viewer = join("member:bob");
+  // 古い接続の close が DO に届く前に、同じタブが新しい接続で名乗る。
+  const again = join("member:alice");
+  say(again, { t: "claim", tab: "tab00002" });
+  assert.equal(again.last()?.t, "denied", "別のタブは断る");
+  const thief = join("member:bob");
+  say(thief, { t: "claim", tab: "tab00001" });
+  assert.equal(thief.last()?.t, "denied", "別の人は同じ印でも断る");
+  say(again, { t: "claim", tab: "tab00001" });
+  assert.deepEqual(viewer.last(), {
+    t: "host",
+    host: { id: again.last("hello")!.you, user: "member:alice", phase: "bob" },
+  });
+  // 古い席はもう進行役ではない（番も字幕も流せない）。
+  const n = viewer.inbox.length;
+  say(old, { t: "phase", phase: "carol" });
+  assert.equal(viewer.inbox.length, n);
+});
+
+test("alarm は一番早い進行役の期限に合わせ、別の日の生存通知で先へ延ばさない。流す回数と日付の範囲を絞る", () => {
+  const { h, state, join, say, tick } = hub();
+  const a = join("member:alice", "2026-12-03");
+  const b = join("member:bob", "2026-12-02");
+  const watcher = join("member:carol", "2026-12-02");
+  say(a, { t: "claim" });
+  say(b, { t: "claim" });
+  const first = state.alarmAt;
+  tick(10_000);
+  say(a, { t: "beat" }); // b は通知が途絶えた
+  assert.equal(state.alarmAt, first, "早い alarm を後ろへずらさない");
+  tick(HOST_TIMEOUT_MS);
+  state.alarmAt = 0;
+  h.alarm();
+  assert.deepEqual(watcher.last(), { t: "host", host: null });
+  assert.ok(state.alarmAt > 0, "残った進行役のために鳴らし直す");
+
+  const viewer = join("member:carol", "2026-12-03");
+  for (let i = 0; i < 30; i++)
+    say(a, { t: "caption", phase: "alice", lines: [String(i)], partial: "" });
+  assert.equal(
+    viewer.inbox.filter((m) => m.t === "caption").length,
+    20,
+    "1 秒に 20 回まで",
+  );
+
+  const far = (date: string) =>
+    h.accept(
+      new Request("https://x/api/daily/live?date=" + date, {
+        headers: { "x-verified-user-id": "member:alice", Upgrade: "websocket" },
+      }),
+    ).status;
+  assert.equal(far("9999-12-31"), 400);
+  assert.equal(far("2026-13-45"), 400);
 });
 
 test("記録の保存は、その日を開いている画面へ知らせる（並び・第一責任は全員へ）", () => {
