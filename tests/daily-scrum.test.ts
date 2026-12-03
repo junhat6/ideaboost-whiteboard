@@ -911,7 +911,23 @@ test("音声の進行: 名前の読みを login から作り、読点・ひら�
   // 発表の途中の「えーと、次に」「次。」「はい、次です」では進まない。
   for (const t of ["えーと、次に", "まあ次に。", "次。", "はい、次です。"])
     assert.equal(detectNext(t), null, t);
-  assert.deepEqual(detectNext("次いきます"), { next: true, before: "" });
+  assert.deepEqual(detectNext("じゃあ次いきます"), { next: true, before: "" });
+  assert.deepEqual(detectNext("はい。次。"), { next: true, before: "" });
+  // 前置きの無い「次いきます」は話題を次へ移す意味にもなるので進まない。
+  assert.equal(detectNext("えーと、次いきます"), null);
+  const rion = [
+    {
+      key: "rion0918",
+      names: callNames({ login: "rion0918", aliases: "りおん、リオン" }),
+    },
+  ];
+  for (const t of [
+    "次、リオン",
+    "じゃあ次、リオンさん",
+    "次はリオンさんで",
+    "次はりおんかな",
+  ])
+    assert.equal(detectPhase(t, rion), "rion0918", t);
   // 「次は」の後は名前で言い切ったときだけ（「次はこの機能」で kono さんに移らない）。
   const kono = [{ key: "kono", names: callNames({ login: "kono" }) }];
   assert.equal(detectPhase("次はこの機能を作ります", kono), null);
@@ -925,7 +941,7 @@ test("音声の進行: 名前の読みを login から作り、読点・ひら�
   );
 });
 
-test("既定の別名（secret）は、別名を保存していない名簿の人にだけ読むときに添え、保存はしない", async () => {
+test("既定の別名（secret）は settings に混ぜず defaultAliases として名簿の人の分だけ返す（保存しない）", async () => {
   const DAILY = {
     getByName: () => ({
       fetch: async () =>
@@ -942,22 +958,24 @@ test("既定の別名（secret）は、別名を保存していない名簿の�
     }),
   };
   const read = async (aliases?: string) =>
-    (
-      await (
-        await team().fetch(
-          new Request("https://board.example/api/daily"),
-          teamEnv({ DAILY, DAILY_MEMBER_ALIASES: aliases }),
-        )
-      ).json()
-    ).settings.members;
-  const members = await read(
+    await (
+      await team().fetch(
+        new Request("https://board.example/api/daily"),
+        teamEnv({ DAILY, DAILY_MEMBER_ALIASES: aliases }),
+      )
+    ).json();
+  const data = await read(
     JSON.stringify({ alice: "ありす、アリス", bob: "ボブ", mallory: "x" }),
   );
-  assert.equal(members.alice.aliases, "ありす、アリス");
-  // 画面で保存した別名が優先。名簿外は添えない。
-  assert.deepEqual(members.bob, { name: "Bob", aliases: "ぼぶ" });
-  assert.equal(members.mallory, undefined);
+  assert.deepEqual(data.defaultAliases, {
+    alice: "ありす、アリス",
+    bob: "ボブ",
+  });
+  // 保存した設定はそのまま（既定の別名を混ぜないので、並べ替えの保存で DO に書かれない）。
+  assert.deepEqual(data.settings.members, {
+    bob: { name: "Bob", aliases: "ぼぶ" },
+  });
   // 読めない値は無視する（閉じずに、login の読みで呼べるまま）。
   for (const bad of [undefined, "{", "[]", JSON.stringify({ alice: 1 })])
-    assert.equal((await read(bad)).alice, undefined);
+    assert.deepEqual((await read(bad)).defaultAliases, {});
 });

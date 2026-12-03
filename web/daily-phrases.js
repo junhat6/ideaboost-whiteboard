@@ -101,7 +101,7 @@ export function detectPhase(text, phases) {
       const name = kanaInsensitive(n.replace(/\s+/g, ""));
       // 「次は」の後は、名前で言い切ったときだけ（「次はこの機能を…」で「この」さんに移らない）。
       const re = new RegExp(
-        `(?:次は|つぎは)${name}(?:さん|くん|ちゃん|君)?(?=[。！？!?]|$|${ACTION})|${name}${ACTION}`,
+        `(?:次は?|つぎは?)${name}(?:さん|くん|ちゃん|君)?(?:で|かな|ね|です)?(?=[。！？!?]|$|${ACTION})|${name}${ACTION}`,
       );
       const m = t.match(re);
       // 文の後ろの方で呼ばれた人を選ぶ（「Aさんありがとうございます。次はBさんお願いします」）。
@@ -137,7 +137,9 @@ const NEXT_RE = new RegExp(
   `^(?:${FILLER}[、,]?)*(?:` +
     `(?:${LEAD}[、,]?)+(?:次|つぎ)` +
     `|(?:${LEAD}[、,]?)*(?:次|つぎ)の(?:人|方|かた)(?:へ|に)?${GO}?` +
-    `|(?:${LEAD}[、,]?)*(?:次|つぎ)(?:へ|に)?${GO}` +
+    `|(?:${LEAD}[、,]?)+(?:次|つぎ)(?:へ|に)?${GO}` +
+    // 進行の前置きが無いときは「次お願いします / どうぞ」だけ（「次いきます」は話題を次へ移す意味にもなる）。
+    `|(?:次|つぎ)(?:へ|に)?(?:お願いします|おねがいします|どうぞ)` +
     `)$`,
 );
 
@@ -155,6 +157,12 @@ export function detectNext(text) {
     if (!bare) continue;
     if (NEXT_RE.test(bare))
       return { next: true, before: parts.slice(0, i).join("") };
+    // 「はい。次。」のように、進行の前置きと「次」が別の文になったとき。
+    if (/^(?:次|つぎ)$/.test(bare) && i > 0) {
+      const lead = parts[i - 1].replace(/[\s。！？!?…、,]+/g, "");
+      if (new RegExp(`^${LEAD}$`).test(lead))
+        return { next: true, before: parts.slice(0, i - 1).join("") };
+    }
     return null;
   }
   return null;

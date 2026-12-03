@@ -63,7 +63,7 @@ export interface Env extends AuthConfig {
   DAILY_DEFAULT_ORDER?: string;
   /**
    * 音声で呼ぶときの既定の別名（secret。JSON で {login: "じゅん、ジュンイチ"}）。実名を含むのでリポジトリに置かない。
-   * 画面の「並び・呼び名」で別名を保存していない人にだけ使う（保存した別名が優先）。
+   * 読むときに defaultAliases として別に返し、画面は別名を保存していない人の呼び名の照合にだけ使う（保存しない）。
    */
   DAILY_MEMBER_ALIASES?: string;
   /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
@@ -456,6 +456,16 @@ export function createWorker(
                 !["tidy", "warm"].includes(mode as string)
               )
                 throw new AccessError(403, "service_token_read_only");
+              // service token の AI は 1 日 20 回まで（チームの 300 回の枠を使い切らせない）。数えられなければ閉じる。
+              let allowed = false;
+              try {
+                allowed = !!(await env.DAILY?.getByName(
+                  "engineer-first/idea-boost:daily-scrum",
+                ).reserve("ai-smoke", dailyJstDate(Date.now()), 20));
+              } catch {
+                allowed = false;
+              }
+              if (!allowed) throw new AccessError(429, "ai_daily_limit");
             }
           }
         }
@@ -882,18 +892,8 @@ export function createWorker(
           if (request.method !== "GET" || !response.ok) return secure(response);
           // 使える補助（AI・音声）は秘密の有無で決まる。画面はこれを見てボタンを出す（表示用。認可は各経路）。
           const data = (await response.json()) as Record<string, unknown>;
-          // 別名を保存していない人には既定の別名を添える（保存はしない。画面で保存すればそちらが優先）。
-          const defaults = dailyDefaultAliases(env, dailyRoster(env));
-          const settings = data.settings as
-            | { members?: Record<string, { name?: string; aliases?: string }> }
-            | undefined;
-          if (settings && Object.keys(defaults).length) {
-            const members = { ...(settings.members ?? {}) };
-            for (const [login, aliases] of Object.entries(defaults))
-              if (!members[login]?.aliases)
-                members[login] = { ...members[login], aliases };
-            data.settings = { ...settings, members };
-          }
+          // 既定の別名は settings に混ぜず別に返す（画面は呼び名の照合にだけ使い、保存しない。DO に実名を書かない）。
+          data.defaultAliases = dailyDefaultAliases(env, dailyRoster(env));
           return secure(
             Response.json({ ...data, features: dailyFeatures(env) }),
           );
