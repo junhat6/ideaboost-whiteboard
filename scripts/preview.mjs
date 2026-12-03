@@ -31,6 +31,8 @@ const allowed = new Map([
   ["/daily-phrases.js", "daily-phrases.js"],
   ["/daily-pcm-worklet.js", "daily-pcm-worklet.js"],
   ["/daily.css", "daily.css"],
+  ["/daily-sprint.js", "daily-sprint.js"],
+  ["/daily-sprint.css", "daily-sprint.css"],
 ]);
 // 付箋の棚の見本。本番の Worker は sample を返さない（無効なら 404 で棚を隠す）。
 const sampleNote = (text, i, extra = {}) => ({

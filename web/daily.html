@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Idea Boost — デイリースクラム</title>
     <link rel="stylesheet" href="daily.css" />
+    <link rel="stylesheet" href="daily-sprint.css" />
   </head>
   <body>
     <header class="daily-head">
@@ -24,6 +25,24 @@
         <button id="date-today" type="button">今日</button>
         <span id="date-note" class="date-note"></span>
       </nav>
+      <div id="sprint-status" class="sprint-status" hidden>
+        <button
+          id="sprint-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="sprint-panel"
+          aria-keyshortcuts="G"
+        >
+          <span id="sprint-label" class="sprint-label"></span
+          ><span id="sprint-pace" class="sprint-pace"></span>
+        </button>
+        <section
+          id="sprint-panel"
+          class="sprint-panel"
+          aria-labelledby="sprint-panel-title"
+          hidden
+        ></section>
+      </div>
       <div class="head-actions">
         <span id="voice-state" class="voice-state" hidden></span>
         <span
@@ -82,5 +101,6 @@
     <div id="problem" class="problem" role="alert" hidden></div>
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     <script type="module" src="daily.js"></script>
+    <script type="module" src="daily-sprint.js"></script>
   </body>
 </html>
