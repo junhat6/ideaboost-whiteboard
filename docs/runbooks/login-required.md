@@ -249,7 +249,7 @@ Worker が既に行っていること（設定は不要）:
 - `/mcp` も他の経路と同じく Access の JWT（`Cf-Access-Jwt-Assertion`）と許可一覧で認証する。public-temporary では 404
 - `/mcp` だけは POST の Origin 一致を求めない。代わりに `Content-Type: application/json` と MCP の `Accept`（`application/json` と `text/event-stream`）を必須にし、CORS を許可しない。他サイトの Origin が付いていれば 403
 - MCP 経由の書き込みは、利用者ごとに `MCP_LIMITER` を通す。binding が無ければ書き込みを閉じる
-- 道具は `notes_list`・`note_suggest`・`note_attach`・`note_propose`・`board_pbis`・`board_tasks`・`board_comments`・`board_sprint`・`board_daily`（この 5 つは読むだけ）の 9 つだけ。採否・削除の道具は無い
+- 道具は `notes_list`・`note_suggest`・`note_attach`・`note_propose`・`board_pbis`・`board_tasks`・`board_comments`・`board_sprint`・`board_daily`・`board_review`（この 6 つは読むだけ）の 10 個だけ。採否・削除の道具は無い
 
 ### 8.1 第一候補: Access の managed OAuth
 
@@ -419,7 +419,7 @@ managed OAuth を有効にする前に、Access のトークンを付けた要�
 ```sh
 D=https://<dev host>
 
-# 1. 道具の一覧が 9 つ（notes_list・note_suggest・note_attach・note_propose・board_pbis・board_tasks・board_comments・board_sprint・board_daily）
+# 1. 道具の一覧が 10 個（notes_list・note_suggest・note_attach・note_propose・board_pbis・board_tasks・board_comments・board_sprint・board_daily・board_review）
 cloudflared access curl "$D/mcp" -X POST \
   -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'

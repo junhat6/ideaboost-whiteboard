@@ -524,6 +524,32 @@ kbd {
   color: var(--muted);
   font-size: 12px;
 }
+/* 前日の予定の持ち越し（#288）。みんなのやること（T）の札と同じ黄色: 続いていることに気付ける程度にし、赤ほど責めない。 */
+.plan .carry-count {
+  padding: 0 8px;
+  border: 1px solid var(--status-yellow);
+  border-radius: 999px;
+  color: var(--status-yellow);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* その後出てこない項目: 消さずに薄く残す（進行役が「あれはどうなった？」と聞くきっかけ）。 */
+.carry-dropped {
+  margin-top: 6px;
+  color: var(--muted);
+}
+.plan-links .carry-dropped h3 {
+  margin: 0 0 2px;
+  font-size: 12px;
+}
+.carry-dropped ul {
+  margin: 0;
+  padding: 0 0 0 18px;
+  list-style: circle;
+  line-height: 1.5;
+}
 .lower {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);

@@ -285,6 +285,23 @@ async function routeMcp(
           }
         : {}),
     },
+    // board_review の読み取り（#303）。画面のレビュー用まとめと同じ GET /api/review-notes を観測 DO から読む（同じ有効化の条件）。
+    // DO は読むたびに公開範囲を確かめる。範囲（今の Sprint と直近の終わった Sprint）は board_review が先に絞る。書き込みの経路は渡さない。
+    ...(env.HISTORY && env.ESTIMATE_HOURS_READ_ENABLED === "true"
+      ? {
+          review: (milestone: number) => {
+            const url = new URL("/api/review-notes", request.url);
+            url.searchParams.set("milestone", String(milestone));
+            return env
+              .HISTORY!.getByName("engineer-first/idea-boost:observations-v1")
+              .fetch(
+                new Request(url, {
+                  headers: { "x-verified-user-id": user.id },
+                }),
+              );
+          },
+        }
+      : {}),
     // board_daily の読み取り（#270）。画面と同じデイリーの記録の DO の GET を、名簿を付けて読む。
     // /mcp はチームモード（ログイン必須）でだけ開くので、公開モードで /daily を 404 にする境界と同じ範囲になる。書き込みの経路は渡さない。
     ...(env.DAILY
