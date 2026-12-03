@@ -242,6 +242,26 @@ async function routeMcp(
           }
         : {}),
     },
+    // board_daily の読み取り（#270）。画面と同じデイリーの記録の DO の GET を、名簿を付けて読む。
+    // /mcp はチームモード（ログイン必須）でだけ開くので、公開モードで /daily を 404 にする境界と同じ範囲になる。書き込みの経路は渡さない。
+    ...(env.DAILY
+      ? {
+          daily: (date: string) => {
+            const url = new URL("/api/daily", request.url);
+            url.searchParams.set("date", date);
+            return env
+              .DAILY!.getByName("engineer-first/idea-boost:daily-scrum")
+              .fetch(
+                new Request(url, {
+                  headers: {
+                    "x-verified-user-id": user.id,
+                    "x-daily-roster": dailyRoster(env).join(","),
+                  },
+                }),
+              );
+          },
+        }
+      : {}),
   });
   // SDK が何を付けても、CORS の許可はブラウザへ返さない。
   const headers = new Headers(response.headers);
