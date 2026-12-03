@@ -48,8 +48,9 @@ interface RequestRecord {
 }
 
 // ai: AI の回数、ai-neurons: デイリーが使う Workers AI の見積り neurons、voice: 音声の一時トークンの回数。
-export type DailyQuotaKind = "ai" | "voice" | "ai-neurons";
-const QUOTA_KINDS: DailyQuotaKind[] = ["ai", "voice", "ai-neurons"];
+// ai-smoke: 本番確認の service token の AI の回数（漏れてもデイリーの枠を使い切れないように）。
+export type DailyQuotaKind = "ai" | "voice" | "ai-neurons" | "ai-smoke";
+const QUOTA_KINDS: DailyQuotaKind[] = ["ai", "voice", "ai-neurons", "ai-smoke"];
 export const FIELD_MAX = 2000;
 export const MEMO_MAX = 2000;
 export const MEMOS_PER_PHASE_MAX = 50;

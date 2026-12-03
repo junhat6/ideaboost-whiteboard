@@ -7,6 +7,7 @@
     <title>Idea Boost — デイリースクラム</title>
     <link rel="stylesheet" href="daily.css" />
     <link rel="stylesheet" href="daily-sprint.css" />
+    <link rel="stylesheet" href="daily-clock.css" />
   </head>
   <body>
     <header class="daily-head">
@@ -61,6 +62,32 @@
     <main class="daily-main">
       <nav id="days" class="days" aria-label="直近 1 週間の日付"></nav>
       <nav class="rail" aria-label="進行">
+        <section
+          id="daily-clock"
+          class="daily-clock"
+          aria-label="デイリーの時間"
+          hidden
+        >
+          <div id="clock-display" class="clock-display" role="timer" hidden>
+            <span class="clock-caption">デイリー</span
+            ><b class="clock-total">0:00</b
+            ><span class="clock-limit">/ 15分</span
+            ><span class="clock-over">超過</span
+            ><span class="clock-lap" hidden
+              ><span class="clock-speaker"></span
+              ><b class="clock-lap-time"></b></span
+            ><span class="clock-round" hidden></span>
+          </div>
+          <button
+            id="clock-toggle"
+            type="button"
+            aria-pressed="false"
+            aria-keyshortcuts="D"
+          >
+            時間を計る
+          </button>
+          <p id="clock-note" class="clock-note" role="status" hidden></p>
+        </section>
         <ol id="phases" class="phases"></ol>
         <div class="rail-foot">
           <button id="phase-next" type="button" aria-keyshortcuts="ArrowDown J">
@@ -88,5 +115,6 @@
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     <script type="module" src="daily.js"></script>
     <script type="module" src="daily-sprint.js"></script>
+    <script type="module" src="daily-clock.js"></script>
   </body>
 </html>

@@ -87,7 +87,8 @@ Cloudflare OAuthとGitHub sudo本人確認は完了。指定アカウントだ�
   - `npx wrangler secret put GEMINI_API_KEY --name ideaboost-whiteboard`（Google AI Studio で、Google AI Pro のクレジットが付いた＝請求先のあるプロジェクトのキーを発行する。無料枠のキーだと入力が Google の改善に使われうる）
   - `npx wrangler secret put ELEVENLABS_API_KEY --name ideaboost-whiteboard`（ElevenLabs の API キー。権限は Speech to Text だけにしてよい）
 - secret は置いた直後から効く（deploy は要らない）。外すときは `npx wrangler secret delete <名前> --name ideaboost-whiteboard`。外すと画面のボタンが消え、API は 404。
-- 1 日の上限: AI 120 回・音声のトークン 40 回（チーム全体、DO で数える）。音声は 1 回 30 分で自動で止まる。
+- 音声で呼ぶ既定の別名は secret `DAILY_MEMBER_ALIASES`（JSON。`{"login": "別名、別名"}`、各 120 字まで）。実名を含むのでリポジトリ・Issue に書かない。画面の「並び・呼び名」で保存した別名が優先する。
+- 1 日の上限: AI 300 回・デイリーの見積り 4,000 neurons・音声のトークン 40 回（チーム全体、DO で数える）。音声は 1 回 30 分で自動で止まる。
 - 記録の保存期間は 180 日。確認は読み取りだけで行う: チームモードで `/daily` を開き、自分の行に試しの文を書いて消す（実 Issue には書かない）。
 - 本番の動作確認（service token、記録は読まない・GitHub へは書かない）:
   1. `npx wrangler secret put DAILY_SERVICE_SMOKE --name ideaboost-whiteboard` に標準入力で `true`。この間だけ CI の service token が `GET /api/daily/features`・`POST /api/daily/voice-token`・`POST /api/daily/ai`（作り物の発言だけを送る）・`GET /api/daily/activity` を呼べる。記録（`/api/daily`）は secret があっても 403。

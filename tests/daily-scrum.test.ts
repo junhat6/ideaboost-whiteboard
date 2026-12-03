@@ -691,11 +691,18 @@ test("本番確認の secret がある間だけ、service token は補助の表�
     async () => null,
     async () => Response.json({ ok: true }),
   );
-  const call = (env: object, path: string, method = "GET") =>
+  const tidy = JSON.stringify({ mode: "tidy", transcript: "作り物の発言" });
+  const call = (
+    env: object,
+    path: string,
+    method = "GET",
+    body = path === "/api/daily/ai" ? tidy : undefined,
+  ) =>
     service.fetch(
       new Request("https://board.example" + path, {
         method,
         headers: { Origin: "https://board.example" },
+        body: method === "POST" ? body : undefined,
       }),
       teamEnv({ DAILY, ELEVENLABS_API_KEY: "x", ...env }),
     );
@@ -724,6 +731,29 @@ test("本番確認の secret がある間だけ、service token は補助の表�
       403,
       `${method} ${path}`,
     );
+  // AI は整えと温めだけで、本文は短いものだけ（汎用の AI の中継にさせない）。
+  for (const body of [
+    JSON.stringify({ mode: "sort", transcript: "x" }),
+    JSON.stringify({ mode: "suggest" }),
+    JSON.stringify({ mode: "tidy", transcript: "あ".repeat(4001) }),
+    "{",
+  ])
+    assert.equal(
+      (await call(smoke, "/api/daily/ai", "POST", body)).status,
+      403,
+      body.slice(0, 30),
+    );
+  assert.equal(
+    (
+      await call(
+        smoke,
+        "/api/daily/ai",
+        "POST",
+        JSON.stringify({ mode: "warm" }),
+      )
+    ).status,
+    200,
+  );
   assert.equal(seen.length, 0);
   for (const [path, method] of allowed)
     assert.equal((await call(smoke, path, method)).status, 200, path);
@@ -878,8 +908,74 @@ test("音声の進行: 名前の読みを login から作り、読点・ひら�
   // 発表の中の「次は〜」や、途中にある「次」では進まない。
   assert.equal(detectNext("次は台本を作ります。"), null);
   assert.equal(detectNext("じゃあ次。今日やることは発表です。"), null);
+  // 発表の途中の「えーと、次に」「次。」「はい、次です」では進まない。
+  for (const t of ["えーと、次に", "まあ次に。", "次。", "はい、次です。"])
+    assert.equal(detectNext(t), null, t);
+  assert.deepEqual(detectNext("じゃあ次いきます"), { next: true, before: "" });
+  assert.deepEqual(detectNext("はい。次。"), { next: true, before: "" });
+  // 前置きの無い「次いきます」は話題を次へ移す意味にもなるので進まない。
+  assert.equal(detectNext("えーと、次いきます"), null);
+  const rion = [
+    {
+      key: "rion0918",
+      names: callNames({ login: "rion0918", aliases: "りおん、リオン" }),
+    },
+  ];
+  for (const t of [
+    "次、リオン",
+    "じゃあ次、リオンさん",
+    "次はリオンさんで",
+    "次はりおんかな",
+  ])
+    assert.equal(detectPhase(t, rion), "rion0918", t);
+  // 「次は」の後は名前で言い切ったときだけ（「次はこの機能」で kono さんに移らない）。
+  const kono = [{ key: "kono", names: callNames({ login: "kono" }) }];
+  assert.equal(detectPhase("次はこの機能を作ります", kono), null);
+  assert.equal(detectPhase("次は、この。", kono), "kono");
+  // 予備の言いよどみ消しは語の一部を消さない。
+  assert.equal(stripFillers("まあまあ進みました"), "まあまあ進みました");
+  assert.equal(stripFillers("あーるを直した"), "あーるを直した");
   assert.equal(
     stripFillers("えーっと、昨日はログインを直しました"),
     "昨日はログインを直しました",
   );
+});
+
+test("既定の別名（secret）は settings に混ぜず defaultAliases として名簿の人の分だけ返す（保存しない）", async () => {
+  const DAILY = {
+    getByName: () => ({
+      fetch: async () =>
+        Response.json({
+          ok: true,
+          day: {},
+          settings: {
+            rev: 1,
+            order: [],
+            members: { bob: { name: "Bob", aliases: "ぼぶ" } },
+          },
+        }),
+      reserve: async () => true,
+    }),
+  };
+  const read = async (aliases?: string) =>
+    await (
+      await team().fetch(
+        new Request("https://board.example/api/daily"),
+        teamEnv({ DAILY, DAILY_MEMBER_ALIASES: aliases }),
+      )
+    ).json();
+  const data = await read(
+    JSON.stringify({ alice: "ありす、アリス", bob: "ボブ", mallory: "x" }),
+  );
+  assert.deepEqual(data.defaultAliases, {
+    alice: "ありす、アリス",
+    bob: "ボブ",
+  });
+  // 保存した設定はそのまま（既定の別名を混ぜないので、並べ替えの保存で DO に書かれない）。
+  assert.deepEqual(data.settings.members, {
+    bob: { name: "Bob", aliases: "ぼぶ" },
+  });
+  // 読めない値は無視する（閉じずに、login の読みで呼べるまま）。
+  for (const bad of [undefined, "{", "[]", JSON.stringify({ alice: 1 })])
+    assert.deepEqual((await read(bad)).defaultAliases, {});
 });

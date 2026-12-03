@@ -61,6 +61,11 @@ export interface Env extends AuthConfig {
   DAILY?: DurableObjectNamespace<import("./entry").DailyScrumCoordinator>;
   /** デイリーの既定の並び（login のカンマ区切り）。画面で並べ替えた順が優先する。 */
   DAILY_DEFAULT_ORDER?: string;
+  /**
+   * 音声で呼ぶときの既定の別名（secret。JSON で {login: "じゅん、ジュンイチ"}）。実名を含むのでリポジトリに置かない。
+   * 読むときに defaultAliases として別に返し、画面は別名を保存していない人の呼び名の照合にだけ使う（保存しない）。
+   */
+  DAILY_MEMBER_ALIASES?: string;
   /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
   GEMINI_API_KEY?: string;
   /** ElevenLabs の API キー（secret）。Worker の外へ出さず、音声認識の一時トークンだけを発行する。無ければ音声は閉じる。 */
@@ -78,6 +83,25 @@ export function dailyFeatures(env: Env) {
       !!env.GITHUB_INSTALLATION_ID &&
       !!env.GITHUB_APP_PRIVATE_KEY,
   };
+}
+
+/** 既定の別名を、名簿の人・文字列・120 字までに絞って読む。読めなければ空（画面は login の読みで呼べる）。 */
+export function dailyDefaultAliases(env: Env, roster: string[]) {
+  const out: Record<string, string> = {};
+  if (!env.DAILY_MEMBER_ALIASES) return out;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(env.DAILY_MEMBER_ALIASES);
+  } catch {
+    return out;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const login of roster) {
+    const v = (raw as Record<string, unknown>)[login];
+    if (typeof v === "string" && v.trim() && [...v].length <= 120)
+      out[login] = v.trim();
+  }
+  return out;
 }
 
 export function dailyRoster(env: Env) {
@@ -418,6 +442,31 @@ export function createWorker(
                 (request.method !== "GET" && request.method !== "HEAD"))
             )
               throw new AccessError(403, "service_token_read_only");
+            // AI は整え（作り物の短い発言）と温めだけ。汎用の AI の中継にさせない。
+            if (dailySmoke && url.pathname === "/api/daily/ai") {
+              const raw = await request.clone().text();
+              let mode: unknown;
+              try {
+                mode = (JSON.parse(raw) as { mode?: unknown })?.mode;
+              } catch {
+                mode = undefined;
+              }
+              if (
+                raw.length > 4000 ||
+                !["tidy", "warm"].includes(mode as string)
+              )
+                throw new AccessError(403, "service_token_read_only");
+              // service token の AI は 1 日 20 回まで（チームの 300 回の枠を使い切らせない）。数えられなければ閉じる。
+              let allowed = false;
+              try {
+                allowed = !!(await env.DAILY?.getByName(
+                  "engineer-first/idea-boost:daily-scrum",
+                ).reserve("ai-smoke", dailyJstDate(Date.now()), 20));
+              } catch {
+                allowed = false;
+              }
+              if (!allowed) throw new AccessError(429, "ai_daily_limit");
+            }
           }
         }
         if (new URL(request.url).pathname === "/mcp")
@@ -843,6 +892,8 @@ export function createWorker(
           if (request.method !== "GET" || !response.ok) return secure(response);
           // 使える補助（AI・音声）は秘密の有無で決まる。画面はこれを見てボタンを出す（表示用。認可は各経路）。
           const data = (await response.json()) as Record<string, unknown>;
+          // 既定の別名は settings に混ぜず別に返す（画面は呼び名の照合にだけ使い、保存しない。DO に実名を書かない）。
+          data.defaultAliases = dailyDefaultAliases(env, dailyRoster(env));
           return secure(
             Response.json({ ...data, features: dailyFeatures(env) }),
           );

@@ -923,12 +923,20 @@ kbd {
   color: var(--ink);
 }
 .caption-note {
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   margin: 4px 0 0;
   font-size: 12px;
 }
 .tidy-state {
   color: var(--muted);
   font-size: 13px;
+}
+.tidy-state.slow {
+  color: var(--status-yellow);
 }
 .tidy-state.error {
   color: var(--error);

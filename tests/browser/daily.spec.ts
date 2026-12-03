@@ -583,10 +583,10 @@ test("音声: 生の文字は字幕に流すだけで、欄には AI が番の�
   );
   await expect(page.locator(".save-state")).toHaveText("保存済み");
   const tidy = aiCalls.filter((c) => c.mode === "tidy");
-  // 2 回目は番の発言全体と、今の欄（前に整えた結果）を送る。
+  // 2 回目も番の発言全体を送り、前に AI が作った内容は送らない（毎回作り直す）。
   expect(tidy.at(-1)).toMatchObject({
     name: "Alice Example",
-    yesterday: "企画書の修正",
+    yesterday: "",
     plan: "#12 ログイン画面を直す\n発表資料を作る",
   });
   expect(String(tidy.at(-1)!.transcript).split("\n")).toHaveLength(3);
@@ -658,7 +658,7 @@ test("音声: AI が使えないときは、言いよどみを消して前置き
   expect(posts.at(-1)).toMatchObject({ op: "entry", login: "alice" });
 });
 
-test("AI が止まったら欄はそのままにして理由を示し、自動では呼び直さない", async ({
+test("AI が止まったら理由を示し、その日は自動では呼び直さない", async ({
   page,
 }) => {
   await fakeVoice(page);
@@ -678,8 +678,204 @@ test("AI が止まったら欄はそのままにして理由を示し、自動�
   await expect(page.locator(".tidy-state")).toBeVisible();
   await say("committed_transcript", "今日は台本です");
   await page.waitForTimeout(3500);
-  expect(aiCalls).toHaveLength(1);
-  await expect(page.locator("#f-yesterday")).toHaveValue("");
+  expect(aiCalls.filter((c) => c.mode === "tidy")).toHaveLength(1);
+});
+
+test("AI の整えが遅いときは、欄を前の内容のまま残し、字幕は流し続け、遅れていると示す", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  server(page, {
+    features: { ai: true, voice: true, github: false },
+    entries: {
+      alice: {
+        yesterday: "前の内容",
+        today: "",
+        blockers: "",
+        absent: false,
+        rev: 1,
+        by: "",
+        at: 0,
+      },
+    },
+    ai: async (body) => {
+      if (body.mode !== "tidy") return undefined;
+      await held;
+      return {
+        json: {
+          ok: true,
+          mode: "tidy",
+          result: { yesterday: "企画書の修正", today: "", blockers: "" },
+        },
+      };
+    },
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = sayer(page);
+  await say("committed_transcript", "昨日は企画書を直しました");
+  await expect(page.locator(".tidy-state")).toHaveText("AI が整えています…");
+  await expect(page.locator(".tidy-state.slow")).toContainText(
+    "欄は前の内容のまま",
+    { timeout: 12000 },
+  );
+  await expect(page.locator("#f-yesterday")).toHaveValue("前の内容");
+  await say("committed_transcript", "今日は台本を書きます");
+  await expect(page.locator(".caption-text")).toContainText("台本を書きます");
+  release();
+  await expect(page.locator("#f-yesterday")).toHaveValue("企画書の修正");
+  await expect(page.locator(".tidy-state.slow")).toHaveCount(0);
+});
+
+test("人が直した欄は AI の結果で置き換えず、前の AI の結果は送らず、人の内容だけを残す内容として送る", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  const { aiCalls } = server(page, {
+    features: { ai: true, voice: true, github: false },
+    ai: (body) =>
+      body.mode === "tidy"
+        ? {
+            json: {
+              ok: true,
+              mode: "tidy",
+              result: {
+                yesterday: "AI の昨日",
+                today: "AI の今日",
+                blockers: "",
+              },
+            },
+          }
+        : undefined,
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = sayer(page);
+  await say("committed_transcript", "昨日は企画書を直しました");
+  await expect(page.locator("#f-today")).toHaveValue("AI の今日");
+  // 人が今日の欄を直し、欄から離れる。
+  await page.locator("#f-today").fill("人が直した今日");
+  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  await say("committed_transcript", "今日は台本です");
+  await expect
+    .poll(() => aiCalls.filter((c) => c.mode === "tidy").length, {
+      timeout: 12000,
+    })
+    .toBe(2);
+  const second = aiCalls.filter((c) => c.mode === "tidy")[1];
+  // 前に AI が作った昨日は送らず、人が直した今日だけを残す内容として送る。
+  expect(second).toMatchObject({ yesterday: "", today: "人が直した今日" });
+  await page.waitForTimeout(300);
+  await expect(page.locator("#f-today")).toHaveValue("人が直した今日");
+  await expect(page.locator("#f-yesterday")).toHaveValue("AI の昨日");
+});
+
+test("「聞こえた言葉を消す」の後も、それまでに整えた欄は残す内容として送り、消さない", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  const { aiCalls } = server(page, {
+    features: { ai: true, voice: true, github: false },
+    ai: (body) =>
+      body.mode === "tidy"
+        ? {
+            json: {
+              ok: true,
+              mode: "tidy",
+              result: String(body.transcript).includes("台本")
+                ? { yesterday: "", today: "台本", blockers: "" }
+                : { yesterday: "企画書の修正", today: "", blockers: "" },
+            },
+          }
+        : undefined,
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = sayer(page);
+  await say("committed_transcript", "昨日は企画書を直しました");
+  await expect(page.locator("#f-yesterday")).toHaveValue("企画書の修正");
+  await page.getByRole("button", { name: "聞こえた言葉を消す" }).click();
+  await say("committed_transcript", "今日は台本です");
+  await expect
+    .poll(() => aiCalls.filter((c) => c.mode === "tidy").length, {
+      timeout: 12000,
+    })
+    .toBe(2);
+  expect(aiCalls.filter((c) => c.mode === "tidy")[1]).toMatchObject({
+    transcript: "今日は台本です",
+    yesterday: "企画書の修正",
+  });
+  await expect(page.locator("#f-today")).toHaveValue("台本");
+  await expect(page.locator("#f-yesterday")).toHaveValue("企画書の修正");
+});
+
+test("音声で移った後の「元に戻す」は、移った後の発言を元の人へ返し、移った先の欄を戻す", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  const { aiCalls } = server(page, {
+    features: { ai: true, voice: true, github: false },
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = sayer(page);
+  // 呼んだ文より前は、話していた人の発言として残る。
+  await say(
+    "committed_transcript",
+    "昨日は API を直しました。次はbobさんお願いします",
+  );
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  await say("committed_transcript", "今日は台本を書きます");
+  await page
+    .locator("#toast")
+    .getByRole("button", { name: "元に戻す" })
+    .click();
+  await expect(page.locator("#stage-title")).toHaveText("Alice Example");
+  await expect(page.locator(".caption-text")).toContainText(
+    "今日は台本を書きます",
+  );
+  await expect
+    .poll(
+      () =>
+        aiCalls
+          .filter((c) => c.mode === "tidy" && c.name === "Alice Example")
+          .at(-1)?.transcript,
+      { timeout: 12000 },
+    )
+    .toBe("昨日は API を直しました。\n今日は台本を書きます");
+  await page.locator('#phases [data-phase="bob"]').click();
+  await expect(page.locator("#f-today")).toHaveValue("");
+});
+
+test("AI が止まった後の発言は、予備の振り分けで欄に入れて落とさない", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  server(page, {
+    features: { ai: true, voice: true, github: false },
+    ai: () => ({ status: 429, json: { ok: false, error: "ai_daily_limit" } }),
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = sayer(page);
+  await say("committed_transcript", "昨日は企画書を直しました");
+  await expect(page.locator(".tidy-state.error")).toBeVisible();
+  // 止まる原因になった呼び出しが運んでいた発言も、予備の振り分けで欄に入る。
+  await expect(page.locator("#f-yesterday")).toHaveValue("企画書を直しました");
+  await say("committed_transcript", "今日やることは台本を書きます");
+  await expect(page.locator("#f-today")).toHaveValue("台本を書きます");
 });
 
 test("人を順に移るだけで、話していない人には AI を呼ばない", async ({
@@ -706,7 +902,9 @@ test("人を順に移るだけで、話していない人には AI を呼ばな�
   await page.getByRole("button", { name: /次へ/ }).click();
   await page.getByRole("button", { name: /次へ/ }).click();
   await page.waitForTimeout(3000);
-  expect(aiCalls).toHaveLength(0);
+  expect(aiCalls.filter((c) => c.mode === "tidy")).toHaveLength(0);
+  // 今日の画面を開いたときに 1 回だけ温める（発言は送らない）。
+  expect(aiCalls).toEqual([{ mode: "warm" }]);
 });
 
 test("第一責任は人ごとに直せて、直近 1 週間の日付のバーから日を選べる", async ({
