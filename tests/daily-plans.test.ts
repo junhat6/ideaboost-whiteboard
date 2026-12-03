@@ -6,6 +6,7 @@ import {
   carryover,
   planLines,
   samePlan,
+  touchesPlan,
   PLAN_ITEMS_MAX,
 } from "../web/daily-plans.js";
 
@@ -103,6 +104,7 @@ test("項目は箇条書きの印を外した行。言い方・#番号が同じ�
         { text: "会場を予約する", refs: [], count: 1, since: "2026-12-03" },
       ],
       more: 0,
+      dropped: null,
     },
     // 欠席の日は飛ばし、最後に言った日の内容を出す。
     {
@@ -112,8 +114,9 @@ test("項目は箇条書きの印を外した行。言い方・#番号が同じ�
         { text: "テストを書く", refs: [], count: 1, since: "2026-11-30" },
       ],
       more: 0,
+      dropped: null,
     },
-    { login: "carol", date: null, items: [], more: 0 },
+    { login: "carol", date: null, items: [], more: 0, dropped: null },
   ]);
   const long = carryover(
     [
@@ -133,6 +136,54 @@ test("項目は箇条書きの印を外した行。言い方・#番号が同じ�
   )[0];
   assert.equal(long.items.length, PLAN_ITEMS_MAX);
   assert.equal(long.more, 3);
+});
+
+test("前の記入で言った項目のうち、今日やることにも昨日やったことにも出てこないものを dropped に残す", () => {
+  const [alice] = carryover(
+    [
+      {
+        date: "2026-12-03",
+        entries: {
+          alice: {
+            // 言い方を変えて続けている項目・終わったと言った項目は外す。
+            yesterday: "ログインを直した\n#20 のレビューを返した",
+            today: "発表資料を作って共有する",
+          },
+        },
+      },
+      {
+        date: "2026-12-02",
+        entries: {
+          alice: {
+            today:
+              "ログインを直す\n#20 レビュー\n発表資料を作る\n会場を予約する\n#31 を調べる",
+          },
+        },
+      },
+      {
+        date: "2026-12-01",
+        entries: { alice: { today: "古い項目は比べない" } },
+      },
+    ],
+    ["alice"],
+  );
+  assert.deepEqual(alice.dropped, {
+    date: "2026-12-02",
+    items: [
+      { text: "会場を予約する", refs: [] },
+      { text: "#31 を調べる", refs: [31] },
+    ],
+  });
+  assert.equal(touchesPlan("#12 ログイン", "#13 ログインを直した"), false);
+  assert.equal(touchesPlan("資料", "資料を読んだ"), false);
+  // 前の記入が無い人・全部に触れた人は null。
+  assert.equal(
+    carryover(
+      [{ date: "2026-12-03", entries: { alice: { today: "a" } } }],
+      ["alice"],
+    )[0].dropped,
+    null,
+  );
 });
 
 test("view=plans は開いている日以前の記録だけを読み、並び順で返す。ほかの query は断る", async () => {
@@ -172,6 +223,7 @@ test("view=plans は開いている日以前の記録だけを読み、並び順
     date: "2026-12-02",
     items: [{ text: "資料を作る", refs: [], count: 2, since: "2026-12-01" }],
     more: 0,
+    dropped: null,
   });
   const todayView = await (await s.fetch(read("?view=plans"))).json();
   assert.equal(todayView.plans[0].items[0].count, 3);

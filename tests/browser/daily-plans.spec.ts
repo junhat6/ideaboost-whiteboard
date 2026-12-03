@@ -38,6 +38,10 @@ function daily(page: Page) {
                 },
               ],
               more: 0,
+              dropped: {
+                date: "2026-12-02",
+                items: [{ text: "#31 を調べる", refs: [31] }],
+              },
             },
             {
               login: "bob",
@@ -110,7 +114,12 @@ test("T でみんなのやることを開き、続けて言っている項目に
   await expect(alice.locator("li").nth(1).locator(".plans-count")).toHaveCount(
     0,
   );
+  // 前に言ったのに、その後の話に出てこない項目は、日付を添えて薄く残す。
+  const dropped = alice.locator(".plans-dropped");
+  await expect(dropped).toContainText("12/2 に言って、その後出てこない");
+  await expect(dropped.getByRole("link", { name: "#31" })).toBeVisible();
   const bob = panel.locator('[data-login="bob"]');
+  await expect(bob.locator(".plans-dropped")).toHaveCount(0);
   await expect(bob).toContainText("Bob B");
   await expect(bob).toContainText("12/2 に言ったこと");
   await page.keyboard.press("Escape");

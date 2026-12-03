@@ -52,11 +52,37 @@ export function samePlan(a, b) {
   return short.length >= CONTAIN_MIN && long.includes(short);
 }
 
+const bigrams = (key) => {
+  const out = new Set();
+  for (let i = 0; i + 1 < key.length; i++) out.add(key.slice(i, i + 2));
+  return out;
+};
+
+/**
+ * 「昨日やったこと」や言い換えた行で、その項目に触れているか。samePlan より緩く、言い方の揺れ（「直す」と「直した」など）を
+ * 2 文字ずつの重なり（Dice 係数 0.5 以上）で拾う。番号が両方にあるときは番号だけで決める。
+ * 持ち越しの数え方には使わず、「その後出てこない」から外すときだけ使う（取りこぼしても項目が残るだけの側に倒す）。
+ */
+export function touchesPlan(item, line) {
+  if (samePlan(item, line)) return true;
+  const ra = planRefs(item),
+    rb = planRefs(line);
+  if (ra.length && rb.length) return false;
+  const a = bigrams(planKey(item)),
+    b = bigrams(planKey(line));
+  if (a.size < 3 || b.size < 3) return false;
+  let both = 0;
+  for (const g of a) if (b.has(g)) both++;
+  return (2 * both) / (a.size + b.size) >= 0.5;
+}
+
 /**
  * 人ごとの最後の「今日やること」と、各項目が何回続いているか。
- * @param {Array<{date: string, entries: Record<string, {today?: string, absent?: boolean}>}>} days 記録の日（新しい順、基準日以前）
+ * dropped は、1 つ前の記入で言った項目のうち、最後の記入の「今日やること」にも「昨日やったこと」にも出てこないもの
+ * （終わったとも続けるとも言わずに消えた項目。#288 の「触れていない」）。「昨日やったこと」に出てくる項目は終わったとみなして出さない。
+ * @param {Array<{date: string, entries: Record<string, {today?: string, yesterday?: string, absent?: boolean}>}>} days 記録の日（新しい順、基準日以前）
  * @param {string[]} roster 並び順の名簿
- * @returns {Array<{login: string, date: string|null, items: Array<{text: string, refs: number[], count: number, since: string}>, more: number}>}
+ * @returns {Array<{login: string, date: string|null, items: Array<{text: string, refs: number[], count: number, since: string}>, more: number, dropped: {date: string, items: Array<{text: string, refs: number[]}>} | null}>}
  */
 export function carryover(days, roster) {
   return roster.map((login) => {
@@ -66,10 +92,11 @@ export function carryover(days, roster) {
       if (!e || e.absent) continue;
       const lines = planLines(e.today);
       if (!lines.length) continue;
-      said.push({ date: day.date, lines });
+      said.push({ date: day.date, lines, done: planLines(e.yesterday) });
       if (said.length >= PLANS_LOOKBACK) break;
     }
-    if (!said.length) return { login, date: null, items: [], more: 0 };
+    if (!said.length)
+      return { login, date: null, items: [], more: 0, dropped: null };
     const [latest, ...older] = said;
     const items = latest.lines.slice(0, PLAN_ITEMS_MAX).map((text) => {
       let count = 1,
@@ -81,11 +108,23 @@ export function carryover(days, roster) {
       }
       return { text, refs: planRefs(text), count, since };
     });
+    const prev = older[0];
+    const gone = prev
+      ? prev.lines
+          .filter(
+            (text) =>
+              !latest.lines.some((l) => touchesPlan(text, l)) &&
+              !latest.done.some((l) => touchesPlan(text, l)),
+          )
+          .slice(0, PLAN_ITEMS_MAX)
+          .map((text) => ({ text, refs: planRefs(text) }))
+      : [];
     return {
       login,
       date: latest.date,
       items,
       more: Math.max(0, latest.lines.length - PLAN_ITEMS_MAX),
+      dropped: gone.length ? { date: prev.date, items: gone } : null,
     };
   });
 }
