@@ -24,7 +24,7 @@ export interface Env extends AuthConfig {
   MCP_LIMITER?: RateLimit;
   /** 付箋からの Issue 作成の上限（ADR 019）。無ければ作成は閉じる（503）。 */
   NOTE_ISSUE_LIMITER?: RateLimit;
-  /** 会議まとめの AI 生成（有料 API）の、利用者ごとの上限（ADR 015）。AI が有効で無ければ生成は閉じる（503）。 */
+  /** 会議まとめの AI 生成（Workers AI の無料枠を使う）の、利用者ごとの上限（ADR 015）。AI が有効なら、無ければ生成は閉じる（503）。 */
   MEETINGS_LIMITER?: RateLimit;
   /** 未設定（本番）だけ GitHub へ書ける。dev は "disabled"。"enabled" 以外の値は全て書き込みを止める。 */
   GITHUB_WRITES?: string;
@@ -38,8 +38,18 @@ export interface Env extends AuthConfig {
   GITHUB_APP_PRIVATE_KEY?: string;
   MEETINGS_AI_ENABLED?: string;
   MEETINGS_LOGGER_READ_ENABLED?: string;
-  MEETINGS_MODEL?: string;
-  OPENAI_API_KEY?: string;
+  /**
+   * Cloudflare Workers AI の binding（ADR 015）。アカウントは Workers Paid で、無料枠を超えると課金されるため、
+   * MEETINGS_BUDGET の 1 日の予算と組で使う（どちらかが無ければ AI を呼ばない）。
+   */
+  AI?: Ai;
+  /** 会議まとめの Workers AI の 1 日の neurons の予算（worker/meetings-budget.ts）。 */
+  MEETINGS_BUDGET?: DurableObjectNamespace<import("./entry").MeetingsBudget>;
+  /**
+   * "true" の間だけ、CI の service token に会議まとめの「貼り付け」での生成（POST /api/meetings/digest）を許す。
+   * 本番での動作確認の間だけ `wrangler secret put` で置き、終わったら消す（OPERATIONS.md）。会議記録の読み取りは常に不可。
+   */
+  MEETINGS_SERVICE_SMOKE?: string;
 }
 function secure(response: Response) {
   const r = new Response(response.body, response);
@@ -299,9 +309,16 @@ export function createWorker(
                 url.pathname,
               ) ||
               (!url.pathname.startsWith("/api/") && url.pathname !== "/mcp");
+            // 例外は会議まとめの本番確認だけ（明示の secret がある間）。GitHub へは書かず、
+            // 貼り付けた本文を整理して返すだけ。会議記録の読み取りは meetings.mjs が断る。
+            const meetingSmoke =
+              env.MEETINGS_SERVICE_SMOKE === "true" &&
+              url.pathname === "/api/meetings/digest" &&
+              request.method === "POST";
             if (
-              !readable ||
-              (request.method !== "GET" && request.method !== "HEAD")
+              !meetingSmoke &&
+              (!readable ||
+                (request.method !== "GET" && request.method !== "HEAD"))
             )
               throw new AccessError(403, "service_token_read_only");
           }
@@ -697,8 +714,8 @@ export function createWorker(
             );
           }
         }
-        // 会議まとめの生成は有料の AI を呼ぶ。isolate ごとの同時実行 409 だけでは上限にならないので、
-        // AI が有効なチームモードでは利用者ごとの枠で数え、binding が無い構成では閉じる。
+        // 会議まとめの生成は Workers AI の 1 日の無料枠をチームで分け合う。isolate ごとの同時実行 409 だけでは
+        // 上限にならないので、AI が有効なチームモードでは利用者ごとの枠で数え、binding が無い構成では閉じる。
         if (
           new URL(request.url).pathname === "/api/meetings/digest" &&
           request.method === "POST" &&

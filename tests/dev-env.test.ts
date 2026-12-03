@@ -75,6 +75,12 @@ test("dev は本番と別の Worker で、付箋を開き、GitHub の資格・�
   const namespaces = [...prodLimits, ...dev.ratelimits].map((r: { namespace_id: string }) => r.namespace_id);
   assert.equal(new Set(namespaces).size, namespaces.length);
   assert.equal("GITHUB_WRITES" in config.vars, false);
+  // 会議まとめ（ADR 015）は本番だけ Workers AI で有効。dev は AI の binding もフラグも持たない
+  // （無料枠を本番と分け合うため、dev の試験で使い切らない）。
+  assert.equal(config.vars.MEETINGS_AI_ENABLED, "true");
+  assert.equal(config.ai?.binding, "AI");
+  assert.equal(dev.ai, undefined);
+  assert.equal("MEETINGS_AI_ENABLED" in dev.vars, false);
 });
 
 const origin = "https://dev.example";

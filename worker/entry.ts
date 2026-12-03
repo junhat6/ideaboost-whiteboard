@@ -4,6 +4,7 @@ import { BoardReader, withReadInvalidation } from "./reader";
 import { MutationCoordinator } from "./coordinator";
 import { BurnHistory } from "./burndown";
 import { TeamNotesStore } from "./team-notes";
+import { MeetingsBudgetStore } from "./meetings-budget";
 import type { Env } from "./index";
 export { default } from "./index";
 export class HistoryCoordinator extends DurableObject<Env> {
@@ -117,5 +118,19 @@ export class TeamNotesCoordinator extends DurableObject<Env> {
   }
   fetch(request: Request) {
     return this.store.fetch(request);
+  }
+}
+/** 会議まとめの Workers AI の 1 日の予算（ADR 015）。全体で 1 つ。Worker の内部から RPC でだけ呼ぶ。 */
+export class MeetingsBudget extends DurableObject<Env> {
+  private store: MeetingsBudgetStore;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.store = new MeetingsBudgetStore(ctx.storage);
+  }
+  reserve(day: string, estimate: number) {
+    return this.store.reserve(day, estimate);
+  }
+  settle(day: string, estimate: number, actual: number) {
+    return this.store.settle(day, estimate, actual);
   }
 }
