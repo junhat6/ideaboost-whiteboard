@@ -1,7 +1,6 @@
 // 会議まとめ: 議事録・文字起こしを、利用者が起動したときだけ AI で整理する。
 // GitHub へは書き込まない読み取り専用の境界。会議発言は私的データなので
 // 公開モードでは一切応答せず、本文をログ・エラー応答へ含めない。
-import OpenAI from "openai";
 import { appJwt } from "./github.mjs";
 
 const OWNER = "engineer-first",
@@ -10,10 +9,25 @@ const OWNER = "engineer-first",
   MINUTES_DIR = "docs/meeting-logs/minutes",
   TRANSCRIPTS_DIR = "docs/meeting-logs/transcripts",
   BASE = "https://api.github.com";
-// 日本語の長文整理に足りる中位モデル。文字起こし込みでも1回あたり数十円以内に収まる。
-export const DEFAULT_MEETING_MODEL = "gpt-6.1-terra";
-// 文字起こし込みの半日2本(約16万字)は収まり、それ以上は黙って切らずに断る。
-export const MAX_SOURCE_CHARS = 400_000;
+// Cloudflare Workers AI の 1 日の無料枠（1 万 neurons）の中で動かす。選定理由は ADR 015。
+// 思考（reasoning）を切って使う。切らないと思考だけで出力上限を使い切り、JSON が返らない。
+// 予算の見積りがこのモデルの単価に依存するので、モデルは設定で差し替えない。
+export const MEETING_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+// 1 日分の文字起こし（午前・午後で約 16 万字）は収まり、モデルの文脈（256K トークン）にも余裕を残す。
+// 超えたら黙って切らずに断る。1 回の最大でも 1 日の予算の 2 割以下で、1 回で使い切らない。
+export const MAX_SOURCE_CHARS = 200_000;
+const MAX_OUTPUT_TOKENS = 8000;
+// MEETING_MODEL の単価（$0.10 / $0.30 per M tokens）を neurons（$0.011 / 1,000）へ直した値。
+const NEURONS_PER_INPUT_TOKEN = 0.1 / 0.011 / 1000,
+  NEURONS_PER_OUTPUT_TOKEN = 0.3 / 0.011 / 1000;
+// 日本語の記録は実測で 1 字 約 0.5 トークン。見積りは多めに 0.75 で取り、呼んだ後に実際の値で精算する。
+export function estimateNeurons(promptChars) {
+  return Math.ceil(
+    promptChars * 0.75 * NEURONS_PER_INPUT_TOKEN +
+      MAX_OUTPUT_TOKENS * NEURONS_PER_OUTPUT_TOKEN,
+  );
+}
+const BUDGET_NAME = "meetings-ai"; // worker/meetings-budget.ts の MEETINGS_BUDGET_NAME
 const MAX_BODY_CHARS = MAX_SOURCE_CHARS + 20_000;
 const MAX_PBIS = 80;
 const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -31,8 +45,13 @@ const reply = (data, status = 200) =>
     headers: { "Cache-Control": "private, no-store" },
   });
 
+// 1 日の予算（MEETINGS_BUDGET）が無い構成では、課金を止められないので AI を呼ばない。
 const aiConfigured = (env) =>
-  env.MEETINGS_AI_ENABLED === "true" && !!env.OPENAI_API_KEY;
+  env.MEETINGS_AI_ENABLED === "true" &&
+  typeof env.AI?.run === "function" &&
+  typeof env.MEETINGS_BUDGET?.getByName === "function";
+// CI の service token の主体（worker/auth.ts の SERVICE_PRINCIPAL）。会議記録は読ませない。
+const isServicePrincipal = (user) => user.startsWith("service:");
 // meeting-logger は別 repo。App へ contents:read と repo 追加の承認が要るため、
 // 承認後に明示 flag を立てるまで読みに行かない。
 const loggerConfigured = (env) =>
@@ -306,13 +325,6 @@ export function createMeetingHandler({
   fetch: fetcher = globalThis.fetch,
   crypto: crypt = globalThis.crypto,
   now = () => Date.now(),
-  createClient = (env) =>
-    new OpenAI({
-      apiKey: env.OPENAI_API_KEY,
-      fetch: (...args) => fetcher(...args),
-      maxRetries: 0,
-      timeout: 170_000,
-    }),
 } = {}) {
   let loggerToken = null;
   const inFlight = new Set();
@@ -461,62 +473,64 @@ export function createMeetingHandler({
   }
 
   async function generate(env, input) {
-    const client = createClient(env);
+    const messages = [
+      { role: "system", content: SYSTEM },
+      { role: "user", content: prompt(input) },
+    ];
+    // 無料枠を超えると課金される（アカウントは Workers Paid）。呼ぶ前にその日の予算から見積りを予約する。
+    const day = new Date(now()).toISOString().slice(0, 10); // 無料枠と同じ UTC の日付
+    const estimate = estimateNeurons(
+      messages.reduce((n, m) => n + m.content.length, 0),
+    );
+    const budget = env.MEETINGS_BUDGET.getByName(BUDGET_NAME);
+    let reserved;
+    try {
+      reserved = await budget.reserve(day, estimate);
+    } catch {
+      throw new MeetingError(503, "meeting_ai_budget_unavailable");
+    }
+    if (!reserved?.ok) throw new MeetingError(429, "meeting_ai_daily_limit");
     let response;
     try {
-      response = await client.responses.create({
-        model: env.MEETINGS_MODEL || DEFAULT_MEETING_MODEL,
-        max_output_tokens: 16000,
-        reasoning: { effort: "medium" },
-        // 会議記録を OpenAI 側の会話履歴として保存させない。
-        store: false,
-        instructions: SYSTEM,
-        input: prompt(input),
-        text: {
-          format: {
-            type: "json_schema",
-            name: "meeting_digest",
-            strict: true,
-            schema: DIGEST_SCHEMA,
-          },
-        },
+      // binding は再送しない。失敗は利用者が明示的に押し直す（無料枠を黙って使わない）。
+      response = await env.AI.run(MEETING_MODEL, {
+        messages,
+        response_format: { type: "json_schema", json_schema: DIGEST_SCHEMA },
+        max_tokens: MAX_OUTPUT_TOKENS,
+        temperature: 0.2,
+        chat_template_kwargs: { enable_thinking: false },
       });
     } catch (error) {
-      if (error instanceof OpenAI.RateLimitError)
-        throw new MeetingError(429, "meeting_ai_busy");
-      if (error instanceof OpenAI.AuthenticationError)
-        throw new MeetingError(503, "meeting_ai_not_configured");
-      throw new MeetingError(502, "meeting_ai_failed");
+      // 使った量が分からないので、予約した見積りのまま数える。
+      throw new MeetingError(...aiFailure(error));
     }
+    const neurons = response?.usage?.neurons;
+    if (typeof neurons === "number" && Number.isFinite(neurons))
+      await budget.settle(day, estimate, Math.ceil(neurons)).catch(() => {});
+    const choice = Array.isArray(response?.choices)
+      ? response.choices[0]
+      : null;
     // 途中で打ち切られた・断られた出力は、JSONとして読めても採用しない。
-    if (response.status !== "completed")
+    if (!choice || choice.finish_reason !== "stop" || choice.message?.refusal)
       throw new MeetingError(502, "meeting_ai_incomplete");
-    const parts = (response.output || [])
-      .filter((item) => item.type === "message")
-      .flatMap((item) => item.content || []);
-    if (parts.some((c) => c.type === "refusal"))
-      throw new MeetingError(502, "meeting_ai_incomplete");
-    const out = parts
-      .filter((c) => c.type === "output_text")
-      .map((c) => c.text)
-      .join("");
+    const out = choice.message?.content;
     let parsed;
     try {
-      parsed = JSON.parse(out);
+      parsed = typeof out === "string" ? JSON.parse(out) : out;
     } catch {
       throw new MeetingError(502, "meeting_ai_incomplete");
     }
     return {
       raw: parsed,
-      model: response.model,
+      model: MEETING_MODEL,
       usage: {
-        inputTokens: response.usage?.input_tokens ?? null,
-        outputTokens: response.usage?.output_tokens ?? null,
+        inputTokens: response.usage?.prompt_tokens ?? null,
+        outputTokens: response.usage?.completion_tokens ?? null,
       },
     };
   }
 
-  async function digest(request, env) {
+  async function digest(request, env, user) {
     if (!aiConfigured(env))
       throw new MeetingError(503, "meeting_ai_not_configured");
     const raw = await request.text();
@@ -525,6 +539,9 @@ export function createMeetingHandler({
     const body = parseBody(raw);
     let source;
     if (body.date) {
+      // service token は本番の動作確認で貼り付けを試すだけ。漏れても会議記録は読めない。
+      if (isServicePrincipal(user))
+        throw new MeetingError(403, "service_token_read_only");
       if (!loggerConfigured(env))
         throw new MeetingError(503, "meeting_logger_not_configured");
       source = await loadLoggerSource(env, body.date, body.transcript);
@@ -601,7 +618,7 @@ export function createMeetingHandler({
           throw new MeetingError(409, "meeting_digest_in_progress");
         inFlight.add(user);
         try {
-          return await digest(request, env);
+          return await digest(request, env, user);
         } finally {
           inFlight.delete(user);
         }
@@ -614,6 +631,19 @@ export function createMeetingHandler({
       return reply({ ok: false, error: code }, status);
     }
   };
+}
+
+// Workers AI の失敗を、利用者に伝える区別だけに分ける。本文やエラーの文面は返さない。
+// 3036 は Workers Free のアカウントで無料枠を使い切ったとき（Workers Paid では出ずに課金される。上の予算で止める）。
+export function aiFailure(error) {
+  const message = String(error?.message ?? error ?? "");
+  if (/\b3036\b|daily free allocation/i.test(message))
+    return [429, "meeting_ai_daily_limit"];
+  if (/\b(3040|429)\b|capacity|rate.?limit|too many/i.test(message))
+    return [429, "meeting_ai_busy"];
+  // JSON Mode が schema を満たせなかった（Workers AI の仕様上ありうる）。
+  if (/JSON Mode/i.test(message)) return [502, "meeting_ai_incomplete"];
+  return [502, "meeting_ai_failed"];
 }
 
 export const handleMeetings = createMeetingHandler();

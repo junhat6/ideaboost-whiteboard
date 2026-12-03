@@ -16,9 +16,42 @@
 - サーバー `server/meetings.mjs` は読み取り専用。GitHub へ書かないので Issue mutation の DO queue は通さない。
 - AI 出力は構造化出力（JSON Schema）で受け、サーバーで再検証する。候補に無い PBI 番号、存在しないチャンク、範囲外の話題添字は捨てる。担当・期限は記録に明示された時だけ（プロンプトで指示、UI は空なら「担当未定」と明示）。
 - 結果は保存しない。タブ内のメモリーで同じ日付・同じ入力範囲の再表示に使い、再生成は明示操作だけ。失敗時も自動再送しない（読み取りなので安全だが、費用がかかる）。
-- 入力が40万字を超えたら黙って切り詰めず 413 で断る。
-- AI は OpenAI Responses API（公式 `openai` SDK を Worker から呼ぶ）。チームが Codex 用に持つ API キーの残り枠を使う。既定モデルは `gpt-6.1-terra`（`MEETINGS_MODEL` で上書き可）、reasoning effort medium、`store: false` で会議記録を OpenAI 側の会話履歴に残さない。
-- 当初は Anthropic API（Claude Opus 5.5）で実装したが、2026-11-25 にオーナーが「新たな従量課金契約は承認しない、既にある OpenAI キーを使う」と判断したため置き換えた。Worker では meeting-logger のような Codex CLI のサブスク認証を使えないため、API キーは必要。
+- 入力が20万字を超えたら黙って切り詰めず 413 で断る。
+- AI は Cloudflare Workers AI（Worker の `env.AI` binding）。1 日 1 万 neurons の無料枠の中で動かし、Worker 側の 1 日の予算で止める（2026-12-03 に変更。経緯と選定は下の「AI 基盤とモデル」）。
+- 文字起こしは既定で読まない（議事録だけ）。読むときは午前・午後をまとめて 1 回で渡し、分割しない。入力の上限は 20 万字。
+
+### AI 基盤とモデル（2026-12-03）
+
+経緯: 当初は Anthropic API、2026-11-25 から「チームが Codex 用に持つ OpenAI API キーの残り枠」で OpenAI Responses API を使う設計にしていた。2026-12-03 に、その API キーは存在せず、オーナーの手元にあるのは ChatGPT/Codex のクレジット（ChatGPT は無料プラン）だけで、OpenAI API（platform）からは使えないと分かった。オーナーは 2026-11-25 に「新しい従量課金の契約は承認しない」と決めている。そこで、本番 Worker のある Cloudflare アカウントに含まれる Workers AI の無料枠へ移した。新しい契約・API キー・秘密は要らない。
+
+無料枠を超えたときの動き（確かめた結果）: 依頼の時点では「アカウントは Workers Free」と聞いていたが、2026-12-03 に Cloudflare の API でサブスクリプションを確かめると **Workers Paid（月 $5）** だった（R2 Paid なども契約済み）。Workers AI の無料枠は Free・Paid とも 1 日 1 万 neurons（00:00 UTC＝日本時間 9 時にリセット）だが、Free は超えるとエラー（HTTP 429・内部コード 3036）で止まり、**Paid は止まらずに $0.011 / 1,000 neurons で課金される**。したがって「超えたらエラーで止まる」は、このアカウントでは Cloudflare 側に任せられない。
+
+そこで Worker 側で 1 日の予算を持つ（`worker/meetings-budget.ts`、Durable Object `MeetingsBudget`、全体で 1 つ）。
+
+- 呼ぶ前に、入力の字数から多めの見積り（1 字 0.75 トークン＋出力上限 8000 トークン分）を予約し、その日（UTC）の合計が **8,000 neurons** を超えるなら AI を呼ばずに `meeting_ai_daily_limit`（429）で断る。画面は「今日の AI の無料枠を使い切った、毎日 9 時に戻る」と出す。
+- 呼んだ後は応答の `usage.neurons` で精算する。失敗して使った量が分からないときは見積りのまま数える（少なく数えない）。予算の Object に届かないときも AI を呼ばない（503）。`AI` と `MEETINGS_BUDGET` のどちらかが無い構成では AI を無効として扱う。
+- 上限を 1 万ではなく 8,000 にしたのは、同じアカウントのほかの Worker も Workers AI を使う（2026-11 時点では埋め込みの bge-m3 が 1 日数十 neurons 以下）ため。予算はこの Worker の分だけを数え、アカウント全体の利用量は見ない。ほかの用途が 2,000 を超える日や、予算を置く前に同じ日に使った分（2026-12-03 のモデル比較で約 5,000）があった日は、合計が 1 万をわずかに超えうる。その場合の課金は最大で数円。
+- 有料プランの解約・切り替えはしない（人の判断）。もし Workers Free に戻すなら、Cloudflare 側でも止まるので二重の止めになる。
+
+モデル: `@cf/google/gemma-4-26b-a4b-it` を、思考（`chat_template_kwargs.enable_thinking: false`）を切って使う。2026-12-03 に、実際の議事録（約 2,400 字）と文字起こし（半日 約 1.3 万字、1 日 約 6.6 万字）で次を比べた（同じ system・JSON Schema・`max_tokens` 8000）。
+
+| モデル | 議事録のみ | 文字起こし込み（1.3 万字） | 結果 |
+| --- | --- | --- | --- |
+| gemma-4-26b-a4b-it（思考オフ） | 57 neurons・31 秒 | 127 neurons・49 秒 | 自然な日本語、schema どおり。候補に無い PBI はほぼ付けない。会議の流れはやや少なめ |
+| gpt-oss-120b（reasoning medium） | 338 neurons・30 秒 | 647 neurons・81 秒 | 根拠のチャンクと流れが最も細かい。ただし約 5 倍の neurons。low にすると関係の無い PBI を付けた |
+| qwen3.8-27b（思考オフ） | 638 neurons・80 秒 | 1,047 neurons・85 秒 | 品質は良いが、出力単価が高く無料枠では数回で尽きる |
+| glm-4.7-flash（思考オフ） | 82 neurons・18 秒 | — | 安いが、無関係な話題に PBI を付けた（誤ったリンクを見せる） |
+| gemma-4 / glm-4.7 / deepseek-v4.1-flash（思考オン） | 出力上限 8000 を思考だけで使い切り、JSON が返らない | — | 不採用 |
+
+選んだ理由: 日本語の要約が自然で、JSON Schema の構造化出力を守り、無料枠に対して 1 回が軽い（同じ品質帯の gpt-oss-120b の約 5 分の 1）。文脈が 256K トークンあるので、1 日分の文字起こしを分割せずに 1 回で読める。gpt-oss-120b の根拠リンクの細かさは魅力だが、無料枠で 1 日に使える回数が 5 分の 1 になるので、まずは回数を優先した。予算の見積りがこのモデルの単価（入力 $0.10・出力 $0.30 / 100 万トークン）に依存し、思考の切り方と応答の形もモデルで違うので、モデルは設定（以前の `MEETINGS_MODEL`）では差し替えず、コードの変更として実際の記録で試してから替える。
+
+1 日に使える回数の目安（予算 8,000 neurons。2026-12-03 の実測から）:
+
+- 議事録だけ: 1 回 約 60〜100 neurons → 1 日 約 80〜130 回
+- 文字起こし込み 半日分（1.3〜4 万字）: 1 回 約 130〜250 neurons → 約 30〜60 回
+- 文字起こし込み 1 日分（6.6 万字）: 1 回 約 350 neurons → 約 20 回。上限の 20 万字でも 1 回 約 1,000 neurons（予約は約 1,600）で、1 回で予算を使い切らない
+
+文字起こしの扱い（分割か上限か）: 上限を選んだ。分割（午前・午後や章ごとに要約して束ねる）は呼び出しが増え、束ねる段でまた AI を使うので、同じ記録でも neurons が増える。Gemma 4 は 1 日分を 1 回で読める文脈を持つので、分割の利点（文脈に収める）が要らない。上限は 1 日分（実測 4〜7 万字、想定の多い日で約 16 万字）が収まる 20 万字とし、超えたら 413 で断る。既定は議事録だけ（チェックを入れたときだけ文字起こしも読む）。
 
 ## 境界・安全
 
@@ -27,24 +60,25 @@
 - 本文・AI 出力をログやエラー応答へ含めない。エラーはコードだけ返す。
 - meeting-logger 用のトークンはボード用とは別に、`repositories: ["meeting-logger"]`・`permissions: { contents: "read" }` だけで発行する。ボードの書き込み権限と混ぜない。
 - 同じ利用者の同時実行は 409。isolate 単位なので厳密な上限ではない。
-- 費用の上限として、AI が有効なチームモードでは生成（POST `/api/meetings/digest`）を Worker の `MEETINGS_LIMITER` で利用者ごとに 3 回 / 60 秒に抑える。binding が無い構成では生成を 503 で閉じる（2026-12-01、develop 取り込み時の独立検証の指摘）。
+- 無料枠をチームで分け合うため、AI が有効なチームモードでは生成（POST `/api/meetings/digest`）を Worker の `MEETINGS_LIMITER` で利用者ごとに 3 回 / 60 秒に抑える。binding が無い構成では生成を 503 で閉じる（2026-12-01、develop 取り込み時の独立検証の指摘）。1 日の総量は上の予算（8,000 neurons）で止める。
+- Workers AI へ送った会議記録は、Cloudflare が学習に使わず保存しない（Workers AI の利用規約）。AI Gateway・ログは通さない。
+- CI の service token（runbook 4.3）は会議まとめに使えない。例外は本番の動作確認の間だけ置く Worker secret `MEETINGS_SERVICE_SMOKE=true` で、そのときも「貼り付け」の生成（POST `/api/meetings/digest`）だけ。議事録の一覧・日付選択（会議記録の読み取り）は常に 403。確認が終わったら secret を消す（OPERATIONS.md）。
 
-## 有効化に必要な承認（未実施）
+## 有効化
 
-コードは未設定時に fail closed で、以下が揃うまで本番では動かない。いずれも AGENTS.md の「外部認証設定・秘密・権限拡張・有料契約は明示承認」に当たるため、実装者は行っていない。
-
-1. AI: 既存の OpenAI API キーを `OPENAI_API_KEY` として Worker secret に登録し（キーの利用はオーナー承認済み、登録作業は未実施）、`MEETINGS_AI_ENABLED=true`。会議記録は OpenAI へ送られる（meeting-logger も同じく OpenAI のモデルへ送っている）。
-2. 議事録の選択: GitHub App「Idea Boost Whiteboard」に Repository permission `Contents: Read-only` を追加し（org owner の再承認が要る）、installation の対象 repo に `meeting-logger` を追加。その後 `MEETINGS_LOGGER_READ_ENABLED=true`。2 が無くても 1 だけで「貼り付け」は使える。
-
-目安費用（gpt-6.1-terra、$1/$5 per MTok）: 議事録のみ 1回 1円未満、文字起こし込み（約10万トークン入力）で 1回 約20円。
+1. AI（貼り付けで使える）: 2026-12-03 に本番で有効にした。`wrangler.jsonc` の `"ai": { "binding": "AI" }`・Durable Object `MEETINGS_BUDGET`（migration v4）・`MEETINGS_AI_ENABLED: "true"`。秘密も新しい契約も要らない。dev は AI も予算も持たない（無料枠を本番と分け合うため）。
+2. 議事録の日付選択（オーナーに残る作業）: GitHub App「Idea Boost Whiteboard」に Repository permission `Contents: Read-only` を追加し（org owner の再承認が要る）、installation の対象 repo に `meeting-logger` を追加する。その後 `MEETINGS_LOGGER_READ_ENABLED=true`。2 が無くても 1 だけで「貼り付け」は使える。
 
 ## 採用しなかった案
 
 - 会議中のリアルタイム構造化（bestofn 20261122 案）: 録音側（Fedora・meeting-logger）のライブ配信口が必要で、本リポジトリの範囲を超える。今回の整理結果の型（決定・やること・未決・話題）はその前段として再利用できる。
 - 生成結果を Durable Object や GitHub に保存: 共有・履歴の要否が未確定。保存先によっては新しい公開範囲の判断が要るため、まず「見たい時に作る」で使われ方を確かめる。
 - やることを AI が Issue / 付箋として自動作成: 「AIが作ったものは人の思うものと違うことが多い」（2026-11-19 フィードバック）。今回は表示と Markdown コピーまで。付箋機能（別検討中）と接続する時に人が選んで送る形にする。
-- Workers AI 等の別基盤: 日本語の長文要約品質と構造化出力の確実さを優先。
+- OpenAI API・Anthropic API: 使える API キーが無く、新しい従量課金の契約はしない方針（2026-11-25）。
+- ChatGPT/Codex のクレジット: OpenAI API からは使えない。meeting-logger のような Codex CLI のサブスク認証は Worker から使えない。
+- 無料枠を超えた分を従量課金で払う: 新しい従量課金はしない方針（2026-11-25）。アカウントはすでに Workers Paid なので、Worker 側の予算で止める。
+- 文字起こしの分割要約（map-reduce）: 上の「文字起こしの扱い」のとおり、neurons が増えるだけで利点が無い。
 
 ## 検証
 
-`server/meetings.test.mjs`（公開モード 404・未設定 503・principal/Origin・専用最小権限トークン・権限拒否を空一覧と取り違えない・PBI/根拠の検証・貼り付け経路・超過 413・不正入力・AI 不完全時に本文を返さない・同時実行 409）、`tests/browser/meeting.spec.ts`（3列/話題/流れの表示、相互強調、再表示で再生成しない、PBI からエディター、失敗は明示再試行のみ、未設定・公開モード）。実 API・実 meeting-logger への接続試験は承認前のため未実施。
+`server/meetings.test.mjs`（公開モード 404・未設定 503（フラグだけで binding が無い構成も）・principal/Origin・専用最小権限トークン・権限拒否を空一覧と取り違えない・PBI/根拠の検証・思考オフと JSON Schema を送ること・貼り付け経路・service token は貼り付けだけで会議記録を読まない・超過 413・不正入力・AI 不完全時に本文を返さず再送しない・予算を予約してから呼び実際の neurons で精算する・予算超過と予算に届かないときは AI を呼ばない・失敗時は予約のまま数える・無料枠切れ（3036）も `meeting_ai_daily_limit`・同時実行 409）、`tests/meetings-budget.test.ts`（日ごとの上限・精算・日付をまたいだ精算を持ち込まない・不正な値）、`tests/auth.test.ts`（service token は確認用の secret がある間の生成だけ通り、一覧と他の書き込みは 403）、`tests/browser/meeting.spec.ts`（3列/話題/流れの表示、相互強調、再表示で再生成しない、PBI からエディター、失敗は明示再試行のみ、未設定・公開モード）。2026-12-03 に本番で service token を使い「貼り付け」の整理を 1 回実行して確かめた（結果は変更記録）。実 meeting-logger の読み取りは App 権限の承認前のため未実施。

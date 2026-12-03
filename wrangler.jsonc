@@ -7,12 +7,15 @@
       { "name": "MUTATIONS", "class_name": "IssueCoordinator" },
       { "name": "HISTORY", "class_name": "HistoryCoordinator" },
       { "name": "TEAM_NOTES", "class_name": "TeamNotesCoordinator" },
+      // 会議まとめの Workers AI の 1 日の予算（ADR 015）。dev は AI を持たないので置かない。
+      { "name": "MEETINGS_BUDGET", "class_name": "MeetingsBudget" },
     ],
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["IssueCoordinator"] },
     { "tag": "v2", "new_sqlite_classes": ["HistoryCoordinator"] },
     { "tag": "v3", "new_sqlite_classes": ["TeamNotesCoordinator"] },
+    { "tag": "v4", "new_sqlite_classes": ["MeetingsBudget"] },
   ],
   "compatibility_date": "2026-10-26",
   "ratelimits": [
@@ -35,14 +38,18 @@
       "namespace_id": "8160003",
       "simple": { "limit": 5, "period": 60 },
     },
-    // 会議まとめの AI 生成（有料）の、利用者ごとの上限（ADR 015）。1 回の整理は数十秒かかるので、
-    // 押し直しの余裕だけ残して低く置く。dev は AI を有効にしないので置かない（有効にしても生成は 503）。
+    // 会議まとめの AI 生成の、利用者ごとの上限（ADR 015）。Workers AI の 1 日の無料枠をチームで分け合うので、
+    // 1 回の整理（数十秒）の押し直しの余裕だけ残して低く置く。dev は AI を有効にしないので置かない（有効にしても生成は 503）。
     {
       "name": "MEETINGS_LIMITER",
       "namespace_id": "8160004",
       "simple": { "limit": 3, "period": 60 },
     },
   ],
+  // 会議まとめ（ADR 015）の AI。1 日 1 万 neurons の無料枠の中で使う。アカウントは Workers Paid なので、
+  // 枠を超えるとエラーでは止まらず課金される。Worker 側の 1 日の予算（MEETINGS_BUDGET）で止める。
+  // dev は AI を使わないので置かない。
+  "ai": { "binding": "AI" },
   "assets": {
     "directory": "./web",
     "binding": "ASSETS",
@@ -60,6 +67,9 @@
     // リモート MCP（/mcp）もフラグは有効。ただし Worker は public-temporary では常に 404 を返す（匿名の MCP は作らない）。
     // ログイン必須化（AUTH_MODE を外す）と同時に、Access の JWT で認証されたメンバーにだけ開く（ADR 018）。
     "TEAM_NOTES_MCP_ENABLED": "true",
+    // 会議まとめ（ADR 015）。Workers AI（上の "ai"）で、貼り付けの整理が使える。公開モードでは常に 404。
+    // 議事録の日付選択（MEETINGS_LOGGER_READ_ENABLED）は GitHub App の権限の承認後に足す。
+    "MEETINGS_AI_ENABLED": "true",
   },
   // 付箋とリモート MCP を実際の AI クライアントで試す dev（ADR 017）。CI・release は deploy しない。
   // 人が `wrangler deploy --env dev` するときだけ使う。本番の値・URL・secret はここへ写さない。
