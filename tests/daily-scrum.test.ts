@@ -691,11 +691,18 @@ test("本番確認の secret がある間だけ、service token は補助の表�
     async () => null,
     async () => Response.json({ ok: true }),
   );
-  const call = (env: object, path: string, method = "GET") =>
+  const tidy = JSON.stringify({ mode: "tidy", transcript: "作り物の発言" });
+  const call = (
+    env: object,
+    path: string,
+    method = "GET",
+    body = path === "/api/daily/ai" ? tidy : undefined,
+  ) =>
     service.fetch(
       new Request("https://board.example" + path, {
         method,
         headers: { Origin: "https://board.example" },
+        body: method === "POST" ? body : undefined,
       }),
       teamEnv({ DAILY, ELEVENLABS_API_KEY: "x", ...env }),
     );
@@ -724,6 +731,29 @@ test("本番確認の secret がある間だけ、service token は補助の表�
       403,
       `${method} ${path}`,
     );
+  // AI は整えと温めだけで、本文は短いものだけ（汎用の AI の中継にさせない）。
+  for (const body of [
+    JSON.stringify({ mode: "sort", transcript: "x" }),
+    JSON.stringify({ mode: "suggest" }),
+    JSON.stringify({ mode: "tidy", transcript: "あ".repeat(4001) }),
+    "{",
+  ])
+    assert.equal(
+      (await call(smoke, "/api/daily/ai", "POST", body)).status,
+      403,
+      body.slice(0, 30),
+    );
+  assert.equal(
+    (
+      await call(
+        smoke,
+        "/api/daily/ai",
+        "POST",
+        JSON.stringify({ mode: "warm" }),
+      )
+    ).status,
+    200,
+  );
   assert.equal(seen.length, 0);
   for (const [path, method] of allowed)
     assert.equal((await call(smoke, path, method)).status, 200, path);
@@ -878,6 +908,17 @@ test("音声の進行: 名前の読みを login から作り、読点・ひら�
   // 発表の中の「次は〜」や、途中にある「次」では進まない。
   assert.equal(detectNext("次は台本を作ります。"), null);
   assert.equal(detectNext("じゃあ次。今日やることは発表です。"), null);
+  // 発表の途中の「えーと、次に」「次。」「はい、次です」では進まない。
+  for (const t of ["えーと、次に", "まあ次に。", "次。", "はい、次です。"])
+    assert.equal(detectNext(t), null, t);
+  assert.deepEqual(detectNext("次いきます"), { next: true, before: "" });
+  // 「次は」の後は名前で言い切ったときだけ（「次はこの機能」で kono さんに移らない）。
+  const kono = [{ key: "kono", names: callNames({ login: "kono" }) }];
+  assert.equal(detectPhase("次はこの機能を作ります", kono), null);
+  assert.equal(detectPhase("次は、この。", kono), "kono");
+  // 予備の言いよどみ消しは語の一部を消さない。
+  assert.equal(stripFillers("まあまあ進みました"), "まあまあ進みました");
+  assert.equal(stripFillers("あーるを直した"), "あーるを直した");
   assert.equal(
     stripFillers("えーっと、昨日はログインを直しました"),
     "昨日はログインを直しました",

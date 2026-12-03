@@ -342,6 +342,18 @@ const WARM_SCHEMA = {
   properties: { ok: { type: "boolean" } },
   required: ["ok"],
 };
+const TIDY_SCHEMA = {
+  type: "object",
+  properties: {
+    yesterday: { type: "string", description: "昨日したこと。1 行 1 項目" },
+    today: { type: "string", description: "今日すること。1 行 1 項目" },
+    blockers: {
+      type: "string",
+      description: "困っていること。1 行 1 項目、無ければ空文字",
+    },
+  },
+  required: ["yesterday", "today", "blockers"],
+};
 const SHEET_SCHEMA = {
   type: "object",
   properties: {
@@ -376,13 +388,18 @@ export const TIDY_RULES = [
   "- 聞き取れなかった部分（(聞き取り不能) など）は推測で埋めずに落とします。どの欄か決められない内容も落とします。",
   "- 「昨日は」「今日は」などの言葉だけで欄を決めず、内容が終わったことか、これからやることか、困っていることかで決めます。同じ内容を 2 つの欄に書きません。",
   "- Issue 番号・PR・固有名詞は、<plan>（前日に言った今日やること）と <activity>（GitHub の履歴）を手がかりに直します（例: 「一丸三六」と聞こえた番号が履歴の #136 なら #136）。手がかりで確かめられない番号は作りません。",
-  "- <current> は今の 3 欄の記入で、前に整えた結果か人が直した内容です。発言と矛盾しない限り残し、発言から分かったことを足して整え直します。",
+  "- <current> は、人が書いた・前から保存されていた内容です（欄ごとの JSON）。必ず残し、発言から分かったことだけを足して整えます。空の欄は発言だけから作ります。",
   "- 困っていることが無ければ空文字にします。発言に無いことを足しません。",
 ].join("\n");
 function tidyPrompt(d, block) {
-  const current = ["yesterday", "today", "blockers"]
-    .map((k) => `${k}: ${cut(String(d[k] ?? ""), FIELD_MAX)}`)
-    .join("\n");
+  const current = JSON.stringify(
+    Object.fromEntries(
+      ["yesterday", "today", "blockers"].map((k) => [
+        k,
+        cut(String(d[k] ?? ""), FIELD_MAX),
+      ]),
+    ),
+  );
   return [
     `<member>${cut(d.name ?? "", 40)}</member>`,
     block("plan", d.plan),
@@ -612,8 +629,11 @@ export function createDailyHandler({
       throw new DailyError(400, "entry_required");
     if (!(await deps.reserve("ai", AI_DAILY_LIMIT)))
       throw new DailyError(429, "ai_daily_limit");
+    // データの中の「<」「>」を全角にして、タグの区切りを壊させない。
     const block = (tag, value) =>
-      value ? `<${tag}>\n${value}\n</${tag}>` : "";
+      value
+        ? `<${tag}>\n${String(value).replace(/</g, "＜").replace(/>/g, "＞")}\n</${tag}>`
+        : "";
     const guard = (estimate) =>
       deps.reserve("ai-neurons", AI_DAILY_NEURONS, estimate);
     let result;
@@ -636,9 +656,9 @@ export function createDailyHandler({
           now,
           guard,
           system: SYSTEM,
-          schema: SHEET_SCHEMA,
+          schema: TIDY_SCHEMA,
           fetch: fetcher,
-          maxOutputTokens: 700,
+          maxOutputTokens: 1200,
           prompt: tidyPrompt(d, block),
         });
         result = {

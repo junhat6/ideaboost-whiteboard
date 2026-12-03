@@ -442,6 +442,21 @@ export function createWorker(
                 (request.method !== "GET" && request.method !== "HEAD"))
             )
               throw new AccessError(403, "service_token_read_only");
+            // AI は整え（作り物の短い発言）と温めだけ。汎用の AI の中継にさせない。
+            if (dailySmoke && url.pathname === "/api/daily/ai") {
+              const raw = await request.clone().text();
+              let mode: unknown;
+              try {
+                mode = (JSON.parse(raw) as { mode?: unknown })?.mode;
+              } catch {
+                mode = undefined;
+              }
+              if (
+                raw.length > 4000 ||
+                !["tidy", "warm"].includes(mode as string)
+              )
+                throw new AccessError(403, "service_token_read_only");
+            }
           }
         }
         if (new URL(request.url).pathname === "/mcp")

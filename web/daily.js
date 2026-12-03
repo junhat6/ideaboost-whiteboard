@@ -11,6 +11,7 @@ import {
   routeSegments,
   detectNext,
   stripFillers,
+  sentences,
 } from "./daily-phrases.js";
 
 // ボードと同じ配色の選択（操作メニューの「配色切替」で保存した値）を使う。
@@ -613,6 +614,8 @@ function memberStage(login) {
             key === "blockers" ? "なし" : "話すと、整えた内容がここに入ります",
           oninput: (e) => {
             d.fields[key] = e.target.value;
+            // 人が直した欄は、以後 AI の結果で置き換えない。
+            (d.locked ??= new Set()).add(key);
             d.dirty = true;
             scheduleSave(d);
             refreshStageParts();
@@ -1053,6 +1056,23 @@ function transcriptBox(phase) {
       el(
         "p",
         { class: "caption-note muted" },
+        t?.lines.length
+          ? el(
+              "button",
+              {
+                type: "button",
+                class: "small quiet caption-clear",
+                title: "この人の番の聞こえた言葉を消します（欄はそのまま）",
+                onclick: () => {
+                  // 別の人の話が混ざったときに、次の整えへ持ち込まないため。
+                  clearTranscript(phase);
+                  const tt = state.tidy.get(tk(phase));
+                  if (tt) tt.doneLines = 0;
+                },
+              },
+              "聞こえた言葉を消す",
+            )
+          : null,
         state.features.ai
           ? "聞こえた言葉は保存しません。言いよどみや進行の会話を除いて整えた内容が下の欄に入ります。"
           : "聞こえた言葉は保存しません（AI が使えないので、前置きで欄に振り分けます）。",
@@ -1722,11 +1742,7 @@ async function runTidy(key, login, force) {
   const d = draftOf(login);
   if (d.problem) return;
   // 欄を書いている最中は上書きしない。欄から離れたら整える。
-  if (
-    state.date === date &&
-    state.phase === login &&
-    FIELDS.some(([k]) => document.activeElement?.id === "f-" + k)
-  ) {
+  if (editingFieldOf(login, date)) {
     t.waitBlur = true;
     return;
   }
@@ -1750,8 +1766,10 @@ async function runTidy(key, login, force) {
       name: memberName(login),
       transcript: lines.join("\n").slice(-TIDY_TRANSCRIPT_MAX),
       plan: state.previous?.plans?.[login] || "",
-      activity: activityText(login).slice(0, 6000),
-      ...Object.fromEntries(FIELDS.map(([k]) => [k, d.fields[k]])),
+      activity: activityText(login).slice(0, 2000),
+      // 前に AI が作った内容は送らない（毎回発言全体から作り直し、最初の誤りを持ち越さない）。
+      // 人が書いた・前から保存されていた内容だけを「残す内容」として送る。
+      ...Object.fromEntries(FIELDS.map(([k]) => [k, keptOf(d, k)])),
     },
   });
   t.running = false;
@@ -1761,14 +1779,32 @@ async function runTidy(key, login, force) {
   } else if (basisOf(d) !== basis || d.problem || entryOf(login)?.absent) {
     // 待つ間に人が欄を直した・保存に問題が出た。上書きせず、直した内容を前提に整え直す。
     t.again = !d.problem;
+  } else if (editingFieldOf(login, date)) {
+    // 返事を待つ間に欄へ入った。書いている欄を差し替えず、離れてから整え直す。
+    t.waitBlur = true;
   } else {
     const next = r.data.result;
-    if (FIELDS.some(([k]) => (next[k] || "") !== d.fields[k])) {
-      for (const [k] of FIELDS) d.fields[k] = next[k] || "";
+    const merged = {};
+    for (const [k] of FIELDS) {
+      const kept = keptOf(d, k);
+      // 人が手で直した欄はそのまま。残す内容を空にする結果は捨てる（消える道を作らない）。
+      merged[k] = d.locked?.has(k)
+        ? d.fields[k]
+        : kept.trim() && !(next[k] || "").trim()
+          ? d.fields[k]
+          : next[k] || "";
+    }
+    if (FIELDS.some(([k]) => merged[k] !== d.fields[k])) {
+      d.fields = merged;
       d.dirty = true;
       scheduleSave(d);
       if (state.date === date && state.phase === login) showFields(d);
     }
+    d.aiMade = Object.fromEntries(
+      FIELDS.filter(([k]) => !d.locked?.has(k) && merged[k] === next[k]).map(
+        ([k]) => [k, merged[k]],
+      ),
+    );
     t.doneLines = sent;
   }
   const more = (state.transcripts.get(key)?.lines.length || 0) > sent;
@@ -1781,6 +1817,15 @@ async function runTidy(key, login, force) {
     if (state.phase === login) refreshStageParts();
   }
 }
+const editingFieldOf = (login, date) =>
+  state.date === date &&
+  state.phase === login &&
+  FIELDS.some(([k]) => document.activeElement?.id === "f-" + k);
+// AI に「残す内容」として渡す欄。前回 AI が作ったままの欄は渡さない。
+const keptOf = (d, k) =>
+  d.aiMade && d.aiMade[k] === d.fields[k] ? "" : d.fields[k];
+const tidyStopped = (login) =>
+  TIDY_STOP.has(state.tidy.get(state.date + "|" + login)?.error);
 // 欄の値を書き換える。書いている最中の欄（focus があり、変換中）は触らない。
 function showFields(d) {
   for (const [k] of FIELDS) {
@@ -2019,33 +2064,32 @@ function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
     ? anchor.phase
     : state.phase;
   // 「〇〇が話します」で、そのフェーズへ切り替える（人がすぐ戻せるよう、通知に「元に戻す」を出す）。
-  const target = detectPhase(
-    clean,
-    phaseKeys().map((key) => ({
-      key,
-      names:
-        key in MEMO_TITLES
-          ? []
-          : callNames({
-              name: memberName(key),
-              aliases: state.settings.members?.[key]?.aliases,
-              login: key,
-            }),
-    })),
-  );
-  if (target && target !== before) {
-    transcriptOf(target).lines.push(clean);
-    selectPhase(target);
-    toast(`音声で「${phaseTitle(target)}」に切り替えました。`, {
-      label: "元に戻す",
-      run: () => {
-        const t = transcriptOf(target);
-        const i = t.lines.lastIndexOf(clean);
-        if (i >= 0) t.lines.splice(i, 1);
-        transcriptOf(before).lines.push(clean);
-        selectPhase(before);
-      },
-    });
+  // 呼んだ文より前の文は、話していた人の発言として残す。
+  const phases = phaseKeys().map((key) => ({
+    key,
+    names:
+      key in MEMO_TITLES
+        ? []
+        : callNames({
+            name: memberName(key),
+            aliases: state.settings.members?.[key]?.aliases,
+            login: key,
+          }),
+  }));
+  const parts = sentences(clean);
+  for (let i = 0; i < parts.length; i++) {
+    const target = detectPhase(parts.slice(i).join(""), phases);
+    if (!target || detectPhase(parts.slice(i + 1).join(""), phases) === target)
+      continue;
+    if (target === before) break;
+    const head = parts.slice(0, i).join("");
+    if (head) routeVoice(before, head);
+    switchByVoice(
+      before,
+      target,
+      parts.slice(i).join(""),
+      `音声で「${phaseTitle(target)}」に切り替えました。`,
+    );
     return;
   }
   // 「じゃあ次」「次の人お願いします」（名前なし）で、欠席を飛ばして次のフェーズへ。
@@ -2054,22 +2098,60 @@ function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
     const to = stepPhase(phaseKeys(), before, 1, absentSet());
     if (to !== before) {
       if (next.before.trim()) routeVoice(before, next.before.trim());
-      selectPhase(to);
-      toast(`音声で「${phaseTitle(to)}」に進みました。`, {
-        label: "元に戻す",
-        run: () => selectPhase(before),
-      });
+      switchByVoice(
+        before,
+        to,
+        "",
+        `音声で「${phaseTitle(to)}」に進みました。`,
+      );
       return;
     }
   }
   routeVoice(before, clean);
 }
 
+// 音声で別の人へ移る。「元に戻す」では、移った後に積んだ発言を元の人へ返し、移った先の欄も移る前に戻す。
+// 切り替えの言葉（carry）は進行の会話なので、移った先の字幕に残すだけで元の人には返さない。
+function switchByVoice(before, to, carry, label) {
+  const date = state.date;
+  const lines = transcriptOf(to).lines;
+  const mark = lines.length;
+  if (carry) lines.push(carry);
+  const dTo = to in MEMO_TITLES ? null : draftOf(to);
+  const snap = dTo ? { ...dTo.fields } : null;
+  const done = state.tidy.get(date + "|" + to)?.doneLines ?? 0;
+  selectPhase(to);
+  toast(label, {
+    label: "元に戻す",
+    run: () => {
+      if (state.date !== date) return;
+      const moved = transcriptOf(to).lines.splice(mark);
+      const back = carry ? moved.slice(1) : moved;
+      const t = state.tidy.get(date + "|" + to);
+      if (t) {
+        clearTimeout(t.timer);
+        t.doneLines = Math.min(t.doneLines, done);
+      }
+      if (
+        dTo &&
+        !dTo.problem &&
+        FIELDS.some(([k]) => dTo.fields[k] !== snap[k])
+      ) {
+        dTo.fields = { ...snap };
+        dTo.dirty = true;
+        scheduleSave(dTo);
+      }
+      for (const l of back) routeVoice(before, l);
+      selectPhase(before);
+    },
+  });
+}
+
 // 確定した区切りを、その人の番の文字起こしに積む。欄には AI が番の発言全体から整えた内容だけを入れる。
 // AI が使えないときだけ、言いよどみを消して前置きで欄へ振り分ける（予備）。
 function routeVoice(phase, text) {
   // 変換中の欄の値を差し替えると変換が切れるので、変換が終わってから流し込む。
-  if (voice.composing && !state.features.ai) {
+  if (voice.composing && (!state.features.ai || tidyStopped(phase))) {
     voice.pending.push({ date: state.date, phase, text });
     return;
   }
@@ -2078,7 +2160,8 @@ function routeVoice(phase, text) {
     return refreshTranscript();
   }
   transcriptOf(phase).lines.push(text);
-  if (state.features.ai) {
+  // AI が止まった（上限・未設定）ときは、その後の発言を予備の振り分けで欄へ入れる（発言を落とさない）。
+  if (state.features.ai && !tidyStopped(phase)) {
     scheduleTidy(phase);
     return refreshTranscript();
   }
