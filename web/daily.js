@@ -11,7 +11,12 @@ import {
   stripFillers,
   laterItems,
 } from "./daily-phrases.js";
-import { promiseSettled } from "./daily-plans.js";
+import {
+  planLines,
+  promiseSettled,
+  samePlan,
+  touchesPlan,
+} from "./daily-plans.js";
 
 // ボードと同じ配色の選択（操作メニューの「配色切替」で保存した値）を使う。
 try {
@@ -83,6 +88,7 @@ const state = {
   day: null,
   previous: null,
   promises: {}, // login → 期限が来た約束（#285、/api/daily が返す）
+  carry: {}, // login → 前回の「今日やること」の続いている回数と、その後出てこない項目（#288、/api/daily が返す）
   dates: [],
   features: { ai: false, voice: false, github: false },
   phase: "general",
@@ -150,6 +156,7 @@ async function load(date) {
     day: r.data.day,
     previous: r.data.previous,
     promises: r.data.promises || {},
+    carry: r.data.carry || {},
     dates: r.data.dates,
     duties: r.data.duties || {},
     // 既定の別名（secret）。呼び名の照合にだけ使い、「並び・呼び名」の保存には入れない。
@@ -914,8 +921,67 @@ const STATUS = {
   not_done: ["×", "できていない"],
   unknown: ["?", "履歴では確かめられない"],
 };
+// 前日の予定の欄（改訂 1）に、#288 の持ち越しを足す。前日に言った項目のうち前の記録の日から続けて言っているものに
+// 「M/D から N 回目」、その前の記入で言ったのに出てこなくなった項目を薄く出す（みんなのやることと同じ数え方）。
+// 前日に休んでいた人は、前回言った日の「今日やること」を出す。人の操作は要らない。
+function carryCount(carry, text) {
+  const it = carry?.items?.find((i) => i.count > 1 && samePlan(text, i.text));
+  if (!it) return null;
+  return el(
+    "span",
+    {
+      class: "carry-count",
+      title: `${shortDate(it.since)} から ${it.count} 回の記録の日で続けて言っています`,
+    },
+    `${shortDate(it.since)} から ${it.count} 回目`,
+  );
+}
+// その後出てこない項目は、今の「昨日やったこと」（書いている途中の下書きも）に出てきたらその場で消す。
+function carryDropped(login, carry) {
+  if (!carry?.dropped?.items?.length) return null;
+  const d = state.drafts.get(state.date + "|" + login);
+  const done = planLines(d ? d.fields.yesterday : entryOf(login)?.yesterday);
+  const items = carry.dropped.items.filter(
+    (it) => !done.some((l) => touchesPlan(it.text, l)),
+  );
+  if (!items.length) return null;
+  const when = shortDate(carry.dropped.date);
+  return el(
+    "div",
+    { class: "carry-dropped" },
+    el(
+      "h3",
+      {
+        title: `${when} の「今日やること」のうち、${shortDate(carry.date)} の「今日やること」にも「昨日やったこと」にも見つからなかった項目です（言い方と #番号の照らし合わせ）`,
+      },
+      `${when} に言って、その後出てこない`,
+    ),
+    el("ul", {}, ...items.map((it) => el("li", {}, it.text))),
+  );
+}
 function planLinks(login) {
   const plan = state.previous?.plans?.[login];
+  const carry = state.carry?.[login];
+  if (!plan && carry?.date && carry.items?.length)
+    return el(
+      "div",
+      { class: "plan-links" },
+      el("h3", {}, `前回（${shortDate(carry.date)}）に言った「今日やること」`),
+      el(
+        "ul",
+        {},
+        ...carry.items.map((it) =>
+          el(
+            "li",
+            { class: "plan" },
+            el("span", { class: "mark" }, "・"),
+            el("span", { class: "plan-text" }, it.text),
+            carryCount(carry, it.text),
+          ),
+        ),
+      ),
+      carryDropped(login, carry),
+    );
   if (!plan)
     return el(
       "div",
@@ -924,6 +990,8 @@ function planLinks(login) {
         ? `前日（${shortDate(state.previous.date)}）の「今日やること」はありません`
         : "前日の記録はありません",
     );
+  // 前日の記入と同じ日の数え方だけを使う（別の日の数え方を前日の行に付けない）。
+  const counts = carry?.date === state.previous.date ? carry : null;
   const act = state.activity.get(state.date + "|" + login);
   const proposal = state.proposals.get(state.date + "|" + login);
   const links = proposal?.result?.continuity?.length
@@ -931,10 +999,7 @@ function planLinks(login) {
     : act?.data?.continuity;
   const lines = links?.length
     ? links
-    : plan
-        .split("\n")
-        .filter(Boolean)
-        .map((p) => ({ plan: p, status: null }));
+    : planLines(plan).map((p) => ({ plan: p, status: null }));
   return el(
     "div",
     { class: "plan-links" },
@@ -957,6 +1022,7 @@ function planLinks(login) {
             mark,
           ),
           el("span", { class: "plan-text" }, c.plan),
+          carryCount(counts, c.plan),
           ...(c.evidence || []).map((ev) =>
             el(
               "a",
@@ -973,6 +1039,7 @@ function planLinks(login) {
         );
       }),
     ),
+    counts ? carryDropped(login, counts) : null,
   );
 }
 
@@ -2635,6 +2702,7 @@ async function refreshDay() {
     day: r.data.day,
     previous: r.data.previous,
     promises: r.data.promises || {},
+    carry: r.data.carry || {},
     dates: r.data.dates,
     duties: r.data.duties || {},
   });

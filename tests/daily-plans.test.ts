@@ -269,7 +269,9 @@ test("期限が来て「昨日やったこと」に出てこない約束だけ�
     // 基準日 12/4（金）。保存済みの「昨日やったこと」で済んだ約束は外す。
     {
       date: "2026-12-04",
-      entries: { alice: { today: "x", yesterday: "SEO 対策の Issue を終えた" } },
+      entries: {
+        alice: { today: "x", yesterday: "SEO 対策の Issue を終えた" },
+      },
     },
     {
       date: "2026-12-03",
@@ -282,7 +284,9 @@ test("期限が来て「昨日やったこと」に出てこない約束だけ�
     {
       date: "2026-12-02",
       entries: {
-        alice: { today: "SEO 対策の Issue（明後日まで）\n会場の予約（明日まで）" },
+        alice: {
+          today: "SEO 対策の Issue（明後日まで）\n会場の予約（明日まで）",
+        },
         bob: { today: "テストを書く（明後日まで）" },
         carol: { today: "資料（来週まで）", absent: true },
       },
@@ -323,7 +327,10 @@ test("期限が来て「昨日やったこと」に出てこない約束だけ�
   );
   assert.ok(PROMISE_OVERDUE_DAYS >= 5);
   // 画面は書いている途中の「昨日やったこと」でも消す。期限の括弧に引きずられず本体で照らし合わせる。
-  assert.equal(promiseSettled("会場の予約（明日まで）", "・会場の予約をした"), true);
+  assert.equal(
+    promiseSettled("会場の予約（明日まで）", "・会場の予約をした"),
+    true,
+  );
   assert.equal(promiseSettled("会場の予約（明日まで）", "LP を直した"), false);
 });
 
@@ -350,4 +357,39 @@ test("/api/daily は開いている日に期限が来た約束を promises で�
   // 期限より前の日には出さない。
   const before = await (await s.fetch(read("?date=2026-12-02"))).json();
   assert.deepEqual(before.promises, {});
+});
+
+test("/api/daily は開いている日より前の持ち越しを carry で返す（その人の番の前日の予定に回数と、出てこない項目を出す）", async () => {
+  const s = new DailyScrumStore(
+    new MemoryLedger(),
+    () => "m_test00000001",
+    () => NOW,
+  );
+  await write(s, "2026-11-30", "alice", { today: "LP を作る\n会場を探す" });
+  await write(s, "2026-12-01", "alice", { today: "LP を作る" });
+  await write(s, "2026-12-02", "alice", { today: "LP を作る\n資料を読む" });
+  // 開いている日の記入は数えない（発表の前に、前回までの持ち越しを見せるため）。
+  await write(s, "2026-12-03", "alice", { today: "LP を作る" });
+  await write(s, "2026-12-01", "bob", { today: "#12 を直す" });
+  const body = await (await s.fetch(read("?date=2026-12-03"))).json();
+  assert.deepEqual(body.carry.alice, {
+    date: "2026-12-02",
+    items: [
+      { text: "LP を作る", refs: [], count: 3, since: "2026-11-30" },
+      { text: "資料を読む", refs: [], count: 1, since: "2026-12-02" },
+    ],
+    more: 0,
+    dropped: null,
+  });
+  // 前日（12/2）に言っていない人も、前回言った日の分を返す。
+  assert.equal(body.carry.bob.date, "2026-12-01");
+  // 12/1 に言って、12/2 の今日にも昨日にも出てこない項目。
+  const next = await (await s.fetch(read("?date=2026-12-02"))).json();
+  assert.deepEqual(next.carry.alice.dropped, {
+    date: "2026-11-30",
+    items: [{ text: "会場を探す", refs: [] }],
+  });
+  // 記録の無い人は入れない。
+  const first = await (await s.fetch(read("?date=2026-11-30"))).json();
+  assert.deepEqual(first.carry, {});
 });
