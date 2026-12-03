@@ -1138,6 +1138,9 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
   await expect(viewer.locator("#stage-title")).toHaveText(
     "全体の連絡・共有事項",
   );
+  await expect(viewer.locator(".transcript header")).toContainText(
+    "Alice Example さんの画面で聞き取っています",
+  );
 
   // 進行役の画面で足したメモが出る。
   await page.locator("#memo-input").fill("発表会は金曜");

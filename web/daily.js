@@ -1232,11 +1232,14 @@ function transcriptBox(phase) {
       el(
         "span",
         { class: "muted" },
-        voice.active
-          ? voice.phaseLock
-            ? ""
-            : "話すとここに出ます"
-          : "音声入力は止まっています",
+        // 見ている画面では、自分の音声入力ではなく進行役の画面で聞き取っていることを示す。
+        remote
+          ? `${hostName()} さんの画面で聞き取っています`
+          : voice.active
+            ? voice.phaseLock
+              ? ""
+              : "話すとここに出ます"
+            : "音声入力は止まっています",
       ),
     ),
     el(
