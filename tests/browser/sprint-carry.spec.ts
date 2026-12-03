@@ -10,7 +10,11 @@ import { setup } from "./fixtures";
 // - キーボードだけで選び・送れる。全画面の閲覧モードでは出さない
 const SPRINT1 = { number: 1, title: "Sprint 1", state: "OPEN", dueOn: null };
 
-async function ready(page: Page, response?: (body: any) => any) {
+async function ready(
+  page: Page,
+  response?: (body: any) => any,
+  { fewChildren = false } = {},
+) {
   const stamp = "2026-10-28T02:00:00.000Z";
   await page.clock.install({ time: new Date(stamp) });
   await page.route("**/api/current-sprint", (r) =>
@@ -47,6 +51,19 @@ async function ready(page: Page, response?: (body: any) => any) {
     number: 2,
     title: "Sprint 2",
   };
+  // 送る件数が多いと遅い runner で待ちきれないため、未完了の子タスクを PBI ごとに 3 件までにする
+  // （1 件ずつ順に送る契約は 3 件で確かめられる。残りは完了にして対象から外す）。
+  if (fewChildren)
+    for (const laneId of ["p0", "p6"])
+      f.board.tasks
+        .filter(
+          (t: any) =>
+            t.lane === laneId &&
+            ["未整理", "作業中", "レビュー中"].includes(t.status) &&
+            t.milestone?.number === 1,
+        )
+        .slice(3)
+        .forEach((t: any) => (t.status = "完了"));
   const writes: any[] = [];
   let inflight = 0;
   const most = { value: 0 };
@@ -100,10 +117,11 @@ const box = (page: Page, n: number) =>
 test("対象の PBI だけを並べ、外した PBI は送らず、PBI と子タスクを 1 件ずつ移す", async ({
   page,
 }) => {
-  const f = await ready(page);
+  const f = await ready(page, undefined, { fewChildren: true });
   // 送る前の子タスクの集合（送ると fixture の milestone が変わるため先に取る）。
   const p0 = f.open("p0"),
     p6 = f.open("p6");
+  expect([p0.length, p6.length]).toEqual([3, 3]);
   const list = page.locator("#sprint-carry-list label");
   await expect(list).toHaveCount(3);
   await expect(list.nth(0)).toContainText("#1 ");
