@@ -53,7 +53,7 @@ export interface Env extends AuthConfig {
   MEETINGS_SERVICE_SMOKE?: string;
   /**
    * "true" の間だけ、CI の service token にデイリーの本番確認の経路（GET /api/daily/features・
-   * POST /api/daily/voice-token・GET /api/daily/activity）を許す。記録（/api/daily）は読めない。
+   * POST /api/daily/voice-token・POST /api/daily/ai・GET /api/daily/activity）を許す。記録（/api/daily）は読めない。
    * 確認の間だけ `wrangler secret put` で置き、終わったら消す（OPERATIONS.md）。
    */
   DAILY_SERVICE_SMOKE?: string;
@@ -399,11 +399,13 @@ export function createWorker(
               url.pathname === "/api/meetings/digest" &&
               request.method === "POST";
             // デイリーの本番確認（明示の secret がある間）。使える補助の表示・音声の一時トークン・
-            // GitHub の履歴の読み取りだけ。発言の記録（/api/daily）は読めも書けもしない。
-            // 漏れたときの影響は音声の 1 日の回数（40 回）を使われることと、履歴を読まれることに限られる。
+            // 作り物の発言での AI の整え・GitHub の履歴の読み取りだけ。発言の記録（/api/daily）は読めも書けもしない。
+            // 漏れたときの影響は音声と AI の 1 日の回数・予算を使われることと、履歴を読まれることに限られる。
             const dailySmoke =
               env.DAILY_SERVICE_SMOKE === "true" &&
-              ((url.pathname === "/api/daily/voice-token" &&
+              ((["/api/daily/voice-token", "/api/daily/ai"].includes(
+                url.pathname,
+              ) &&
                 request.method === "POST") ||
                 (["/api/daily/features", "/api/daily/activity"].includes(
                   url.pathname,
