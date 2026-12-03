@@ -416,6 +416,46 @@ test("全体連絡と先生の講評はメモを積み重ね、並びと呼び�
   });
 });
 
+test("あとで話す: 発表の「あとで共有・相談したい」を講評の前にまとめ、記入を直すと一覧も変わる", async ({
+  page,
+}) => {
+  const entry = (today: string) => ({
+    yesterday: "",
+    today,
+    blockers: "",
+    absent: false,
+    rev: 1,
+    by: "x",
+    at: 1,
+  });
+  server(page, {
+    entries: {
+      alice: entry("LP の文言を直す（あとで bob と相談したい）"),
+      carol: entry("発表資料を作る"),
+    },
+  });
+  await page.goto("/daily");
+  const teacher = page.locator('#phases [data-phase="teacher"]');
+  await expect(teacher).toContainText("あとで 1");
+  await teacher.click();
+  const box = page.getByRole("region", { name: "あとで話す" });
+  await expect(box.locator(".later-item")).toHaveCount(1);
+  await expect(box).toContainText("LP の文言を直す（あとで bob と相談したい）");
+  await expect(box).toContainText("関係する人: bob");
+
+  await page.locator('#phases [data-phase="carol"]').click();
+  await page
+    .getByLabel("今日やること")
+    .fill("発表資料を作る\nあとで構成を共有したい");
+  await teacher.click();
+  await expect(box.locator(".later-item")).toHaveCount(2);
+  await box.getByRole("button", { name: "alice" }).click();
+  await expect(page.locator('#phases [data-phase="alice"]')).toHaveAttribute(
+    "aria-current",
+    "step",
+  );
+});
+
 test("音声と AI はキーが無ければ出さない。キーがあればボタンを出す", async ({
   page,
 }) => {
