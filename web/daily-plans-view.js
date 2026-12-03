@@ -92,6 +92,36 @@ function message(text) {
   );
 }
 
+// 前の記入で言ったのに、最後の記入の「今日やること」にも「昨日やったこと」にも出てこない項目（#288 の「触れていない」）。
+// 消さずに薄く残し、進行役が「あれはどうなった？」と聞けるようにする。終わったかどうかは決めつけない。
+function dropped(p) {
+  if (!p.dropped?.items?.length) return null;
+  const when = shortDate(p.dropped.date);
+  return node(
+    "div",
+    { class: "plans-dropped" },
+    node(
+      "p",
+      {
+        class: "plans-dropped-head",
+        title: `${when} の「今日やること」のうち、${shortDate(p.date)} の「今日やること」にも「昨日やったこと」にも見つからなかった項目です（言い方と #番号の照らし合わせ）`,
+      },
+      `${when} に言って、その後出てこない`,
+    ),
+    node(
+      "ul",
+      { class: "plans-dropped-items" },
+      ...p.dropped.items.map((it) =>
+        node(
+          "li",
+          {},
+          node("span", { class: "plans-text" }, ...lineWithRefs(it.text)),
+        ),
+      ),
+    ),
+  );
+}
+
 function render(data) {
   const base = data.date;
   const rows = data.plans.map((p) => {
@@ -140,6 +170,7 @@ function render(data) {
             { class: "plans-none" },
             `直近 ${PLANS_LOOKBACK} 回の記入に「今日やること」がありません`,
           ),
+      dropped(p),
     );
   });
   panel.replaceChildren(
@@ -147,7 +178,7 @@ function render(data) {
     node(
       "p",
       { class: "plans-note" },
-      `${shortDate(base)} までにデイリーで言った「今日やること」。前の記録の日から続けて言っている項目に、続いた回数を出します（言い方と #番号で照らし合わせ、AI は使いません）。`,
+      `${shortDate(base)} までにデイリーで言った「今日やること」。前の記録の日から続けて言っている項目に続いた回数を、前に言ったのにその後の話に出てこない項目を下に薄く出します（言い方と #番号で照らし合わせ、AI は使いません）。`,
     ),
     node("ol", { class: "plans-list" }, ...rows),
   );
