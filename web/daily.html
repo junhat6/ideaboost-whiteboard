@@ -26,6 +26,20 @@
       </nav>
       <div class="head-actions">
         <span id="voice-state" class="voice-state" hidden></span>
+        <span
+          id="route-mode"
+          class="route-mode"
+          role="group"
+          aria-label="音声の振り分け"
+          hidden
+        >
+          <span class="route-label">振り分け</span
+          ><button type="button" data-route="prefix" aria-pressed="true">
+            前置きで</button
+          ><button type="button" data-route="focus" aria-pressed="false">
+            選んだ欄へ
+          </button>
+        </span>
         <button
           id="voice-toggle"
           type="button"
@@ -40,6 +54,7 @@
       </div>
     </header>
     <main class="daily-main">
+      <nav id="days" class="days" aria-label="直近 1 週間の日付"></nav>
       <nav class="rail" aria-label="進行">
         <ol id="phases" class="phases"></ol>
         <div class="rail-foot">

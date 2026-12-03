@@ -3,6 +3,7 @@ import { handleApi, githubWritesDisabled } from "../server/github.mjs";
 import { handleMcp, MCP_BODY_MAX } from "./mcp";
 import { handleMeetings } from "../server/meetings.mjs";
 import { handleDaily, dailyJstDate } from "../server/daily.mjs";
+import { aiAvailable } from "../server/ai.mjs";
 export interface Env extends AuthConfig {
   ASSETS: Fetcher;
   AUTH_MODE?: string;
@@ -793,9 +794,8 @@ export function createWorker(
             Response.json({
               ...data,
               features: {
-                ai:
-                  typeof env.GEMINI_API_KEY === "string" &&
-                  env.GEMINI_API_KEY.length >= 20,
+                // Gemini のキーか、Workers AI（会議まとめと同じ予算）のどちらかがあれば使える。
+                ai: aiAvailable(env),
                 voice: !!env.ELEVENLABS_API_KEY,
                 github:
                   !!env.GITHUB_APP_ID &&
@@ -812,12 +812,17 @@ export function createWorker(
           );
           const result = await daily(internal, env, {
             roster: dailyRoster(env),
-            reserve: async (kind: "ai" | "voice", limit: number) => {
+            reserve: async (
+              kind: "ai" | "voice" | "ai-neurons",
+              limit: number,
+              amount = 1,
+            ) => {
               try {
                 return await store.reserve(
                   kind,
                   dailyJstDate(Date.now()),
                   limit,
+                  amount,
                 );
               } catch {
                 return false; // 上限を確かめられないときは外部 API を呼ばない（fail closed）。

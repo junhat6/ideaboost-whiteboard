@@ -341,6 +341,12 @@ test("AI・音声の 1 日の回数の上限は日ごとに数え直す", async 
   assert.equal(await s.reserve("voice", "2026-12-03", 2), true);
   assert.equal(await s.reserve("ai", "2026-12-04", 2), true);
   assert.equal(await s.reserve("ai", "bad", 2), false);
+  // neurons の見積りは量で数え、足して超えるなら断る（足した分も数えない）。
+  assert.equal(await s.reserve("ai-neurons", "2026-12-03", 100, 60), true);
+  assert.equal(await s.reserve("ai-neurons", "2026-12-03", 100, 60), false);
+  assert.equal(await s.reserve("ai-neurons", "2026-12-03", 100, 40), true);
+  assert.equal(await s.reserve("ai-neurons", "2026-12-03", 100, 0), false);
+  assert.equal(await s.reserve("other" as any, "2026-12-03", 100), false);
 });
 
 // ---- Worker の経路 ----
@@ -707,4 +713,78 @@ test("保存期間を過ぎた日は消える前でも読ませず、前日の�
   const old = await (await s.fetch(get("2026-12-01"))).json();
   assert.deepEqual(old.day.entries, {});
   assert.equal(ledger.rows.has("day:2026-12-01"), true);
+});
+
+test("第一責任は人ごとに 3 つまで、日をまたいで残り、rev で競合を検出する", async () => {
+  const s = store();
+  const put = (body: object) =>
+    s.fetch(post({ requestId: id(), op: "duties", login: "alice", ...body }));
+  const ok = await (
+    await put({
+      rev: 0,
+      duties: ["IdeaBoost をより良く", " ", "企業コンタクト"],
+    })
+  ).json();
+  assert.deepEqual(ok.duties.duties, [
+    "IdeaBoost をより良く",
+    "企業コンタクト",
+  ]);
+  assert.equal((await put({ rev: 0, duties: ["x"] })).status, 409);
+  assert.equal(
+    (await (await put({ rev: 1, duties: ["a", "b", "c", "d"] })).json()).error,
+    "invalid_fields",
+  );
+  assert.equal(
+    (await (await put({ rev: 1, duties: ["あ".repeat(61)] })).json()).error,
+    "text_too_long",
+  );
+  assert.equal(
+    (await (await put({ rev: 1, duties: [42] })).json()).error,
+    "invalid_fields",
+  );
+  assert.equal(
+    (
+      await (
+        await s.fetch(
+          post({
+            requestId: id(),
+            op: "duties",
+            login: "mallory",
+            rev: 0,
+            duties: [],
+          }),
+        )
+      ).json()
+    ).error,
+    "invalid_member",
+  );
+  // どの日を開いても同じ第一責任。
+  for (const date of ["2026-12-01", "2026-12-03"])
+    assert.deepEqual(
+      (await (await s.fetch(get(date))).json()).duties.alice.duties,
+      ["IdeaBoost をより良く", "企業コンタクト"],
+    );
+});
+
+test("音声の前置きで欄を分け、前置きの無い続きは直前の欄へ、どれでもなければ振り分けない", async () => {
+  const { routeSegments } = await import("../web/daily-phrases.js");
+  assert.deepEqual(
+    routeSegments(
+      "昨日やったことはログインを直しました。今日やることは資料を作ります、困っていることは特にないです",
+    ),
+    [
+      { field: "yesterday", text: "ログインを直しました。" },
+      { field: "today", text: "資料を作ります" },
+      { field: "blockers", text: "特にないです" },
+    ],
+  );
+  assert.deepEqual(routeSegments("終わっていることはレビューです"), [
+    { field: "yesterday", text: "レビューです" },
+  ]);
+  assert.deepEqual(routeSegments("あと図も", "today"), [
+    { field: "today", text: "あと図も" },
+  ]);
+  assert.deepEqual(routeSegments("よろしくお願いします"), [
+    { field: null, text: "よろしくお願いします" },
+  ]);
 });
