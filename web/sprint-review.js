@@ -1142,6 +1142,13 @@ export function renderReview(root, m, notes) {
             : null,
         ].filter(Boolean)
       : []),
+    // 次の Sprint の候補（#312）。候補とベロシティが届いてから renderNext が埋める。
+    el("h3", {}, NEXT_LABEL),
+    el(
+      "div",
+      { id: "review-next", class: "review-next" },
+      el("p", { class: "review-unset" }, "読み込み中…"),
+    ),
     el("h3", { id: "review-reflection-heading" }, "反省"),
     ...[stallsElement(m), dailiesElement(m)].filter(Boolean),
     el("div", { id: "review-carried", class: "review-carried", hidden: true }),
@@ -2766,5 +2773,310 @@ export function coverImageSvg(m) {
       ),
     );
   out.push("</svg>");
+  return { markup: out.join(""), width: W, height: H };
+}
+
+// 次の Sprint の候補（#312）。スプリントレビューの最後に「次に何をやるか」（プロダクトバックログの上位）を
+// ステークホルダーと確かめるため、今の Sprint に入っていない Open の PBI を共有手動順（ADR 023）の上から並べ、
+// プランニングと同じ平均ベロシティ（#209）に収まる位置へ線を引く。線の数え方はボードとピッカーの線（#216・#219）と
+// 同じ velocityCut。目安は平均だけにし、前回のベロシティへは落とさない（「平均の線」と読まれるため）。
+// SP 未設定は「未設定」、確かめられない SP は「—」のまま出し、0 や推測で埋めない（そこから先の線は断定しない）。
+export const NEXT_LABEL = "次の Sprint の候補";
+export const NEXT_IMAGE_WIDTH = 1600;
+export const NEXT_IMAGE_HEIGHT = 900;
+// 1600×900 に本文 20px で収まる行数。超えたら先頭から入るだけ描き、画像の中に「ほか N件」を出す。
+export const NEXT_IMAGE_ROWS = 12;
+
+/**
+ * 候補の並びと平均の線。Issue・Project は読むだけで、ここは渡された値を並べ替えずに数える。
+ * - 候補: lanes（共有手動順）のうち PBI・Open・見送り/取消でない・まとめの PBI でない・レビュー中の Sprint の
+ *   milestone でないもの。milestone が分からない（null）ときは、まとめの PBI だけを外す。
+ * - 線: 平均が出せないとき（読み込み中・読めない・終わった Sprint が 1 つ以下・取得できない Sprint がある・
+ *   SP 未設定の完了 PBI を含む）は target を null にし、reason にその旨を返す。
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {{lanes: any[], points: (lane: any) => number|null|undefined, milestone: number|null}} source
+ * @param {{velocity?: {state: string, sprints?: any[]}}} notes
+ */
+export function nextCandidates(m, source, notes) {
+  const inReview = new Set((m?.pbis || []).map((p) => p.id));
+  const milestone = Number.isSafeInteger(source?.milestone)
+    ? source.milestone
+    : null;
+  const items = (Array.isArray(source?.lanes) ? source.lanes : [])
+    .filter(
+      (l) =>
+        l &&
+        l.type === "PBI" &&
+        l.state !== "CLOSED" &&
+        !canceled(l) &&
+        !inReview.has(l.id) &&
+        !(milestone !== null && l.milestone?.number === milestone),
+    )
+    .map((l) => {
+      const sp = source.points(l);
+      return {
+        id: l.id,
+        number: l.number ?? null,
+        title: String(l.title ?? ""),
+        url: l.url || "",
+        sp: finite(sp) ? sp : null,
+        spUnknown: !finite(sp) && sp !== null,
+      };
+    });
+  const { state, sprints = [] } = notes?.velocity || {};
+  let target = null,
+    reason = "";
+  if (state === "loading")
+    reason = "ベロシティを読み込み中です（線はまだ引きません）";
+  else if (state !== "ok")
+    reason = "ベロシティを読めないため、平均の線を引きません";
+  else {
+    const average = averageVelocity(sprints);
+    if (!average)
+      reason = "終わった Sprint が 2 つ未満のため、平均の線を引きません";
+    else if (average.state !== "ok")
+      reason = `直近 ${average.count} Sprint に取得できない Sprint があるため、平均の線を引きません`;
+    else if (average.unpointed)
+      reason = `直近 ${average.count} Sprint の平均 ${average.average} SP は SP 未設定の完了 PBI ${average.unpointed}件を含むため、線を引きません`;
+    else target = { value: average.average, count: average.count };
+  }
+  let cut = null;
+  if (target && items.length) {
+    const points = new Map();
+    for (const p of items) if (!p.spUnknown) points.set(p.id, p.sp);
+    cut = velocityCut(
+      items.map((p) => ({ id: p.id })),
+      points,
+      target.value,
+    );
+  }
+  return { items, target, reason, cut };
+}
+
+/**
+ * 線の位置（何件目の下か、-1 は先頭の上）。線を引かないときは null。
+ * @param {ReturnType<typeof nextCandidates>} next
+ */
+export function nextCutIndex(next) {
+  const cut = next?.cut;
+  return cut && cut.state === "ok" ? cut.count - 1 : null;
+}
+
+/** 線の 1 行（画面と画像で同じ文）。 @param {ReturnType<typeof nextCandidates>} next */
+export function nextCutText(next) {
+  if (!next.items.length)
+    return "今の Sprint に入っていない Open の PBI はありません";
+  if (!next.target) return next.reason;
+  const goal = `直近 ${next.target.count} Sprint の平均 ${next.target.value} SP`;
+  const cut = next.cut;
+  const at = (id) => ref(next.items.find((p) => p.id === id)?.number ?? null);
+  if (cut.state === "short")
+    return `候補すべて（${next.items.length}件・計 ${cut.total} SP）でも${goal} に届きません`;
+  if (cut.state === "ok")
+    return cut.count
+      ? `${goal} に収まるのは上から ${cut.count}件（${at(next.items[cut.count - 1].id)} まで）・線より上の計 ${cut.total} SP`
+      : `最初の ${at(cut.over)} だけで${goal} を超えます（線より上の計 0 SP）`;
+  return `${at(cut.at)} の SP が${cut.state === "unset" ? "未設定の" : "確かめられない"}ため、${goal} に収まる位置を出せません${cut.count ? `（上から ${cut.count}件で計 ${cut.total} SP）` : ""}`;
+}
+
+/**
+ * 画面の「次の Sprint の候補」の節を描く（候補が届いたとき・ベロシティが届いたときに呼ぶ）。
+ * @param {HTMLElement} root renderReview と同じ root
+ * @param {ReturnType<typeof nextCandidates> | {loading: true} | {skip: string}} next
+ */
+export function renderNext(root, next) {
+  const box = root.querySelector("#review-next");
+  if (!box) return;
+  if ("loading" in next || "skip" in next) {
+    box.replaceChildren(
+      el(
+        "p",
+        { class: "review-unset" },
+        "skip" in next ? next.skip : "読み込み中…",
+      ),
+    );
+    return;
+  }
+  const index = nextCutIndex(next);
+  const list = next.items.length
+    ? el(
+        "ol",
+        { class: "review-next-list" },
+        ...next.items.map((p, i) =>
+          el(
+            "li",
+            {
+              "data-review-next": p.id,
+              class: i === index ? "review-cut" : "",
+            },
+            link(p.url, `${ref(p.number)} ${p.title}`),
+            el(
+              "span",
+              {
+                class: `review-next-sp${p.sp === null ? " review-unset" : ""}`,
+              },
+              p.spUnknown
+                ? "SP —"
+                : `${spText(p)}${p.sp === null ? "" : " SP"}`,
+            ),
+          ),
+        ),
+      )
+    : null;
+  box.classList.toggle("review-next-top-cut", index === -1);
+  box.replaceChildren(
+    ...(list ? [list] : []),
+    el(
+      "p",
+      {
+        id: "review-next-text",
+        class:
+          next.target && next.items.length ? "review-cut-text" : "review-unset",
+      },
+      nextCutText(next),
+    ),
+  );
+}
+
+/**
+ * 次の Sprint の候補の画像（白地・16:9）。
+ * @param {ReturnType<typeof reviewModel>} m
+ * @param {ReturnType<typeof nextCandidates>} next
+ * @returns {{markup: string, width: number, height: number}}
+ */
+export function nextImageSvg(m, next) {
+  const W = NEXT_IMAGE_WIDTH,
+    H = NEXT_IMAGE_HEIGHT,
+    pad = 32,
+    top = 108,
+    headHeight = 44,
+    rowHeight = 48,
+    numberWidth = 120,
+    spWidth = 160,
+    titleWidth = W - pad * 2 - numberWidth - spWidth;
+  const x = {
+    number: pad,
+    title: pad + numberWidth,
+    sp: pad + numberWidth + titleWidth,
+  };
+  const text = (tx, ty, size, weight, fill, value, extra = "") =>
+    `<text x="${tx}" y="${ty}" font-size="${size}" font-weight="${weight}" fill="${fill}" font-family="sans-serif"${extra}>${xml(value)}</text>`;
+  const middle = ' text-anchor="middle"';
+  const shown = next.items.slice(0, NEXT_IMAGE_ROWS),
+    hidden = next.items.length - shown.length;
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`,
+    `<rect width="${W}" height="${H}" fill="${boardPalette.background}"/>`,
+    text(pad, 54, 28, 700, boardPalette.ink, NEXT_LABEL),
+    text(
+      pad,
+      86,
+      16,
+      400,
+      boardPalette.muted,
+      fit(
+        `共有手動順の上から・${m.sprint ? `${m.sprint}に` : "今の Sprint に"}入っていない Open の PBI ${next.items.length}件`,
+        W - pad * 2,
+        16,
+      ).line,
+    ),
+  ];
+  if (!next.items.length) {
+    out.push(
+      text(
+        W / 2,
+        H / 2 + 20,
+        48,
+        700,
+        boardPalette.muted,
+        "なし",
+        ' text-anchor="middle" data-next-none=""',
+      ),
+      "</svg>",
+    );
+    return { markup: out.join(""), width: W, height: H };
+  }
+  const tableBottom = top + headHeight + rowHeight * shown.length;
+  out.push(
+    `<rect x="${pad}" y="${top}" width="${W - pad * 2}" height="${headHeight}" fill="${boardPalette.head}"/>`,
+    text(x.number + 14, top + 29, 17, 700, boardPalette.ink, "#"),
+    text(x.title + 14, top + 29, 17, 700, boardPalette.ink, "PBI"),
+    text(x.sp + spWidth / 2, top + 29, 17, 700, boardPalette.ink, "SP", middle),
+  );
+  shown.forEach((p, r) => {
+    const y = top + headHeight + rowHeight * r,
+      base = y + 32;
+    out.push(
+      `<g data-next-row="${r}" data-number="${p.number ?? ""}" data-sp="${xml(spText(p))}">`,
+      `<rect x="${pad}" y="${y}" width="${W - pad * 2}" height="${rowHeight}" fill="${r % 2 ? boardPalette.lane : boardPalette.background}"/>`,
+      text(x.number + 14, base, 20, 700, boardPalette.ink, ref(p.number)),
+      text(
+        x.title + 14,
+        base,
+        20,
+        500,
+        boardPalette.ink,
+        fit(p.title, titleWidth - 28, 20).line,
+      ),
+      text(
+        x.sp + spWidth / 2,
+        base,
+        20,
+        700,
+        p.sp === null ? boardPalette.muted : boardPalette.ink,
+        spText(p),
+        middle,
+      ),
+      "</g>",
+    );
+  });
+  const grid = [];
+  for (let r = 0; r <= shown.length; r++) {
+    const y = top + headHeight + rowHeight * r;
+    grid.push(`<line x1="${pad}" x2="${W - pad}" y1="${y}" y2="${y}"/>`);
+  }
+  grid.push(`<line x1="${pad}" x2="${W - pad}" y1="${top}" y2="${top}"/>`);
+  for (const gx of [x.number, x.title, x.sp, W - pad])
+    grid.push(`<line x1="${gx}" x2="${gx}" y1="${top}" y2="${tableBottom}"/>`);
+  out.push(
+    `<g stroke="${boardPalette.line}" stroke-width="1">${grid.join("")}</g>`,
+  );
+  // 線は収まる最後の行の下辺（最初の 1 件で超えるときは表の上辺）に、PBI 一覧の画像と同じ accent の点線で引く。
+  // 線の位置が「ほか N件」に隠れた行の下なら、画像には引かずに文で位置を言う。
+  const index = nextCutIndex(next);
+  let line = nextCutText(next);
+  if (index !== null && index < shown.length) {
+    const y = top + headHeight + rowHeight * (index + 1);
+    out.push(
+      `<line x1="${pad}" x2="${W - pad}" y1="${y}" y2="${y}" stroke="${cutColor}" stroke-width="3" stroke-dasharray="10 6" data-next-cut="${index}"/>`,
+    );
+  } else if (index !== null) line += "（線は画像に入らない行の下）";
+  let y = tableBottom + 40;
+  if (hidden > 0) {
+    out.push(
+      text(
+        pad,
+        y,
+        20,
+        700,
+        boardPalette.ink,
+        `ほか ${hidden}件（共有手動順でこの下に続きます）`,
+        ' data-next-hidden=""',
+      ),
+    );
+    y += 36;
+  }
+  out.push(
+    text(
+      pad,
+      y,
+      18,
+      700,
+      next.target ? cutColor : boardPalette.muted,
+      fit(line, W - pad * 2, 18).line,
+      ' data-next-text=""',
+    ),
+    "</svg>",
+  );
   return { markup: out.join(""), width: W, height: H };
 }

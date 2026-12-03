@@ -915,8 +915,30 @@ kbd {
 .today-table tbody th {
   width: 9em;
 }
-.today-table thead th:last-child {
-  width: 16em;
+.today-table .copy-cell {
+  width: 11em;
+  text-align: right;
+}
+/* 番を終えたばかりの人の行（#314）: 省略せずに出し、accent の左帯で示す */
+.today-table tr.just-done th {
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+.today-table .full {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.today-table tbody th button.link {
+  text-align: left;
+}
+.today-table .row-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.today-table .copy-row.changed:not(.primary) {
+  border-color: var(--status-yellow);
 }
 .today-table tr.current {
   background: var(--selected);

@@ -7,6 +7,10 @@ import {
   coverImageSvg,
   pbiTableImageSvg,
   goalImageSvg,
+  NEXT_IMAGE_ROWS,
+  nextCandidates,
+  nextCutText,
+  nextImageSvg,
   REMAINING_IMAGE_ROWS,
   remainingImageSvg,
   reflectionImageSvg,
@@ -1664,4 +1668,124 @@ test("cover image shows the sprint, its goal state and reached SP without assert
     /data-cover-cut="">「…」で切った Sprint の目標は、まとめに全文があります</,
   );
   assert.doesNotMatch(long.markup, /目標の行 30/);
+});
+
+// 次の Sprint の候補（#312）: 今の Sprint に入っていない Open の PBI を共有手動順のまま並べ、プランニングと同じ
+// 平均（#209、終わった Sprint すべてから。レビュー中の Sprint が終わっていれば含む）に収まる位置で線を引く。
+// SP 未設定を 0 として足さず、平均が出せないときは線を引かずに理由を出す。入りきらない件数は画像に出す。
+test("next sprint candidates keep shared order, skip the reviewed sprint and cut at the planning average", () => {
+  const m = reviewModel({
+    lanes: [lane("p1", 1, { milestone: { number: 10 } })],
+    tasks: [],
+    points: () => 3,
+    goal,
+    sprint: "Sprint 10",
+  });
+  const lanes = [
+    lane("p1", 1, { milestone: { number: 10 } }), // まとめの PBI
+    lane("p2", 2, { milestone: { number: 10 } }), // 同じ Sprint（ボードに出していない）
+    lane("p3", 3),
+    lane("p4", 4, { state: "CLOSED", stateReason: "COMPLETED" }),
+    lane("p5", 5, { status: "見送り" }),
+    { ...lane("t6", 6), type: "Task" },
+    lane("p7", 7, { milestone: { number: 11 } }),
+    lane("p8", 8),
+    lane("p9", 9),
+  ];
+  const sp: Record<string, number | null | undefined> = {
+    p3: 5,
+    p7: 8,
+    p8: 3,
+    p9: null,
+  };
+  const source = { lanes, points: (l: any) => sp[l.id], milestone: 10 };
+  const sprint = (n: number, velocity: number) => ({
+    number: n,
+    title: `Sprint ${n}`,
+    velocity,
+    pbis: 3,
+    unpointed: 0,
+  });
+  const ok = {
+    velocity: {
+      state: "ok",
+      sprints: [sprint(10, 15), sprint(9, 12), sprint(8, 12)],
+    },
+  };
+  const next = nextCandidates(m, source, ok);
+  assert.deepEqual(
+    next.items.map((p) => [p.number, p.sp]),
+    [
+      [3, 5],
+      [7, 8],
+      [8, 3],
+      [9, null],
+    ],
+  );
+  // (15 + 12 + 12) / 3 = 13: 5 + 8 = 13 は収まり、次の 3 で超える → 2 件目の下。
+  assert.equal(next.target?.value, 13);
+  assert.deepEqual(next.cut, { state: "ok", count: 2, total: 13, over: "p8" });
+  assert.equal(
+    nextCutText(next),
+    "直近 3 Sprint の平均 13 SP に収まるのは上から 2件（#7 まで）・線より上の計 13 SP",
+  );
+  const image = nextImageSvg(m, next);
+  assert.equal(image.width * 9, image.height * 16);
+  assert.match(image.markup, /data-next-cut="1"/);
+  assert.match(image.markup, /data-number="9" data-sp="未設定"/);
+  assert.doesNotMatch(image.markup, /data-next-hidden/);
+
+  // SP 未設定に当たったら、そこから先の位置を断定しない（0 として足さない）。
+  const unset = nextCandidates(
+    m,
+    { ...source, points: (l: any) => ({ ...sp, p7: null })[l.id] },
+    ok,
+  );
+  assert.equal(unset.cut?.state, "unset");
+  assert.equal(
+    nextCutText(unset),
+    "#7 の SP が未設定のため、直近 3 Sprint の平均 13 SP に収まる位置を出せません（上から 1件で計 5 SP）",
+  );
+  assert.doesNotMatch(nextImageSvg(m, unset).markup, /data-next-cut=/);
+
+  // 平均が出せないときは線を引かず、その旨を出す（前回のベロシティへ落とさない）。
+  for (const [velocity, reason] of [
+    [{ state: "ok", sprints: [sprint(9, 12)] }, "2 つ未満"],
+    [
+      {
+        state: "ok",
+        sprints: [sprint(9, 12), { title: "Sprint 8", velocity: null }],
+      },
+      "取得できない Sprint",
+    ],
+    [
+      {
+        state: "ok",
+        sprints: [sprint(9, 12), { ...sprint(8, 10), unpointed: 1 }],
+      },
+      "SP 未設定の完了 PBI 1件",
+    ],
+    [{ state: "unavailable", sprints: [] }, "読めない"],
+  ] as const) {
+    const none = nextCandidates(m, source, { velocity });
+    assert.equal(none.target, null);
+    assert.equal(none.cut, null);
+    assert.ok(nextCutText(none).includes(reason), nextCutText(none));
+    const markup = nextImageSvg(m, none).markup;
+    assert.doesNotMatch(markup, /data-next-cut=/);
+    assert.match(markup, new RegExp(reason));
+  }
+
+  // 入りきらない候補は「ほか N件」を画像の中に出す。
+  const many = Array.from({ length: NEXT_IMAGE_ROWS + 3 }, (_, i) =>
+    lane(`q${i}`, 100 + i),
+  );
+  const long = nextImageSvg(
+    m,
+    nextCandidates(m, { lanes: many, points: () => 1, milestone: 10 }, ok),
+  ).markup;
+  assert.equal(long.match(/data-next-row=/g)?.length, NEXT_IMAGE_ROWS);
+  assert.match(long, />ほか 3件（共有手動順でこの下に続きます）</);
+  // 13 件目の下の線は画像に入らないので、文で言う。
+  assert.match(long, /線は画像に入らない行の下/);
 });
