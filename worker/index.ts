@@ -37,7 +37,6 @@ export interface Env extends AuthConfig {
   GITHUB_INSTALLATION_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
   MEETINGS_AI_ENABLED?: string;
-  MEETINGS_LOGGER_READ_ENABLED?: string;
   /**
    * Cloudflare Workers AI の binding（ADR 015）。アカウントは Workers Paid で、無料枠を超えると課金されるため、
    * MEETINGS_BUDGET の 1 日の予算と組で使う（どちらかが無ければ AI を呼ばない）。
@@ -47,7 +46,7 @@ export interface Env extends AuthConfig {
   MEETINGS_BUDGET?: DurableObjectNamespace<import("./entry").MeetingsBudget>;
   /**
    * "true" の間だけ、CI の service token に会議まとめの「貼り付け」での生成（POST /api/meetings/digest）を許す。
-   * 本番での動作確認の間だけ `wrangler secret put` で置き、終わったら消す（OPERATIONS.md）。会議記録の読み取りは常に不可。
+   * 本番での動作確認の間だけ `wrangler secret put` で置き、終わったら消す（OPERATIONS.md）。
    */
   MEETINGS_SERVICE_SMOKE?: string;
 }
@@ -309,8 +308,8 @@ export function createWorker(
                 url.pathname,
               ) ||
               (!url.pathname.startsWith("/api/") && url.pathname !== "/mcp");
-            // 例外は会議まとめの本番確認だけ（明示の secret がある間）。GitHub へは書かず、
-            // 貼り付けた本文を整理して返すだけ。会議記録の読み取りは meetings.mjs が断る。
+            // 例外は会議まとめの本番確認だけ（明示の secret がある間）。GitHub へは読みにも書きにも行かず、
+            // 送った本文を整理して返すだけ。漏れたときの影響は AI の 1 日の予算を使われることに限られる。
             const meetingSmoke =
               env.MEETINGS_SERVICE_SMOKE === "true" &&
               url.pathname === "/api/meetings/digest" &&
