@@ -102,6 +102,8 @@ const state = {
   dutyEdit: null, // 編集中の login
   dutyDraft: null, // 編集中に打った値（描き直しや競合で消さない）
   tidy: new Map(), // `${date}|${login}` → 発言を整える処理の状態 {running, error, doneLines, lastAt, timer, again}
+  justDone: "", // 番を終えたばかりの人（#314、表でその行を省略せずに出す）
+  copied: new Map(), // `${date}|${login}` → その画面で管理簿の形にコピーした 1 行（#314、保存しない）
   route: "prefix", // 音声の振り分け: prefix（前置き）・focus（選んだ欄）
   loading: true,
   loadError: "",
@@ -136,6 +138,7 @@ async function api(path, { method = "GET", body } = {}) {
 let loadSeq = 0;
 async function load(date) {
   const seq = ++loadSeq;
+  if (date !== state.date) state.justDone = "";
   state.loading = true;
   render();
   const r = await api("api/daily" + (date ? "?date=" + date : ""));
@@ -244,6 +247,9 @@ function selectPhase(key, { focus = false } = {}) {
   state.phase = key;
   state.dutyEdit = null;
   state.dutyDraft = null;
+  // 次の人へ移ったら、表で前の人の行を「いま終わった」として省略せずに出し、すぐコピーできるようにする（#314）。
+  if (prev !== key && !(prev in MEMO_TITLES)) state.justDone = prev;
+  else if (state.justDone === key) state.justDone = "";
   // 次の人へ移ったら、前の人の記入を管理簿用の短い文に裏でまとめる（発表の流れを止めない）。
   // 番が終わった人の発言を最後にもう一度整える。最後の発言の確定は VAD のぶん遅れて届くので、少し待つ。
   if (prev !== key && !(prev in MEMO_TITLES)) {
@@ -502,8 +508,7 @@ function refreshStageParts() {
   if (pl && !(login in MEMO_TITLES)) pl.replaceWith(planLinks(login));
   const pb = $("#stage .promise-slot");
   if (pb && !(login in MEMO_TITLES)) pb.replaceWith(promiseBox(login));
-  const tt = $("#stage .today-table");
-  if (tt) tt.replaceWith(todayTable());
+  refreshTable();
   const lb = $("#stage .later-box");
   if (lb) lb.replaceWith(laterBox());
   const du = $("#stage .duties");
@@ -858,41 +863,113 @@ function dutiesBlock(login) {
 
 // ---------- 今日の全員 ----------
 const basisOf = (d) => JSON.stringify(FIELDS.map(([k]) => d.fields[k].trim()));
+// 表に出している内容（書きかけの下書きを含む）を、管理簿と同じ形の 1 行にする（#314）。
+function shownEntry(login) {
+  const e = entryOf(login);
+  const d = state.drafts.get(state.date + "|" + login);
+  const f = d ? d.fields : e || { yesterday: "", today: "", blockers: "" };
+  return {
+    absent: !!e?.absent,
+    ...Object.fromEntries(FIELDS.map(([k]) => [k, f[k] || ""])),
+  };
+}
+const sheetRowOf = (login) =>
+  sheetRows(state.date, [{ login, name: memberName(login) }], {
+    [login]: shownEntry(login),
+  });
+// 番を終えた人の最後の整えが、まだ済んでいない（待っている・走っている）。
+function tidyPending(login) {
+  if (!state.features.ai || state.date !== state.today) return false;
+  const key = state.date + "|" + login;
+  const t = state.tidy.get(key);
+  if (t?.running) return true;
+  if (t?.error || entryOf(login)?.absent) return false;
+  return (state.transcripts.get(key)?.lines.length || 0) > (t?.doneLines || 0);
+}
+function copyButton(login) {
+  const key = state.date + "|" + login;
+  const was = state.copied.get(key);
+  const now = toTsv(sheetRowOf(login));
+  const label = !was
+    ? "コピー"
+    : was === now
+      ? "✓ コピー済み"
+      : "変わりました · もう一度";
+  return el(
+    "button",
+    {
+      type: "button",
+      "data-login": login,
+      class: `small copy-row${was && was !== now ? " changed" : ""}${login === state.justDone && was !== now ? " primary" : ""}`,
+      title:
+        was && was !== now
+          ? "コピーした後に内容が変わりました"
+          : "管理簿の形（日付・名前・出欠・昨日・今日・困りごと）で 1 行コピーします",
+      onclick: () => copyRow(login),
+    },
+    label,
+    el("span", { class: "sr" }, ` ${memberName(login)} の行を管理簿の形で`),
+  );
+}
+async function copyRow(login) {
+  const rows = sheetRowOf(login);
+  if (!(await writeSheet(rows)))
+    return toast(
+      "コピーできませんでした。ブラウザのクリップボードの許可を確かめてください。",
+    );
+  state.copied.set(state.date + "|" + login, toTsv(rows));
+  refreshTable();
+  toast(
+    `${memberName(login)} の行をコピーしました。管理簿のその人の行に貼り付けてください。`,
+  );
+}
 function todayTable() {
   const rows = state.roster.map((login) => {
     const e = entryOf(login);
     const d = state.drafts.get(state.date + "|" + login);
     const f = d ? d.fields : e || { yesterday: "", today: "", blockers: "" };
     const current = login === state.phase;
+    const done = login === state.justDone && !current;
     const cells = e?.absent
       ? [el("td", { colspan: 3, class: "muted" }, "欠席")]
       : FIELDS.map(([k]) =>
-          el("td", {}, el("div", { class: "clip" }, f[k] || "")),
-        );
-    const out = [
-      el(
-        "tr",
-        {
-          class: current ? "current" : "",
-          "aria-current": current ? "true" : null,
-        },
-        el(
-          "th",
-          { scope: "row" },
           el(
-            "button",
-            {
-              type: "button",
-              class: "link",
-              onclick: () => selectPhase(login),
-            },
-            memberName(login),
+            "td",
+            {},
+            el("div", { class: done ? "full" : "clip" }, f[k] || ""),
           ),
+        );
+    return el(
+      "tr",
+      {
+        class: current ? "current" : done ? "just-done" : "",
+        "aria-current": current ? "true" : null,
+      },
+      el(
+        "th",
+        { scope: "row" },
+        el(
+          "button",
+          {
+            type: "button",
+            class: "link",
+            onclick: () => selectPhase(login),
+          },
+          memberName(login),
         ),
-        ...cells,
+        done
+          ? el(
+              "span",
+              { class: "row-note" },
+              tidyPending(login)
+                ? "いま終わった · AI が整えています…"
+                : "いま終わった",
+            )
+          : null,
       ),
-    ];
-    return out;
+      ...cells,
+      el("td", { class: "copy-cell" }, copyButton(login)),
+    );
   });
   return el(
     "section",
@@ -909,9 +986,10 @@ function todayTable() {
           {},
           el("th", {}, "名前"),
           ...FIELDS.map(([, l]) => el("th", {}, l)),
+          el("th", { class: "copy-cell" }, "管理簿"),
         ),
       ),
-      el("tbody", {}, ...rows.flat()),
+      el("tbody", {}, ...rows),
     ),
   );
 }
@@ -2216,6 +2294,20 @@ async function runTidy(key, login, force) {
     if (state.phase === login) refreshStageParts();
   }
 }
+function refreshTable() {
+  const tt = $("#stage .today-table");
+  if (!tt) return;
+  // コピーを押した後もフォーカスを同じ行のボタンに残す（キーボードで続けて押せるように）。
+  const focused = tt.contains(document.activeElement)
+    ? document.activeElement.dataset?.login
+    : "";
+  const next = todayTable();
+  tt.replaceWith(next);
+  if (focused)
+    next
+      .querySelector(`.copy-row[data-login="${CSS.escape(focused)}"]`)
+      ?.focus();
+}
 const editingFieldOf = (login, date) =>
   state.date === date &&
   state.phase === login &&
@@ -2235,7 +2327,8 @@ function showFields(d) {
   }
 }
 function refreshTidy(login) {
-  if (state.phase !== login) return;
+  // 番を終えた人の整えは、表のその行の「AI が整えています…」と内容を差し替える（#314）。
+  if (state.phase !== login) return refreshTable();
   const ts = $("#stage .tidy-state");
   if (ts) ts.replaceWith(tidyState(login));
 }
@@ -3040,6 +3133,16 @@ async function copySheet() {
     name: memberName(login),
   }));
   const rows = sheetRows(state.date, members, state.day.entries);
+  if (!(await writeSheet(rows)))
+    return toast(
+      "コピーできませんでした。ブラウザのクリップボードの許可を確かめてください。",
+    );
+  toast(
+    `${rows.length} 人分をコピーしました。管理簿の「日付」の列に貼り付けてください。`,
+  );
+}
+// 管理簿へ貼る形（TSV と HTML の表）でクリップボードへ置く。置けたら true。
+async function writeSheet(rows) {
   const tsv = toTsv(rows);
   try {
     if (window.ClipboardItem)
@@ -3050,13 +3153,9 @@ async function copySheet() {
         }),
       ]);
     else await navigator.clipboard.writeText(tsv);
-    toast(
-      `${rows.length} 人分をコピーしました。管理簿の「日付」の列に貼り付けてください。`,
-    );
+    return true;
   } catch {
-    toast(
-      "コピーできませんでした。ブラウザのクリップボードの許可を確かめてください。",
-    );
+    return false;
   }
 }
 
