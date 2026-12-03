@@ -158,6 +158,7 @@ async function load(date) {
   }
   render();
   prefetchActivity();
+  warmAi();
 }
 
 async function loadBoardPeople() {
@@ -1664,6 +1665,20 @@ function dropProposal(phase) {
 const TIDY_QUIET_MS = 2500; // 最後の確定からこれだけ待って整える
 const TIDY_MIN_GAP_MS = 6000; // 同じ人を続けて整える間隔（回数と予算を抑える）
 const TIDY_TRANSCRIPT_MAX = 15000;
+const TIDY_SLOW_MS = 8000; // これより長く待つと「遅れています」と出す
+// 温め: Workers AI は使われていない間の最初の 1 回が数十秒かかることがある（2026-12-03 の本番で 63 秒）。
+// 1 人目の発表で待たせないよう、今日の画面を開いたときと音声入力を始めたときに裏で 1 回呼んでおく。
+const WARM_AGAIN_MS = 10 * 60_000;
+let warmedAt = 0;
+function warmAi() {
+  if (!state.features.ai || state.date !== state.today) return;
+  if (Date.now() - warmedAt < WARM_AGAIN_MS) return;
+  warmedAt = Date.now();
+  // 結果は使わない。失敗しても画面には出さない（本番の整えで理由を出す）。
+  api("api/daily/ai", { method: "POST", body: { mode: "warm" } }).catch(
+    () => {},
+  );
+}
 // これ以上送っても同じ結果になるエラー。その日のうちは自動で呼び直さない（人が「整え直す」を押す）。
 const TIDY_STOP = new Set([
   "ai_daily_limit",
@@ -1717,8 +1732,17 @@ async function runTidy(key, login, force) {
   }
   const basis = basisOf(d);
   const sent = lines.length;
-  Object.assign(t, { running: true, error: null, lastAt: Date.now() });
+  Object.assign(t, {
+    running: true,
+    error: null,
+    lastAt: Date.now(),
+    startedAt: Date.now(),
+  });
   refreshTidy(login);
+  // 遅いときは、待っていることが分かるように表示を替える。
+  const slow = setTimeout(() => {
+    if (state.date === date) refreshTidy(login);
+  }, TIDY_SLOW_MS + 50);
   const r = await api("api/daily/ai", {
     method: "POST",
     body: {
@@ -1731,6 +1755,7 @@ async function runTidy(key, login, force) {
     },
   });
   t.running = false;
+  clearTimeout(slow);
   if (!r.ok) {
     t.error = r.data.error || "ai_failed";
   } else if (basisOf(d) !== basis || d.problem || entryOf(login)?.absent) {
@@ -1775,11 +1800,17 @@ function tidyState(login) {
   if (!state.features.ai || login in MEMO_TITLES)
     return el("span", { class: "tidy-state", hidden: true });
   if (t?.running)
-    return el(
-      "span",
-      { class: "tidy-state", "aria-busy": "true" },
-      "AI が整えています…",
-    );
+    return Date.now() - (t.startedAt || 0) > TIDY_SLOW_MS
+      ? el(
+          "span",
+          { class: "tidy-state slow", "aria-busy": "true" },
+          "AI の整えが遅れています。欄は前の内容のまま、聞こえた言葉は残っています",
+        )
+      : el(
+          "span",
+          { class: "tidy-state", "aria-busy": "true" },
+          "AI が整えています…",
+        );
   if (t?.error)
     return el(
       "span",
@@ -1829,6 +1860,7 @@ function voiceState(text) {
 }
 async function startVoice() {
   if (voice.active) return;
+  warmAi();
   const button = $("#voice-toggle");
   button.disabled = true;
   voiceState("準備中…");

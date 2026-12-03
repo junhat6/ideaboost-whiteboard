@@ -337,6 +337,11 @@ const SUGGEST_SCHEMA = {
   },
   required: ["yesterday", "today", "blockers", "continuity"],
 };
+const WARM_SCHEMA = {
+  type: "object",
+  properties: { ok: { type: "boolean" } },
+  required: ["ok"],
+};
 const SHEET_SCHEMA = {
   type: "object",
   properties: {
@@ -577,7 +582,7 @@ export function createDailyHandler({
       throw new DailyError(400, "invalid_json");
     }
     const mode = d?.mode;
-    if (!["suggest", "sort", "memo", "sheet", "tidy"].includes(mode))
+    if (!["suggest", "sort", "memo", "sheet", "tidy", "warm"].includes(mode))
       throw new DailyError(400, "invalid_mode");
     const fields = [
       "name",
@@ -613,7 +618,20 @@ export function createDailyHandler({
       deps.reserve("ai-neurons", AI_DAILY_NEURONS, estimate);
     let result;
     try {
-      if (mode === "tidy") {
+      if (mode === "warm") {
+        // 温め（ADR 028 改訂 2）: Workers AI は使われていない間の最初の 1 回が数十秒かかることがあるので、
+        // 画面を開いたときと音声入力を始めたときに、発言を含まない短い呼び出しを 1 回だけ先に済ませる。
+        await aiJson(env, {
+          now,
+          guard,
+          system: "JSON で答えます。",
+          schema: WARM_SCHEMA,
+          fetch: fetcher,
+          maxOutputTokens: 16,
+          prompt: '{"ok": true} を返してください。',
+        });
+        return reply({ ok: true, mode });
+      } else if (mode === "tidy") {
         const out = await aiJson(env, {
           now,
           guard,

@@ -883,3 +883,40 @@ test("音声の進行: 名前の読みを login から作り、読点・ひら�
     "昨日はログインを直しました",
   );
 });
+
+test("既定の別名（secret）は、別名を保存していない名簿の人にだけ読むときに添え、保存はしない", async () => {
+  const DAILY = {
+    getByName: () => ({
+      fetch: async () =>
+        Response.json({
+          ok: true,
+          day: {},
+          settings: {
+            rev: 1,
+            order: [],
+            members: { bob: { name: "Bob", aliases: "ぼぶ" } },
+          },
+        }),
+      reserve: async () => true,
+    }),
+  };
+  const read = async (aliases?: string) =>
+    (
+      await (
+        await team().fetch(
+          new Request("https://board.example/api/daily"),
+          teamEnv({ DAILY, DAILY_MEMBER_ALIASES: aliases }),
+        )
+      ).json()
+    ).settings.members;
+  const members = await read(
+    JSON.stringify({ alice: "ありす、アリス", bob: "ボブ", mallory: "x" }),
+  );
+  assert.equal(members.alice.aliases, "ありす、アリス");
+  // 画面で保存した別名が優先。名簿外は添えない。
+  assert.deepEqual(members.bob, { name: "Bob", aliases: "ぼぶ" });
+  assert.equal(members.mallory, undefined);
+  // 読めない値は無視する（閉じずに、login の読みで呼べるまま）。
+  for (const bad of [undefined, "{", "[]", JSON.stringify({ alice: 1 })])
+    assert.equal((await read(bad)).alice, undefined);
+});

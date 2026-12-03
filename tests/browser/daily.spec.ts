@@ -678,8 +678,58 @@ test("AI が止まったら欄はそのままにして理由を示し、自動�
   await expect(page.locator(".tidy-state")).toBeVisible();
   await say("committed_transcript", "今日は台本です");
   await page.waitForTimeout(3500);
-  expect(aiCalls).toHaveLength(1);
+  expect(aiCalls.filter((c) => c.mode === "tidy")).toHaveLength(1);
   await expect(page.locator("#f-yesterday")).toHaveValue("");
+});
+
+test("AI の整えが遅いときは、欄を前の内容のまま残し、字幕は流し続け、遅れていると示す", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  server(page, {
+    features: { ai: true, voice: true, github: false },
+    entries: {
+      alice: {
+        yesterday: "前の内容",
+        today: "",
+        blockers: "",
+        absent: false,
+        rev: 1,
+        by: "",
+        at: 0,
+      },
+    },
+    ai: async (body) => {
+      if (body.mode !== "tidy") return undefined;
+      await held;
+      return {
+        json: {
+          ok: true,
+          mode: "tidy",
+          result: { yesterday: "企画書の修正", today: "", blockers: "" },
+        },
+      };
+    },
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = sayer(page);
+  await say("committed_transcript", "昨日は企画書を直しました");
+  await expect(page.locator(".tidy-state")).toHaveText("AI が整えています…");
+  await expect(page.locator(".tidy-state.slow")).toContainText(
+    "欄は前の内容のまま",
+    { timeout: 12000 },
+  );
+  await expect(page.locator("#f-yesterday")).toHaveValue("前の内容");
+  await say("committed_transcript", "今日は台本を書きます");
+  await expect(page.locator(".caption-text")).toContainText("台本を書きます");
+  release();
+  await expect(page.locator("#f-yesterday")).toHaveValue("企画書の修正");
+  await expect(page.locator(".tidy-state.slow")).toHaveCount(0);
 });
 
 test("人を順に移るだけで、話していない人には AI を呼ばない", async ({
@@ -706,7 +756,9 @@ test("人を順に移るだけで、話していない人には AI を呼ばな�
   await page.getByRole("button", { name: /次へ/ }).click();
   await page.getByRole("button", { name: /次へ/ }).click();
   await page.waitForTimeout(3000);
-  expect(aiCalls).toHaveLength(0);
+  expect(aiCalls.filter((c) => c.mode === "tidy")).toHaveLength(0);
+  // 今日の画面を開いたときに 1 回だけ温める（発言は送らない）。
+  expect(aiCalls).toEqual([{ mode: "warm" }]);
 });
 
 test("第一責任は人ごとに直せて、直近 1 週間の日付のバーから日を選べる", async ({

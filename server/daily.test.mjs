@@ -693,3 +693,36 @@ test("発言を整える（tidy）: 番の文字起こしが要り、今の欄�
     assert.ok(prompt.includes(part), part);
   assert.match(runs[0].messages[0].content, /<current>/);
 });
+
+test("温め（warm）: 発言を含まない短い呼び出しを 1 回だけ、回数と予算の枠を通して行う", async () => {
+  const runs = [];
+  const quota = [];
+  const h = harness({
+    reserve: async (kind, limit, amount) => (quota.push(kind), true),
+    env: {
+      MEETINGS_AI_ENABLED: "true",
+      AI: {
+        run: async (_m, input) => (
+          runs.push(input),
+          {
+            choices: [
+              { finish_reason: "stop", message: { content: '{"ok":true}' } },
+            ],
+          }
+        ),
+      },
+      MEETINGS_BUDGET: {
+        getByName: () => ({
+          reserve: async () => ({ ok: true }),
+          settle: async () => {},
+        }),
+      },
+    },
+  });
+  const r = await h.run("/api/daily/ai", post({ mode: "warm" }));
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { ok: true, mode: "warm" });
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].max_tokens, 16);
+  assert.deepEqual(quota, ["ai", "ai-neurons"]);
+});

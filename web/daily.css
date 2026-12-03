@@ -930,6 +930,9 @@ kbd {
   color: var(--muted);
   font-size: 13px;
 }
+.tidy-state.slow {
+  color: var(--status-yellow);
+}
 .tidy-state.error {
   color: var(--error);
 }
