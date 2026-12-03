@@ -1064,6 +1064,7 @@
   async function load() {
     try {
       const data = await api("GET");
+      loads++;
       notes = sortNotes(data.notes || []);
       proposals = data.proposals || [];
       // 編集中に再取得が返っても、入力欄を作り直さない（書きかけが blur で保存されて閉じ、
@@ -1145,7 +1146,10 @@
       load();
   }
 
-  async function write(body, apply) {
+  // 読み込みが成功した回数。読み直しで本当に最新を見たかを、外の入口（会議まとめ）が確かめる。
+  let loads = 0;
+
+  async function write(body, apply, onFail) {
     if (mode === "sample") {
       apply(null);
       render();
@@ -1162,6 +1166,7 @@
       return true;
     } catch (e) {
       failWrite(e);
+      onFail?.(e);
       return false;
     } finally {
       busy = false;
@@ -1178,6 +1183,24 @@
       .filter(Boolean);
   }
 
+  /** 作成の応答（サンプル表示では手元で作った見本）を棚へ足す。 */
+  function addCreated(data, texts, pbi) {
+    const created =
+      data?.notes ||
+      texts.map((text) => ({
+        id:
+          "n_sample" +
+          requestId()
+            .replace(/[^a-z0-9]/g, "")
+            .slice(-16),
+        text,
+        done: false,
+        rev: 1,
+        ...(pbi ? { pbi } : {}),
+      }));
+    notes = sortNotes([...created, ...notes]);
+  }
+
   async function create() {
     if (busy) return;
     const texts = linesOf(input.value);
@@ -1190,22 +1213,7 @@
     const sentPick = pbiPick?.value ?? "";
     const ok = await write(
       { op: "create", texts, ...(pbi ? { pbi } : {}) },
-      (data) => {
-        const created =
-          data?.notes ||
-          texts.map((text) => ({
-            id:
-              "n_sample" +
-              requestId()
-                .replace(/[^a-z0-9]/g, "")
-                .slice(-16),
-            text,
-            done: false,
-            rev: 1,
-            ...(pbi ? { pbi } : {}),
-          }));
-        notes = sortNotes([...created, ...notes]);
-      },
+      (data) => addCreated(data, texts, pbi),
     );
     if (ok !== false) {
       input.value = "";
@@ -1872,6 +1880,58 @@
         return;
       laneKey = key;
       render();
+    },
+    /** 棚が保存できる状態か（Worker で無効・読み込み失敗・読み込み中は false）。 */
+    canCreate() {
+      return !shelf.hidden && (mode === "api" || mode === "sample");
+    },
+    /**
+     * ほかの画面（会議まとめ、#271）から 1 枚貼る。作成経路は一言入力と同じ
+     * （requestId は毎回新しく作る）。失敗・結果不明は自動で再送せず、呼び手へ返す。
+     * @returns {Promise<{ok: true} | {ok: false, ambiguous?: boolean, message: string}>}
+     */
+    async createFrom({ text, pbi } = {}) {
+      if (!this.canCreate())
+        return { ok: false, message: "付箋の棚を使えない状態です。" };
+      if (busy)
+        return {
+          ok: false,
+          message: "付箋を保存しています。少し待ってから押してください。",
+        };
+      const clean = String(text ?? "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!clean || [...clean].length > MAX)
+        return { ok: false, message: messages.invalid_text };
+      const number = Number.isSafeInteger(pbi) && pbi >= 1 ? pbi : null;
+      let failure = null;
+      const ok = await write(
+        { op: "create", texts: [clean], ...(number ? { pbi: number } : {}) },
+        (data) => addCreated(data, [clean], number),
+        (e) => (failure = e),
+      );
+      if (ok) return { ok: true };
+      return {
+        ok: false,
+        ambiguous: !!failure?.ambiguous,
+        message: failure?.ambiguous
+          ? "保存結果を確認できません。再送せず、棚を読み直して確かめてください。"
+          : messages[failure?.code] || "保存できませんでした。",
+      };
+    },
+    /**
+     * 棚を読み直し、同じ本文の付箋があるか答える。読み直せなければ null（分からない）。
+     * 結果不明の後に、二重に貼らないよう人が確かめるための入口。
+     */
+    async reloadAndFind(text) {
+      if (mode !== "api") return null;
+      const before = loads;
+      await load();
+      if (loads === before) return null;
+      const clean = String(text ?? "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return notes.some((n) => n.text === clean);
     },
     composeFor(number) {
       if (!pbiPick || shelf.hidden) return false;
