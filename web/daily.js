@@ -1,6 +1,6 @@
 // デイリースクラムの画面（ADR 028）。左に進行の 8 フェーズ、右にそのフェーズの記入。
-// 記録は /api/daily（Worker の DO）に置き、GitHub へは書かない。発言の文字起こしはこのタブのメモリーにだけ持ち、
-// 人が欄へ入れた内容だけを保存する。保存は項目ごとの rev で競合を検出し、結果が分からない保存は自動で送り直さない。
+// 記録は /api/daily（Worker の DO）に置き、GitHub へは書かない。発言の文字起こしはこのタブのメモリーにだけ持ち
+// （字幕として流すだけで保存しない）、その人の番の発言全体を AI が整えた 3 欄と、人が直した内容だけを保存する。保存は項目ごとの rev で競合を検出し、結果が分からない保存は自動で送り直さない。
 import {
   callNames,
   detectPhase,
@@ -9,6 +9,8 @@ import {
   toHtmlTable,
   stepPhase,
   routeSegments,
+  detectNext,
+  stripFillers,
 } from "./daily-phrases.js";
 
 // ボードと同じ配色の選択（操作メニューの「配色切替」で保存した値）を使う。
@@ -89,7 +91,7 @@ const state = {
   duties: {}, // login → {duties, rev}
   dutyEdit: null, // 編集中の login
   dutyDraft: null, // 編集中に打った値（描き直しや競合で消さない）
-  sheets: new Map(), // `${date}|${login}` → {status, basis, result, error}
+  tidy: new Map(), // `${date}|${login}` → 発言を整える処理の状態 {running, error, doneLines, lastAt, timer, again}
   route: "prefix", // 音声の振り分け: prefix（前置き）・focus（選んだ欄）
   loading: true,
   loadError: "",
@@ -209,21 +211,20 @@ function draftOf(login) {
 const unsaved = () =>
   [...state.drafts.values()].some((d) => d.dirty || d.saving || d.problem);
 
-const SHEET_DELAY_MS = 2500;
+const TURN_END_DELAY_MS = 2500;
 function selectPhase(key, { focus = false } = {}) {
   if (!phaseKeys().includes(key)) return;
   const prev = state.phase;
   state.phase = key;
   state.dutyEdit = null;
   state.dutyDraft = null;
-  if (prev !== key) voice.focusField = null;
   // 次の人へ移ったら、前の人の記入を管理簿用の短い文に裏でまとめる（発表の流れを止めない）。
-  // 最後の発言の確定は VAD のぶん遅れて届くので、少し待ってからまとめる。
+  // 番が終わった人の発言を最後にもう一度整える。最後の発言の確定は VAD のぶん遅れて届くので、少し待つ。
   if (prev !== key && !(prev in MEMO_TITLES)) {
     const date = state.date;
     setTimeout(() => {
-      if (state.date === date) autoSheet(prev);
-    }, SHEET_DELAY_MS);
+      if (state.date === date) scheduleTidy(prev, { final: true });
+    }, TURN_END_DELAY_MS);
   }
   render();
   if (focus) $(`#phases [data-phase="${CSS.escape(key)}"]`)?.focus();
@@ -309,9 +310,6 @@ function renderHead() {
   $("#date-prev").disabled = !state.dates.some((d) => d < state.date);
   $("#date-next").disabled = !state.date || state.date >= state.today;
   $("#voice-toggle").hidden = !state.features.voice;
-  $("#route-mode").hidden = !state.features.voice;
-  for (const b of document.querySelectorAll("#route-mode button"))
-    b.setAttribute("aria-pressed", String(b.dataset.route === state.route));
   $("#copy-sheet").disabled = !state.day;
 }
 
@@ -452,6 +450,8 @@ function refreshStageParts() {
     const p = $("#stage .entry-problem");
     const np = entryProblem(d);
     if (p) p.replaceWith(np);
+    const ts = $("#stage .tidy-state");
+    if (ts) ts.replaceWith(tidyState(login));
   }
   const t = $("#stage .transcript");
   if (t) t.replaceWith(transcriptBox(state.phase));
@@ -577,6 +577,7 @@ function memberStage(login) {
       }),
       "欠席",
     ),
+    tidyState(login),
     saveState(d),
   ]);
   if (absent)
@@ -607,14 +608,20 @@ function memberStage(login) {
           id: "f-" + key,
           "data-field": key,
           spellcheck: "false",
-          onfocus: () => (voice.focusField = key),
-          placeholder: key === "blockers" ? "なし" : "1 行に 1 つ",
+          placeholder:
+            key === "blockers" ? "なし" : "話すと、整えた内容がここに入ります",
           oninput: (e) => {
             d.fields[key] = e.target.value;
             d.dirty = true;
-            d.touched = true;
             scheduleSave(d);
             refreshStageParts();
+          },
+          onblur: () => {
+            const t = state.tidy.get(tk(login));
+            if (t?.waitBlur) {
+              t.waitBlur = false;
+              scheduleTidy(login);
+            }
           },
           onkeydown: (e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -623,7 +630,6 @@ function memberStage(login) {
             }
           },
         }),
-        el("p", { class: "live", id: "live-" + key, "aria-live": "off" }),
       ),
     ),
   );
@@ -633,19 +639,17 @@ function memberStage(login) {
     { class: "stage-inner" },
     head,
     dutiesBlock(login),
+    transcriptBox(login),
     entryProblem(d),
     grid,
-    proposalBox(login),
-    transcriptBox(login),
     todayTable(),
+    // 発表の前に見る補助。発表中に操作は要らないので、たたんでおく。
     el(
       "details",
-      {
-        class: "assist-wrap",
-        open: !FIELDS.some(([k]) => d.fields[k]) || undefined,
-      },
-      el("summary", {}, "GitHub からの案"),
+      { class: "assist-wrap" },
+      el("summary", {}, "GitHub からの案（発表の前に）"),
       assistBox(login),
+      proposalBox(login),
     ),
   );
 }
@@ -775,7 +779,6 @@ function todayTable() {
     const e = entryOf(login);
     const d = state.drafts.get(state.date + "|" + login);
     const f = d ? d.fields : e || { yesterday: "", today: "", blockers: "" };
-    const sheet = state.sheets.get(state.date + "|" + login);
     const current = login === state.phase;
     const cells = e?.absent
       ? [el("td", { colspan: 3, class: "muted" }, "欠席")]
@@ -803,10 +806,8 @@ function todayTable() {
           ),
         ),
         ...cells,
-        el("td", { class: "sheet-cell" }, sheetStatus(login, sheet, d)),
       ),
     ];
-    if (sheet?.status === "ready") out.push(sheetRow(login, sheet, d));
     return out;
   });
   return el(
@@ -824,154 +825,12 @@ function todayTable() {
           {},
           el("th", {}, "名前"),
           ...FIELDS.map(([, l]) => el("th", {}, l)),
-          el("th", {}, "管理簿用のまとめ"),
         ),
       ),
       el("tbody", {}, ...rows.flat()),
     ),
   );
 }
-function sheetStatus(login, sheet, d) {
-  if (!state.features.ai || entryOf(login)?.absent) return "";
-  if (sheet?.status === "loading")
-    return el("span", { class: "muted", "aria-busy": "true" }, "まとめ中…");
-  if (sheet?.status === "error")
-    return el(
-      "span",
-      {},
-      el("span", { class: "muted" }, message(sheet.error) + " "),
-      el(
-        "button",
-        {
-          type: "button",
-          class: "small",
-          onclick: () => autoSheet(login, true),
-        },
-        "もう一度",
-      ),
-    );
-  if (sheet?.status === "ready")
-    return el("span", { class: "muted" }, "案あり ↓");
-  const has = d
-    ? FIELDS.some(([k]) => d.fields[k].trim())
-    : FIELDS.some(([k]) => entryOf(login)?.[k]);
-  return has
-    ? el(
-        "button",
-        {
-          type: "button",
-          class: "small",
-          onclick: () => autoSheet(login, true),
-        },
-        "まとめる",
-      )
-    : "";
-}
-function sheetRow(login, sheet, d) {
-  const stale = d && sheet.basis !== basisOf(d);
-  const blocked = stale || !!d?.problem;
-  return el(
-    "tr",
-    { class: "sheet-row" },
-    el("th", { scope: "row", class: "muted" }, "まとめ案"),
-    ...FIELDS.map(([k]) =>
-      el("td", {}, el("div", { class: "clip" }, sheet.result[k] || "（なし）")),
-    ),
-    el(
-      "td",
-      { class: "sheet-cell" },
-      stale
-        ? el(
-            "span",
-            { class: "muted" },
-            "記入が変わった後の古い案です（採用すると後の記入が消えるので、まとめ直してください） ",
-          )
-        : d?.problem
-          ? el(
-              "span",
-              { class: "muted" },
-              "保存の確認が終わるまで採用できません ",
-            )
-          : null,
-      stale
-        ? el(
-            "button",
-            {
-              type: "button",
-              class: "small",
-              onclick: () => autoSheet(login, true),
-            },
-            "まとめ直す",
-          )
-        : null,
-      el(
-        "button",
-        {
-          type: "button",
-          class: "small primary",
-          disabled: blocked,
-          onclick: () => adoptSheet(login),
-        },
-        "採用",
-      ),
-      el(
-        "button",
-        {
-          type: "button",
-          class: "small quiet",
-          onclick: () => {
-            state.sheets.set(state.date + "|" + login, {
-              status: "dismissed",
-              basis: sheet.basis,
-            });
-            refreshStageParts();
-          },
-        },
-        "捨てる",
-      ),
-    ),
-  );
-}
-async function autoSheet(login, force = false) {
-  if (!state.features.ai || !state.day || entryOf(login)?.absent) return;
-  const d = state.drafts.get(state.date + "|" + login);
-  if (!d || !FIELDS.some(([k]) => d.fields[k].trim())) return;
-  // 自動で呼ぶのは、今日の記入をこの画面で足したときだけ（過去の日を見て回る・ほかの PC で開いているだけでは呼ばない）。
-  if (!force && (state.date !== state.today || !d.touched)) return;
-  const key = state.date + "|" + login;
-  const basis = basisOf(d);
-  const prior = state.sheets.get(key);
-  if (!force && prior && prior.basis === basis) return; // 同じ記入でまとめ直さない（捨てた案も）。
-  if (prior?.status === "loading") return;
-  state.sheets.set(key, { status: "loading", basis });
-  refreshStageParts();
-  const r = await api("api/daily/ai", {
-    method: "POST",
-    body: {
-      mode: "sheet",
-      name: memberName(login),
-      ...Object.fromEntries(FIELDS.map(([k]) => [k, d.fields[k]])),
-    },
-  });
-  if (state.sheets.get(key)?.basis !== basis) return;
-  state.sheets.set(
-    key,
-    r.ok
-      ? { status: "ready", basis, result: r.data.result }
-      : { status: "error", basis, error: r.data.error || "ai_failed" },
-  );
-  if (state.date === key.split("|")[0]) refreshStageParts();
-}
-function adoptSheet(login) {
-  const key = state.date + "|" + login;
-  const sheet = state.sheets.get(key);
-  const d = draftOf(login);
-  if (!sheet?.result || d.problem || sheet.basis !== basisOf(d)) return;
-  for (const [k] of FIELDS) d.fields[k] = sheet.result[k] || "";
-  state.sheets.set(key, { status: "dismissed", basis: basisOf(d) });
-  afterInsert(d);
-}
-
 const STATUS = {
   done: ["✓", "済み"],
   progress: ["→", "進めた"],
@@ -1162,10 +1021,43 @@ function assistBox(login) {
   );
 }
 
+const CAPTION_LINES = 3;
 function transcriptBox(phase) {
   const t = state.transcripts.get(tk(phase));
   const has = !!(t && (t.lines.length || t.partial));
   const memo = phase in MEMO_TITLES;
+  if (!memo) {
+    // 人の番: 生の文字は「今聞こえている言葉」として直近の数行を流すだけ。欄には入れず、保存もしない。
+    if (!state.features.voice && !has)
+      return el("section", { class: "transcript", hidden: true });
+    const lines = (t?.lines || []).slice(-CAPTION_LINES);
+    return el(
+      "section",
+      { class: "transcript caption", "aria-label": "聞こえている言葉" },
+      el(
+        "div",
+        { class: "caption-text", "aria-live": "off" },
+        ...lines.map((l) => el("p", {}, l)),
+        t?.partial ? el("p", { class: "partial" }, t.partial) : null,
+        !has
+          ? el(
+              "p",
+              { class: "muted" },
+              voice.active
+                ? "話すと、聞こえた言葉がここに流れます"
+                : "「音声入力」を押すと、話した内容を AI が整えて上の欄に入れます",
+            )
+          : null,
+      ),
+      el(
+        "p",
+        { class: "caption-note muted" },
+        state.features.ai
+          ? "聞こえた言葉は保存しません。言いよどみや進行の会話を除いて整えた内容が下の欄に入ります。"
+          : "聞こえた言葉は保存しません（AI が使えないので、前置きで欄に振り分けます）。",
+      ),
+    );
+  }
   const actions = [];
   if (t?.lines.length) {
     if (memo) {
@@ -1525,7 +1417,6 @@ function insertText(d, key, text) {
 const joinDraft = (a, b) => (a?.trim() ? a.replace(/\s+$/, "") + "\n" + b : b);
 function afterInsert(d) {
   d.dirty = true;
-  d.touched = true;
   scheduleSave(d);
   rerenderStage();
 }
@@ -1767,6 +1658,146 @@ function dropProposal(phase) {
   rerenderStage();
 }
 
+// ---------- 発言を整える（ADR 028 改訂 2） ----------
+// 生の文字起こしは欄に入れない。発言の区切りごと（少し間があいたとき）に、その人の番の文字起こし全体を
+// AI が読み直して 3 欄を作り直し、番が終わったら最後にもう一度整える。人がやるのは「次の人へ移る」と「話す」だけ。
+const TIDY_QUIET_MS = 2500; // 最後の確定からこれだけ待って整える
+const TIDY_MIN_GAP_MS = 6000; // 同じ人を続けて整える間隔（回数と予算を抑える）
+const TIDY_TRANSCRIPT_MAX = 15000;
+// これ以上送っても同じ結果になるエラー。その日のうちは自動で呼び直さない（人が「整え直す」を押す）。
+const TIDY_STOP = new Set([
+  "ai_daily_limit",
+  "ai_not_configured",
+  "ai_budget_unavailable",
+  "not_found",
+]);
+function tidyOf(key) {
+  let t = state.tidy.get(key);
+  if (!t)
+    state.tidy.set(
+      key,
+      (t = { running: false, error: null, doneLines: 0, lastAt: 0, timer: 0 }),
+    );
+  return t;
+}
+function scheduleTidy(login, { final = false, force = false } = {}) {
+  if (!state.features.ai || login in MEMO_TITLES) return;
+  const key = state.date + "|" + login;
+  const t = tidyOf(key);
+  if (!force && t.error && TIDY_STOP.has(t.error)) return;
+  if (force) t.error = null;
+  clearTimeout(t.timer);
+  const wait = final
+    ? 0
+    : Math.max(TIDY_QUIET_MS, t.lastAt + TIDY_MIN_GAP_MS - Date.now());
+  t.timer = setTimeout(() => runTidy(key, login, force), wait);
+}
+async function runTidy(key, login, force) {
+  const t = tidyOf(key);
+  if (t.running) {
+    t.again = true;
+    return;
+  }
+  const date = key.slice(0, key.indexOf("|"));
+  // 今日の記録だけを整える（過去の日を音声で書き換えない）。
+  if (date !== state.date || date !== state.today) return;
+  const lines = state.transcripts.get(key)?.lines || [];
+  if (!lines.length || (!force && lines.length === t.doneLines)) return;
+  if (entryOf(login)?.absent) return;
+  const d = draftOf(login);
+  if (d.problem) return;
+  // 欄を書いている最中は上書きしない。欄から離れたら整える。
+  if (
+    state.date === date &&
+    state.phase === login &&
+    FIELDS.some(([k]) => document.activeElement?.id === "f-" + k)
+  ) {
+    t.waitBlur = true;
+    return;
+  }
+  const basis = basisOf(d);
+  const sent = lines.length;
+  Object.assign(t, { running: true, error: null, lastAt: Date.now() });
+  refreshTidy(login);
+  const r = await api("api/daily/ai", {
+    method: "POST",
+    body: {
+      mode: "tidy",
+      name: memberName(login),
+      transcript: lines.join("\n").slice(-TIDY_TRANSCRIPT_MAX),
+      plan: state.previous?.plans?.[login] || "",
+      activity: activityText(login).slice(0, 6000),
+      ...Object.fromEntries(FIELDS.map(([k]) => [k, d.fields[k]])),
+    },
+  });
+  t.running = false;
+  if (!r.ok) {
+    t.error = r.data.error || "ai_failed";
+  } else if (basisOf(d) !== basis || d.problem || entryOf(login)?.absent) {
+    // 待つ間に人が欄を直した・保存に問題が出た。上書きせず、直した内容を前提に整え直す。
+    t.again = !d.problem;
+  } else {
+    const next = r.data.result;
+    if (FIELDS.some(([k]) => (next[k] || "") !== d.fields[k])) {
+      for (const [k] of FIELDS) d.fields[k] = next[k] || "";
+      d.dirty = true;
+      scheduleSave(d);
+      if (state.date === date && state.phase === login) showFields(d);
+    }
+    t.doneLines = sent;
+  }
+  const more = (state.transcripts.get(key)?.lines.length || 0) > sent;
+  if (!t.error && (t.again || more)) {
+    t.again = false;
+    scheduleTidy(login);
+  }
+  if (state.date === date) {
+    refreshTidy(login);
+    if (state.phase === login) refreshStageParts();
+  }
+}
+// 欄の値を書き換える。書いている最中の欄（focus があり、変換中）は触らない。
+function showFields(d) {
+  for (const [k] of FIELDS) {
+    const area = $("#f-" + k);
+    if (!area || area.value === d.fields[k]) continue;
+    if (document.activeElement === area && voice.composing) continue;
+    area.value = d.fields[k];
+  }
+}
+function refreshTidy(login) {
+  if (state.phase !== login) return;
+  const ts = $("#stage .tidy-state");
+  if (ts) ts.replaceWith(tidyState(login));
+}
+function tidyState(login) {
+  const t = state.tidy.get(state.date + "|" + login);
+  if (!state.features.ai || login in MEMO_TITLES)
+    return el("span", { class: "tidy-state", hidden: true });
+  if (t?.running)
+    return el(
+      "span",
+      { class: "tidy-state", "aria-busy": "true" },
+      "AI が整えています…",
+    );
+  if (t?.error)
+    return el(
+      "span",
+      { class: "tidy-state error" },
+      message(t.error) + " ",
+      el(
+        "button",
+        {
+          type: "button",
+          class: "small",
+          onclick: () => scheduleTidy(login, { final: true, force: true }),
+        },
+        "整え直す",
+      ),
+    );
+  return el("span", { class: "tidy-state", hidden: true });
+}
+
 // ---------- 音声 ----------
 const voice = {
   active: false,
@@ -1775,8 +1806,7 @@ const voice = {
   ctx: null,
   stopTimer: null,
   phaseLock: false,
-  focusField: null, // 「選んだ欄」の振り分けで流し込む欄（最後に触れた欄）
-  lastField: new Map(), // `${date}|${phase}` → 前置きの無い続きを入れる欄
+  lastField: new Map(), // `${date}|${phase}` → 前置きの無い続きを入れる欄（AI が使えないときの予備）
   anchor: null, // 話し始めた時点の {date, phase}。確定した区切りはここへ入れる。
   composing: false, // 日本語入力の変換中
   pending: [], // 変換中に届いた確定（変換が終わってから流し込む）
@@ -1941,7 +1971,8 @@ function refreshTranscript() {
 }
 function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
   const clean = text.trim();
-  transcriptOf(state.phase).partial = "";
+  const partialOf = state.transcripts.get(anchor.date + "|" + anchor.phase);
+  if (partialOf) partialOf.partial = "";
   if (!clean) return refreshTranscript();
   // 話している間に別の日を開いたら、欄には入れずにその日・その人の「文字起こし」へ残す。
   if (anchor.date !== state.date) {
@@ -1985,13 +2016,28 @@ function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
     });
     return;
   }
+  // 「じゃあ次」「次の人お願いします」（名前なし）で、欠席を飛ばして次のフェーズへ。
+  const next = detectNext(clean);
+  if (next && state.phase === before) {
+    const to = stepPhase(phaseKeys(), before, 1, absentSet());
+    if (to !== before) {
+      if (next.before.trim()) routeVoice(before, next.before.trim());
+      selectPhase(to);
+      toast(`音声で「${phaseTitle(to)}」に進みました。`, {
+        label: "元に戻す",
+        run: () => selectPhase(before),
+      });
+      return;
+    }
+  }
   routeVoice(before, clean);
 }
 
-// 確定した区切りを欄へそのまま流し込む（AI の往復を待たない）。
+// 確定した区切りを、その人の番の文字起こしに積む。欄には AI が番の発言全体から整えた内容だけを入れる。
+// AI が使えないときだけ、言いよどみを消して前置きで欄へ振り分ける（予備）。
 function routeVoice(phase, text) {
   // 変換中の欄の値を差し替えると変換が切れるので、変換が終わってから流し込む。
-  if (voice.composing) {
+  if (voice.composing && !state.features.ai) {
     voice.pending.push({ date: state.date, phase, text });
     return;
   }
@@ -1999,38 +2045,30 @@ function routeVoice(phase, text) {
     setMemoDraft(phase, joinDraft(memoDraftOf(phase), text));
     return refreshTranscript();
   }
-  const d = draftOf(phase);
-  // 今日以外の日の記入へは流し込まない（過去の日を見ている間の発言は「文字起こし」に残す）。
-  if (state.date !== state.today || entryOf(phase)?.absent || d.problem) {
-    transcriptOf(phase).lines.push(text);
+  transcriptOf(phase).lines.push(text);
+  if (state.features.ai) {
+    scheduleTidy(phase);
     return refreshTranscript();
   }
-  const parts =
-    state.route === "focus" && voice.focusField
-      ? [{ field: voice.focusField, text }]
-      : routeSegments(text, voice.lastField.get(tk(phase)) ?? null);
+  const d = draftOf(phase);
+  // 今日以外の日・欠席・保存の確認中は、欄へ入れない（字幕に残るだけ）。
+  if (state.date !== state.today || entryOf(phase)?.absent || d.problem)
+    return refreshTranscript();
   let changed = false;
-  for (const { field, text: t } of parts) {
-    if (!field) {
-      transcriptOf(phase).lines.push(t);
-      continue;
-    }
+  for (const { field, text: t } of routeSegments(
+    text,
+    voice.lastField.get(tk(phase)) ?? null,
+  )) {
+    const clean = stripFillers(t);
+    if (!field || !clean) continue;
     voice.lastField.set(tk(phase), field);
-    d.fields[field] = joinDraft(d.fields[field], t);
-    const area = $("#f-" + field);
-    if (area && state.phase === phase) {
-      // 入力中のカーソルを動かさずに末尾へ足す。
-      const { selectionStart, selectionEnd } = area;
-      area.value = d.fields[field];
-      if (document.activeElement === area)
-        area.setSelectionRange(selectionStart, selectionEnd);
-    }
+    d.fields[field] = joinDraft(d.fields[field], clean);
     changed = true;
   }
   if (changed) {
     d.dirty = true;
-    d.touched = true;
     scheduleSave(d);
+    if (state.phase === phase) showFields(d);
   }
   refreshStageParts();
 }
@@ -2062,32 +2100,12 @@ document.addEventListener(
   true,
 );
 function showPartial(phase, text) {
-  // 話し始めた人から移った後の途中の文字は、移った先の欄の下に出さない。
-  if (
-    voice.anchor &&
-    (voice.anchor.date !== state.date || voice.anchor.phase !== phase)
-  ) {
-    for (const [k] of FIELDS) {
-      const live = $("#live-" + k);
-      if (live) live.textContent = "";
-    }
-    return;
-  }
-  for (const [k] of FIELDS) {
-    const live = $("#live-" + k);
-    if (live) live.textContent = "";
-  }
-  const t = transcriptOf(phase);
-  t.partial = "";
-  if (phase in MEMO_TITLES || !text) return refreshTranscript();
-  const target =
-    state.route === "focus" && voice.focusField
-      ? voice.focusField
-      : routeSegments(text, voice.lastField.get(tk(phase)) ?? null).at(-1)
-          ?.field;
-  const live = target && $("#live-" + target);
-  if (live) live.textContent = text;
-  else t.partial = text;
+  // 確定前の文字は、話し始めた人の字幕にだけ出す（移った先の人には出さない）。
+  const anchor = voice.anchor;
+  const key = anchor ? anchor.date + "|" + anchor.phase : tk(phase);
+  let t = state.transcripts.get(key);
+  if (!t) state.transcripts.set(key, (t = { lines: [], partial: "" }));
+  t.partial = text || "";
   refreshTranscript();
 }
 
@@ -2312,22 +2330,6 @@ $("#edit-order").addEventListener("click", () =>
 $("#order-cancel").addEventListener("click", closeOrder);
 $("#order-form").addEventListener("submit", saveOrder);
 $("#copy-sheet").addEventListener("click", copySheet);
-try {
-  if (localStorage.getItem("ideaboost-daily-route") === "focus")
-    state.route = "focus";
-} catch {
-  /* 既定は前置き */
-}
-for (const b of document.querySelectorAll("#route-mode button"))
-  b.addEventListener("click", () => {
-    state.route = b.dataset.route;
-    try {
-      localStorage.setItem("ideaboost-daily-route", state.route);
-    } catch {
-      /* このタブだけ */
-    }
-    renderHead();
-  });
 $("#voice-toggle").addEventListener("click", () =>
   voice.active ? stopVoice() : startVoice(),
 );

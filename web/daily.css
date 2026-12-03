@@ -796,35 +796,6 @@ kbd {
   font-size: 12px;
 }
 
-/* 音声の振り分け */
-.route-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 0;
-}
-.route-label {
-  margin-right: 6px;
-  color: var(--muted);
-  font-size: 13px;
-}
-.route-mode button {
-  border-radius: 0;
-  font-size: 13px;
-}
-.route-mode button:first-of-type {
-  border-radius: 6px 0 0 6px;
-}
-.route-mode button:last-of-type {
-  border-left: 0;
-  border-radius: 0 6px 6px 0;
-}
-.route-mode button[aria-pressed="true"] {
-  background: var(--selected);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
-}
-
 /* 第一責任 */
 .duties {
   display: flex;
@@ -862,18 +833,6 @@ kbd {
   border-radius: 6px;
   background: var(--surface);
   font-size: 15px;
-}
-
-/* 音声の確定前の文字（行き先の欄の下に出す） */
-.live {
-  min-height: 1.6em;
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 16px;
-  line-height: 1.6;
-}
-.live:empty::before {
-  content: "\00a0";
 }
 
 /* 今日の全員 */
@@ -927,17 +886,6 @@ kbd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.today-table tr.sheet-row td,
-.today-table tr.sheet-row th {
-  border-top: 1px dashed var(--accent);
-  background: var(--soft);
-}
-.sheet-cell {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
 .assist-wrap > summary {
   cursor: pointer;
   color: var(--muted);
@@ -946,4 +894,42 @@ kbd {
 }
 .assist-wrap[open] > summary {
   margin-bottom: 8px;
+}
+
+/* 聞こえている言葉（字幕）。生の文字は流すだけで保存しない（ADR 028 改訂 2） */
+.transcript.caption {
+  padding: 8px 14px;
+  border-style: dashed;
+  background: var(--soft);
+}
+.caption-text {
+  min-height: 3.4em;
+  max-height: 5.1em;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.7;
+}
+.caption-text p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.caption-text .partial {
+  color: var(--ink);
+}
+.caption-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.tidy-state {
+  color: var(--muted);
+  font-size: 13px;
+}
+.tidy-state.error {
+  color: var(--error);
 }

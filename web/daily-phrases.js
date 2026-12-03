@@ -1,11 +1,71 @@
 // デイリースクラムの画面の、DOM に依らない決まり（ADR 028）。単体テストから直接読む。
 
+// ローマ字の login から読みのカタカナを作る（「rion0918」→「リオン」、「mame77」→「マメ」）。
+// 音声認識は名前をカタカナで返しやすく、別名を登録していない人でも「次は、リオン」で切り替えられるようにする。
+// すべての音を確実に読めるとき（子音 + 母音と「n」だけ）だけ返し、読めなければ null（推測しない）。
+const KANA = {
+  a: "ア",
+  i: "イ",
+  u: "ウ",
+  e: "エ",
+  o: "オ",
+  k: "カキクケコ",
+  g: "ガギグゲゴ",
+  s: "サシスセソ",
+  z: "ザジズゼゾ",
+  t: "タチツテト",
+  d: "ダヂヅデド",
+  n: "ナニヌネノ",
+  h: "ハヒフヘホ",
+  b: "バビブベボ",
+  p: "パピプペポ",
+  m: "マミムメモ",
+  r: "ラリルレロ",
+  y: "ヤ_ユ_ヨ",
+  w: "ワ___ヲ",
+  f: "ファフィフフェフォ",
+};
+const VOWELS = "aiueo";
+export function romajiKana(word) {
+  const w = String(word || "").toLowerCase();
+  if (!/^[a-z]{2,}$/.test(w)) return null;
+  let out = "";
+  for (let i = 0; i < w.length;) {
+    const c = w[i];
+    const v = VOWELS.indexOf(c);
+    if (v >= 0) {
+      out += KANA[c];
+      i++;
+      continue;
+    }
+    const next = w[i + 1];
+    const nv = next === undefined ? -1 : VOWELS.indexOf(next);
+    if (c === "n" && nv < 0) {
+      out += "ン";
+      i++;
+      continue;
+    }
+    if (nv < 0 || !KANA[c]) return null;
+    const kana =
+      c === "f" ? ["ファ", "フィ", "フ", "フェ", "フォ"][nv] : KANA[c][nv];
+    if (!kana || kana === "_") return null;
+    out += kana;
+    i += 2;
+  }
+  return out;
+}
+
 /** 呼び名と別名（読点・カンマ・空白区切り）から、音声で呼ばれうる名前の一覧を作る。2 文字未満は誤反応が多いので使わない。 */
 export function callNames({ name = "", aliases = "", login = "" }) {
   const out = new Set();
   for (const raw of [name, ...String(aliases).split(/[、,，\s]+/), login]) {
     const n = String(raw || "").replace(/\s+/g, "");
     if ([...n].length >= 2) out.add(n);
+  }
+  // login の英字の部分（「k-okamoto213」なら「okamoto」）の読み。
+  for (const part of String(login).split(/[^a-z]+/i)) {
+    const kana = romajiKana(part);
+    if (kana && [...kana].length >= 2) out.add(kana);
   }
   // 「服部 潤一」なら「潤一」「服部」でも呼べるように、空白で分けた部分も加える。
   for (const part of String(name).split(/\s+/))
@@ -22,7 +82,8 @@ const ACTION =
  * phases: [{key, names: string[]}]（key は "general"・login・"teacher"）
  */
 export function detectPhase(text, phases) {
-  const t = String(text || "").replace(/\s+/g, "");
+  // 読点・空白は飛ばして照合する（「次は、リオン」）。ひらがなはカタカナにそろえる（「りおん」）。
+  const t = String(text || "").replace(/[\s、，,]+/g, "");
   if (!t) return null;
   if (
     /全体(?:の)?(?:連絡|共有)|連絡事項|共有事項/.test(t) &&
@@ -37,7 +98,7 @@ export function detectPhase(text, phases) {
   for (const p of phases) {
     if (p.key === "general" || p.key === "teacher") continue;
     for (const n of p.names) {
-      const name = escape(n.replace(/\s+/g, ""));
+      const name = kanaInsensitive(n.replace(/\s+/g, ""));
       const re = new RegExp(`(?:次は|つぎは)${name}|${name}${ACTION}`);
       const m = t.match(re);
       // 文の後ろの方で呼ばれた人を選ぶ（「Aさんありがとうございます。次はBさんお願いします」）。
@@ -46,6 +107,64 @@ export function detectPhase(text, phases) {
     }
   }
   return best?.key ?? null;
+}
+
+// 名前の正規表現を、ひらがな・カタカナのどちらでも当たるようにする（「リオン」と「りおん」）。
+const kanaInsensitive = (name) =>
+  [...name]
+    .map((c) => {
+      const code = c.charCodeAt(0);
+      if (code >= 0x3041 && code <= 0x3096)
+        return `[${c}${String.fromCharCode(code + 0x60)}]`;
+      if (code >= 0x30a1 && code <= 0x30f6)
+        return `[${c}${String.fromCharCode(code - 0x60)}]`;
+      return escape(c);
+    })
+    .join("");
+
+// 名前を言わずに次の人へ進める言い方（「じゃあ次」「次の人お願いします」）。文の全体がこれだけのときに限る
+// （発表の中の「次は〜を作ります」で移らないように）。
+const FILLER =
+  "(?:えー+と?|えっと|ええと|あー+|うーん|んー|まあ|じゃあ|では|それでは|はい|オッケー|OK|ok|よし)";
+const NEXT_RE = new RegExp(
+  `^(?:${FILLER}[、,]?)*(?:次|つぎ)(?:の(?:人|方|かた))?(?:へ|に)?(?:いきます|行きます|いこう|行こう|いきましょう|行きましょう|お願いします|おねがいします|どうぞ|です)?$`,
+);
+
+/**
+ * 確定した区切りの終わりが「じゃあ次」のような、名前の無い進行の言葉か。
+ * 戻り値: { next: true, before: その前の文 } か null。
+ */
+export function detectNext(text) {
+  const parts = String(text || "")
+    .split(/(?<=[。！？!?])/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const bare = parts[i].replace(/[\s。！？!?…]+/g, "");
+    if (!bare) continue;
+    if (NEXT_RE.test(bare))
+      return { next: true, before: parts.slice(0, i).join("") };
+    return null;
+  }
+  return null;
+}
+
+/**
+ * LLM が使えないときの予備: 言いよどみと相づちだけの部分を消す。消し切れない言い回しは残す（意味を変えない）。
+ */
+export function stripFillers(text) {
+  return String(text || "")
+    .replace(
+      /(?:えー+っと|えーと|ええと|えっと|えー+|あー+|あのー*|うーん|んー+|まあ|そうっすね|そうですね)[、,。…\s]*/g,
+      "",
+    )
+    .replace(/(?:^|[。、])\s*(?:はい|うん)[。、]?/g, (m) =>
+      m.startsWith("。") ? "。" : "",
+    )
+    .replace(/[、,]{2,}/g, "、")
+    .replace(/。{2,}/g, "。")
+    .replace(/^[、。\s…]+|[、\s…]+$/g, "")
+    .trim();
 }
 
 /** 日付を管理簿の形（2026/12/03）にする。 */

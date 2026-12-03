@@ -623,3 +623,73 @@ test("管理簿用のまとめ（sheet）は記入が空なら呼ばず、Worker
   assert.equal(denied.status, 429);
   assert.equal((await denied.json()).error, "ai_daily_limit");
 });
+
+test("発言を整える（tidy）: 番の文字起こしが要り、今の欄・前日の予定・履歴と決まりを送って 3 欄を返す", async () => {
+  const runs = [];
+  const h = harness({
+    env: {
+      MEETINGS_AI_ENABLED: "true",
+      AI: {
+        run: async (_m, input) => {
+          runs.push(input);
+          return {
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content:
+                    '{"yesterday":"企画書の修正","today":"台本を書く（明後日まで）","blockers":""}',
+                },
+              },
+            ],
+          };
+        },
+      },
+      MEETINGS_BUDGET: {
+        getByName: () => ({
+          reserve: async () => ({ ok: true }),
+          settle: async () => {},
+        }),
+      },
+    },
+  });
+  const empty = await h.run(
+    "/api/daily/ai",
+    post({ mode: "tidy", name: "A", yesterday: "x" }),
+  );
+  assert.equal(empty.status, 400);
+  assert.equal((await empty.json()).error, "transcript_required");
+  assert.equal(runs.length, 0);
+  const r = await (
+    await h.run(
+      "/api/daily/ai",
+      post({
+        mode: "tidy",
+        name: "A",
+        transcript:
+          "えーっと昨日は企画書の修正です\nそれいつまで？明後日までです",
+        yesterday: "企画書",
+        plan: "#136 台本",
+        activity: "#136 台本を書く（作業中）",
+      }),
+    )
+  ).json();
+  assert.deepEqual(r.result, {
+    yesterday: "企画書の修正",
+    today: "台本を書く（明後日まで）",
+    blockers: "",
+  });
+  const prompt = runs[0].messages[1].content;
+  for (const part of [
+    "<transcript>",
+    "<current>",
+    "yesterday: 企画書",
+    "<plan>",
+    "<activity>",
+    "言いよどみ",
+    "画面の操作や進行の会話",
+    "推測で埋めず",
+  ])
+    assert.ok(prompt.includes(part), part);
+  assert.match(runs[0].messages[0].content, /<current>/);
+});

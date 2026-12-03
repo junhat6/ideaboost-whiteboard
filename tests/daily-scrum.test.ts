@@ -674,7 +674,7 @@ test("service token は記録を読めず書けない。ブラウザが名乗っ
   assert.equal(seen[0].headers.get("x-verified-user-id"), "member:alice");
 });
 
-test("本番確認の secret がある間だけ、service token は補助の表示・音声の一時トークン・履歴を使え、記録は読めない", async () => {
+test("本番確認の secret がある間だけ、service token は補助の表示・音声の一時トークン・AI・履歴を使え、記録は読めない", async () => {
   const seen: Request[] = [];
   const DAILY = {
     getByName: () => ({
@@ -702,6 +702,7 @@ test("本番確認の secret がある間だけ、service token は補助の表�
   const allowed: [string, string][] = [
     ["/api/daily/features", "GET"],
     ["/api/daily/voice-token", "POST"],
+    ["/api/daily/ai", "POST"],
     ["/api/daily/activity?login=alice&date=2026-12-03", "GET"],
   ];
   for (const flag of [undefined, "TRUE", "1"])
@@ -715,7 +716,6 @@ test("本番確認の secret がある間だけ、service token は補助の表�
   for (const [path, method] of [
     ["/api/daily", "GET"],
     ["/api/daily", "POST"],
-    ["/api/daily/ai", "POST"],
     ["/api/daily/voice-token", "GET"],
     ["/api/meetings/digest", "POST"],
   ])
@@ -845,4 +845,41 @@ test("音声の前置きで欄を分け、前置きの無い続きは直前の�
   assert.deepEqual(routeSegments("よろしくお願いします"), [
     { field: null, text: "よろしくお願いします" },
   ]);
+});
+
+test("音声の進行: 名前の読みを login から作り、読点・ひらがなでも呼べ、名前の無い「じゃあ次」で進む", async () => {
+  const { callNames, detectPhase, detectNext, romajiKana, stripFillers } =
+    await import("../web/daily-phrases.js");
+  assert.equal(romajiKana("rion"), "リオン");
+  assert.equal(romajiKana("okamoto"), "オカモト");
+  // 読めない綴りは推測しない。
+  assert.equal(romajiKana("noodle"), null);
+  assert.equal(romajiKana("x"), null);
+  assert.ok(callNames({ login: "rion0918" }).includes("リオン"));
+  const phases = [
+    { key: "rion0918", names: callNames({ login: "rion0918" }) },
+    { key: "mame77", names: callNames({ login: "mame77" }) },
+  ];
+  assert.equal(
+    detectPhase("で、次は、リオン。リオン選んで", phases),
+    "rion0918",
+  );
+  assert.equal(detectPhase("つぎはりおんさん", phases), "rion0918");
+  assert.equal(detectPhase("マメさんお願いします", phases), "mame77");
+  assert.equal(detectPhase("次は台本を作ります", phases), null);
+  assert.deepEqual(detectNext("えーっと、ないです。はい。じゃあ次。"), {
+    next: true,
+    before: "えーっと、ないです。はい。",
+  });
+  assert.deepEqual(detectNext("じゃあ、次の人お願いします"), {
+    next: true,
+    before: "",
+  });
+  // 発表の中の「次は〜」や、途中にある「次」では進まない。
+  assert.equal(detectNext("次は台本を作ります。"), null);
+  assert.equal(detectNext("じゃあ次。今日やることは発表です。"), null);
+  assert.equal(
+    stripFillers("えーっと、昨日はログインを直しました"),
+    "昨日はログインを直しました",
+  );
 });
