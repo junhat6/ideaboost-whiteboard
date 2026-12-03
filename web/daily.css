@@ -104,6 +104,14 @@ button.small {
   padding: 0 10px;
   font-size: 13px;
 }
+/* 取り消しに確認が要る操作（今日の分をクリア） */
+button.danger {
+  border-color: var(--error);
+  color: var(--error);
+}
+button.danger:hover:not(:disabled) {
+  background: var(--error-surface);
+}
 button.quiet {
   border-color: transparent;
   background: transparent;

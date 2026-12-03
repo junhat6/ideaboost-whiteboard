@@ -24,6 +24,7 @@ function server(
     features = { ai: false, voice: false, github: true },
     entries = {} as Record<string, Entry>,
     shared = undefined as undefined | { day: unknown },
+    defaultAliases = {} as Record<string, string>,
     onWrite = undefined as
       undefined | ((body: Record<string, unknown>, result: unknown) => void),
     ai = undefined as
@@ -38,6 +39,7 @@ function server(
     memos: { general: [] as object[], teacher: [] as object[] },
   };
   const day = (shared?.day as typeof fresh | undefined) ?? fresh;
+  let cleared: typeof fresh | null = null;
   let settings = { rev: 0, order: [] as string[], members: {} as object };
   const duties: Record<string, { duties: string[]; rev: number }> = {};
   const aiCalls: Record<string, unknown>[] = [];
@@ -95,6 +97,29 @@ function server(
       day.memos[body.phase as "general"].push(memo);
       onWrite?.(body, memo);
       return route.fulfill({ json: { ok: true, memo } });
+    }
+    if (body.op === "clear") {
+      // 本物の DO と同じく、記入は空にして rev を進め、メモを消す（元に戻す用に控える）。
+      cleared = structuredClone(day);
+      for (const [login, e] of Object.entries(day.entries))
+        day.entries[login] = {
+          ...e,
+          yesterday: "",
+          today: "",
+          blockers: "",
+          absent: false,
+          rev: e.rev + 1,
+        };
+      day.memos = { general: [], teacher: [] };
+      onWrite?.(body, null);
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (body.op === "clear-undo" && cleared) {
+      for (const [login, e] of Object.entries(cleared.entries))
+        day.entries[login] = { ...e, rev: day.entries[login].rev + 1 };
+      day.memos = cleared.memos;
+      cleared = null;
+      return route.fulfill({ json: { ok: true } });
     }
     if (body.op === "duties") {
       const cur = duties[body.login] ?? { duties: [], rev: 0 };
@@ -207,6 +232,7 @@ function server(
         dates: ["2026-12-02", "2026-12-03"],
         duties,
         features,
+        defaultAliases,
       },
     });
   }
@@ -615,17 +641,9 @@ test("音声: 生の文字は字幕に流すだけで、欄には AI が番の�
   expect(String(tidy.at(-1)!.transcript).split("\n")).toHaveLength(3);
   // 言いよどみを含む生の文字は保存に送らない。
   for (const p of posts) expect(JSON.stringify(p)).not.toContain("えーっと");
-  // 「じゃあ次」で、欄を操作せずに次の人へ進む（元に戻せる）。
-  await say("committed_transcript", "はい。じゃあ次。");
-  await expect(page.locator("#stage-title")).toHaveText("bob");
-  await page
-    .locator("#toast")
-    .getByRole("button", { name: "元に戻す" })
-    .click();
-  await expect(page.locator("#stage-title")).toHaveText("Alice Example");
 });
 
-test("音声: 話している途中で次の人へ移っても、確定した発言は話し始めた人の番に入り、移った後に整え直す", async ({
+test("音声: 話している途中で次の人へ移っても、確定した発言は話し始めた人の番に入る。番は音声では動かない", async ({
   page,
 }) => {
   await fakeVoice(page);
@@ -652,9 +670,13 @@ test("音声: 話している途中で次の人へ移っても、確定した発
       .transcript,
   ).toBe("今日やることは発表資料を作ります");
   await expect(page.locator("#f-today")).toHaveValue("");
-  // 名前を呼んでも切り替わる（読点をはさんだ呼び方）。
-  await say("committed_transcript", "で、次は、carol。");
-  await expect(page.locator("#stage-title")).toHaveText("carol");
+  // 番は人が動かす。音声の「じゃあ次」「次は〇〇」では動かさない（オーナーの判断、ADR 028 改訂 3）。
+  await say("committed_transcript", "はい。じゃあ次。");
+  await say("committed_transcript", "で、次は、carol。carolさんお願いします");
+  await expect(page.locator(".caption-text")).toContainText(
+    "carolさんお願いします",
+  );
+  await expect(page.locator("#stage-title")).toHaveText("bob");
 });
 
 test("音声: AI が使えないときは、言いよどみを消して前置きで欄へ振り分ける", async ({
@@ -838,46 +860,6 @@ test("「聞こえた言葉を消す」の後も、それまでに整えた欄�
   });
   await expect(page.locator("#f-today")).toHaveValue("台本");
   await expect(page.locator("#f-yesterday")).toHaveValue("企画書の修正");
-});
-
-test("音声で移った後の「元に戻す」は、移った後の発言を元の人へ返し、移った先の欄を戻す", async ({
-  page,
-}) => {
-  await fakeVoice(page);
-  const { aiCalls } = server(page, {
-    features: { ai: true, voice: true, github: false },
-  });
-  await page.goto("/daily");
-  await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
-  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
-  const say = sayer(page);
-  // 呼んだ文より前は、話していた人の発言として残る。
-  await say(
-    "committed_transcript",
-    "昨日は API を直しました。次はbobさんお願いします",
-  );
-  await expect(page.locator("#stage-title")).toHaveText("bob");
-  await say("committed_transcript", "今日は台本を書きます");
-  await page
-    .locator("#toast")
-    .getByRole("button", { name: "元に戻す" })
-    .click();
-  await expect(page.locator("#stage-title")).toHaveText("Alice Example");
-  await expect(page.locator(".caption-text")).toContainText(
-    "今日は台本を書きます",
-  );
-  await expect
-    .poll(
-      () =>
-        aiCalls
-          .filter((c) => c.mode === "tidy" && c.name === "Alice Example")
-          .at(-1)?.transcript,
-      { timeout: 12000 },
-    )
-    .toBe("昨日は API を直しました。\n今日は台本を書きます");
-  await page.locator('#phases [data-phase="bob"]').click();
-  await expect(page.locator("#f-today")).toHaveValue("");
 });
 
 test("AI が止まった後の発言は、予備の振り分けで欄に入れて落とさない", async ({
@@ -1135,4 +1117,70 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
   await viewer.getByRole("button", { name: "音声入力" }).click();
   await expect(viewer.locator("#live-state")).toContainText("この画面が進行役");
   await other.close();
+});
+
+test("今日の分をクリア: 確かめてから今日の全員の記入・欠席・メモを消し、すぐ元に戻せる。名前は既定の別名の 1 つ目", async ({
+  page,
+}) => {
+  const entry = (today: string, absent = false) => ({
+    yesterday: "",
+    today,
+    blockers: "",
+    absent,
+    rev: 1,
+    by: "member:alice",
+    at: 0,
+  });
+  const { posts, day } = server(page, {
+    entries: { alice: entry("資料を作る"), bob: entry("", true) },
+    // 既定の別名の 1 つ目を表示名にする（呼び名を保存していない人）。
+    defaultAliases: { bob: "ぼぶ、ボブ" },
+  });
+  day.memos.general.push({
+    id: "m_test00000001",
+    text: "金曜は発表会",
+    rev: 1,
+    by: "member:alice",
+    at: 0,
+  });
+  await page.goto("/daily");
+  await expect(page.locator('#phases [data-phase="bob"] .name')).toHaveText(
+    "ぼぶ",
+  );
+  await expect(page.locator('#phases [data-phase="bob"] .login')).toHaveText(
+    "bob",
+  );
+  // 名前と login が同じ文字なら 2 行並べない。
+  await expect(page.locator('#phases [data-phase="carol"] .login')).toHaveCount(
+    0,
+  );
+
+  await page.locator('#phases [data-phase="alice"]').click();
+  await expect(page.locator("#f-today")).toHaveValue("資料を作る");
+  // 確認で「キャンセル」なら何も送らない。
+  page.once("dialog", (d) => d.dismiss());
+  await page.getByRole("button", { name: "今日の分をクリア" }).click();
+  expect(posts.filter((p) => p.op === "clear")).toHaveLength(0);
+  page.once("dialog", (d) => {
+    expect(d.message()).toContain("本当に削除しますか");
+    d.accept();
+  });
+  await page.getByRole("button", { name: "今日の分をクリア" }).click();
+  await expect(page.locator("#f-today")).toHaveValue("");
+  await expect(page.locator('#phases [data-phase="bob"]')).not.toContainText(
+    "欠席",
+  );
+  await expect(
+    page.locator('#phases [data-phase="general"]'),
+  ).not.toContainText("メモ");
+  expect(posts.at(-1)).toMatchObject({ op: "clear", date: "2026-12-03" });
+  await page
+    .locator("#toast")
+    .getByRole("button", { name: "元に戻す" })
+    .click();
+  await expect(page.locator("#f-today")).toHaveValue("資料を作る");
+  await expect(page.locator('#phases [data-phase="bob"]')).toContainText(
+    "欠席",
+  );
+  expect(posts.at(-1)).toMatchObject({ op: "clear-undo", date: "2026-12-03" });
 });

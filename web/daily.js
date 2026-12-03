@@ -3,15 +3,12 @@
 // （字幕として流すだけで保存しない）、その人の番の発言全体を AI が整えた 3 欄と、人が直した内容だけを保存する。保存は項目ごとの rev で競合を検出し、結果が分からない保存は自動で送り直さない。
 import {
   callNames,
-  detectPhase,
   sheetRows,
   toTsv,
   toHtmlTable,
   stepPhase,
   routeSegments,
-  detectNext,
   stripFillers,
-  sentences,
 } from "./daily-phrases.js";
 
 // ボードと同じ配色の選択（操作メニューの「配色切替」で保存した値）を使う。
@@ -33,6 +30,9 @@ const MEMO_TITLES = {
 };
 const MESSAGES = {
   daily_conflict: "別の画面で同じ欄が書き換えられました。",
+  clear_today_only: "クリアできるのは今日の分だけです。",
+  clear_undo_unavailable:
+    "クリアの後に書き込みがあったか、時間が過ぎたので元に戻せません。",
   daily_outcome_unresolved:
     "保存できたか分かりません。読み直して確かめてください（自動では送り直しません）。",
   network:
@@ -180,8 +180,12 @@ async function loadBoardPeople() {
 const tk = (phase) => state.date + "|" + phase;
 
 // ---------- 名前・フェーズ ----------
+// 表示名: 保存した呼び名 → 既定の別名の 1 つ目（secret。Access の内側の画面にだけ出す）→ GitHub の表示名 → login。
 const memberName = (login) =>
   state.settings.members?.[login]?.name ||
+  String(state.defaultAliases?.[login] || "")
+    .split(/[、,，\s]+/)
+    .find(Boolean) ||
   state.boardPeople.get(login)?.name ||
   login;
 const phaseKeys = () => ["general", ...state.roster, "teacher"];
@@ -322,6 +326,8 @@ function renderHead() {
   $("#date-next").disabled = !state.date || state.date >= state.today;
   $("#voice-toggle").hidden = !state.features.voice;
   $("#copy-sheet").disabled = !state.day;
+  // 今日の分だけ消せる（過去の日には出さない）。
+  $("#clear-today").hidden = !state.day || state.date !== state.today;
   renderLive();
 }
 
@@ -389,7 +395,10 @@ function renderRail() {
             "span",
             { class: "phase-name" },
             el("span", { class: "name" }, phaseTitle(key)),
-            memo ? null : el("span", { class: "login" }, key),
+            // 名前と login が同じ文字なら 2 行並べない。
+            memo || phaseTitle(key) === key
+              ? null
+              : el("span", { class: "login" }, key),
           ),
           badge
             ? el(
@@ -579,7 +588,9 @@ function memberStage(login) {
   const entry = entryOf(login);
   const absent = !!entry?.absent;
   const head = stageHead(memberName(login), [
-    el("span", { class: "stage-login" }, login),
+    memberName(login) === login
+      ? null
+      : el("span", { class: "stage-login" }, login),
     el(
       "label",
       { class: "absent-toggle" },
@@ -2139,97 +2150,8 @@ function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
   const before = phaseKeys().includes(anchor.phase)
     ? anchor.phase
     : state.phase;
-  // 「〇〇が話します」で、そのフェーズへ切り替える（人がすぐ戻せるよう、通知に「元に戻す」を出す）。
-  // 呼んだ文より前の文は、話していた人の発言として残す。
-  const phases = phaseKeys().map((key) => ({
-    key,
-    names:
-      key in MEMO_TITLES
-        ? []
-        : callNames({
-            name: memberName(key),
-            aliases:
-              state.settings.members?.[key]?.aliases ||
-              state.defaultAliases?.[key],
-            login: key,
-          }),
-  }));
-  const parts = sentences(clean);
-  for (let i = 0; i < parts.length; i++) {
-    const target = detectPhase(parts.slice(i).join(""), phases);
-    if (!target || detectPhase(parts.slice(i + 1).join(""), phases) === target)
-      continue;
-    if (target === before) break;
-    const head = parts.slice(0, i).join("");
-    if (head) routeVoice(before, head);
-    switchByVoice(
-      before,
-      target,
-      parts.slice(i).join(""),
-      `音声で「${phaseTitle(target)}」に切り替えました。`,
-    );
-    return;
-  }
-  // 「じゃあ次」「次の人お願いします」（名前なし）で、欠席を飛ばして次のフェーズへ。
-  const next = detectNext(clean);
-  if (next && state.phase === before) {
-    const to = stepPhase(phaseKeys(), before, 1, absentSet());
-    if (to !== before) {
-      if (next.before.trim()) routeVoice(before, next.before.trim());
-      switchByVoice(
-        before,
-        to,
-        "",
-        `音声で「${phaseTitle(to)}」に進みました。`,
-      );
-      return;
-    }
-  }
+  // 番は人が「次へ」・↓ キー・左のバーで動かす（音声の「じゃあ次」「次は〇〇」では動かさない。ADR 028 改訂 3）。
   routeVoice(before, clean);
-}
-
-// 音声で別の人へ移る。「元に戻す」では、移った後に積んだ発言を元の人へ返し、移った先の欄も移る前に戻す。
-// 切り替えの言葉（carry）は進行の会話なので、移った先の字幕に残すだけで元の人には返さない。
-function switchByVoice(before, to, carry, label) {
-  const date = state.date;
-  const lines = transcriptOf(to).lines;
-  const mark = lines.length;
-  if (carry) lines.push(carry);
-  const dTo = to in MEMO_TITLES ? null : draftOf(to);
-  const snap = dTo ? { ...dTo.fields } : null;
-  const snapAi = dTo?.aiMade ? { ...dTo.aiMade } : null;
-  const done = state.tidy.get(date + "|" + to)?.doneLines ?? 0;
-  selectPhase(to);
-  toast(label, {
-    label: "元に戻す",
-    run: () => {
-      if (state.date !== date) return;
-      const moved = transcriptOf(to).lines.splice(mark);
-      const back = carry ? moved.slice(1) : moved;
-      const t = state.tidy.get(date + "|" + to);
-      if (t) {
-        clearTimeout(t.timer);
-        t.doneLines = Math.min(t.doneLines, done);
-      }
-      // 戻すのは、移った後に AI が書いた欄だけ（移った先の人が手で直した欄は残す）。
-      if (dTo && !dTo.problem) {
-        const restore = FIELDS.filter(
-          ([k]) =>
-            dTo.fields[k] !== snap[k] &&
-            dTo.aiMade &&
-            dTo.aiMade[k] === dTo.fields[k],
-        );
-        if (restore.length) {
-          for (const [k] of restore) dTo.fields[k] = snap[k];
-          dTo.aiMade = snapAi;
-          dTo.dirty = true;
-          scheduleSave(dTo);
-        }
-      }
-      for (const l of back) routeVoice(before, l);
-      selectPhase(before);
-    },
-  });
 }
 
 // 確定した区切りを、その人の番の文字起こしに積む。欄には AI が番の発言全体から整えた内容だけを入れる。
@@ -2700,6 +2622,74 @@ async function saveOrder(e) {
 }
 
 // ---------- 管理簿のコピー ----------
+// ---------- 今日の分をクリア ----------
+async function clearToday() {
+  const date = state.date;
+  if (!state.day || date !== state.today) return;
+  if (otherHost())
+    return toast(
+      `${hostName()} さんの画面が進行中のため、ここではクリアできません。`,
+    );
+  if (
+    !confirm(
+      `本当に削除しますか？\n今日（${shortDate(date)}）の全員の記入・欠席・メモを消します。`,
+    )
+  )
+    return;
+  const r = await api("api/daily", {
+    method: "POST",
+    body: { requestId: requestId(), op: "clear", date },
+  });
+  if (!r.ok) {
+    // 結果が分からないときは送り直さない。読み直して確かめてもらう。
+    return problem(
+      message(r.data.error || "service_unavailable") +
+        (r.data.ambiguous || r.status === 0
+          ? " 読み直して、消えたか確かめてください。"
+          : ""),
+      r.data.ambiguous || r.status === 0,
+    );
+  }
+  forgetDay(date);
+  await load(date);
+  toast(`今日（${shortDate(date)}）の分をクリアしました。`, {
+    label: "元に戻す",
+    run: () => undoClear(date),
+  });
+}
+async function undoClear(date) {
+  const r = await api("api/daily", {
+    method: "POST",
+    body: { requestId: requestId(), op: "clear-undo", date },
+  });
+  if (!r.ok)
+    return problem(
+      message(r.data.error || "service_unavailable"),
+      r.data.ambiguous || r.status === 0,
+    );
+  forgetDay(date);
+  await load(date);
+  toast("クリアを元に戻しました。");
+}
+/** その日の手元の下書き・聞こえた言葉・整えの状態を捨てる（消した内容を後から保存し直さない）。 */
+function forgetDay(date) {
+  const mine = (key) => key.startsWith(date + "|");
+  for (const key of [...state.drafts.keys()].filter(mine)) {
+    clearTimeout(state.drafts.get(key).timer);
+    state.drafts.delete(key);
+  }
+  for (const key of [...state.tidy.keys()].filter(mine)) {
+    clearTimeout(state.tidy.get(key).timer);
+    state.tidy.delete(key);
+  }
+  for (const key of [...state.transcripts.keys()].filter(mine))
+    state.transcripts.delete(key);
+  for (const key of [...state.proposals.keys()].filter(mine))
+    state.proposals.delete(key);
+  for (const key of [...voice.lastField.keys()].filter(mine))
+    voice.lastField.delete(key);
+}
+
 async function copySheet() {
   const members = state.roster.map((login) => ({
     login,
@@ -2822,6 +2812,7 @@ $("#edit-order").addEventListener("click", () =>
 $("#order-cancel").addEventListener("click", closeOrder);
 $("#order-form").addEventListener("submit", saveOrder);
 $("#copy-sheet").addEventListener("click", copySheet);
+$("#clear-today").addEventListener("click", clearToday);
 $("#voice-toggle").addEventListener("click", () =>
   voice.active ? stopVoice() : startVoice(),
 );
