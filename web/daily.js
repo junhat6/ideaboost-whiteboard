@@ -11,6 +11,7 @@ import {
   stripFillers,
   laterItems,
 } from "./daily-phrases.js";
+import { promiseSettled } from "./daily-plans.js";
 
 // ボードと同じ配色の選択（操作メニューの「配色切替」で保存した値）を使う。
 try {
@@ -81,6 +82,7 @@ const state = {
   settings: { rev: 0, order: [], members: {} },
   day: null,
   previous: null,
+  promises: {}, // login → 期限が来た約束（#285、/api/daily が返す）
   dates: [],
   features: { ai: false, voice: false, github: false },
   phase: "general",
@@ -147,6 +149,7 @@ async function load(date) {
     settings: r.data.settings,
     day: r.data.day,
     previous: r.data.previous,
+    promises: r.data.promises || {},
     dates: r.data.dates,
     duties: r.data.duties || {},
     // 既定の別名（secret）。呼び名の照合にだけ使い、「並び・呼び名」の保存には入れない。
@@ -354,6 +357,9 @@ function renderRail() {
       else if (draft?.problem) badge = "要確認";
       else if (entry && (entry.yesterday || entry.today || entry.blockers))
         badge = "記入済み";
+      // 期限が来た約束（#285）があれば、番の前に分かるよう件数を添える。
+      const due = memo || entry?.absent ? 0 : duePromisesOf(key).length;
+      if (due) badge = [`期限 ${due}`, badge].filter(Boolean).join(" · ");
       const person = memo ? null : state.boardPeople.get(key);
       return el(
         "li",
@@ -487,6 +493,8 @@ function refreshStageParts() {
   if (pr) pr.replaceWith(proposalBox(state.phase));
   const pl = $("#stage .plan-links");
   if (pl && !(login in MEMO_TITLES)) pl.replaceWith(planLinks(login));
+  const pb = $("#stage .promise-slot");
+  if (pb && !(login in MEMO_TITLES)) pb.replaceWith(promiseBox(login));
   const tt = $("#stage .today-table");
   if (tt) tt.replaceWith(todayTable());
   const lb = $("#stage .later-box");
@@ -706,6 +714,7 @@ function memberStage(login) {
     "div",
     { class: "stage-inner" },
     head,
+    promiseBox(login),
     dutiesBlock(login),
     transcriptBox(login),
     entryProblem(d),
@@ -963,6 +972,51 @@ function planLinks(login) {
           c.note ? el("span", { class: "note" }, c.note) : null,
         );
       }),
+    ),
+  );
+}
+
+// ツッコミで出た約束（#285）。前の日に「（明後日まで）」のように期限を言った項目を、期限の日（と過ぎた日）の番の上に出す。
+// 今の「昨日やったこと」の欄（書いている途中の下書きも）に出てきたら、その場で消す。操作は要らない。
+function duePromisesOf(login) {
+  const list = state.promises?.[login] || [];
+  if (!list.length) return [];
+  const d = state.drafts.get(state.date + "|" + login);
+  const yesterday = d ? d.fields.yesterday : entryOf(login)?.yesterday;
+  return list.filter((p) => !promiseSettled(p.text, yesterday));
+}
+function promiseBox(login) {
+  const list = duePromisesOf(login);
+  if (!list.length) return el("div", { class: "promise-slot", hidden: true });
+  return el(
+    "section",
+    { class: "promise-slot promise-box", "aria-labelledby": "promise-title" },
+    el("h2", { id: "promise-title" }, "期限が来た約束"),
+    el(
+      "ul",
+      { class: "promise-items" },
+      ...list.map((p) =>
+        el(
+          "li",
+          { class: "promise-item" + (p.late > 0 ? " late" : "") },
+          el(
+            "span",
+            { class: "promise-when" },
+            p.late > 0 ? `${p.late} 日過ぎ` : "今日まで",
+          ),
+          el("span", { class: "promise-text" }, p.text),
+          el(
+            "span",
+            { class: "promise-said" },
+            `${shortDate(p.said)} に「${p.phrase}」（${shortDate(p.due)}）`,
+          ),
+        ),
+      ),
+    ),
+    el(
+      "p",
+      { class: "promise-note" },
+      "「昨日やったこと」に出てくると消えます。",
     ),
   );
 }
@@ -2580,6 +2634,7 @@ async function refreshDay() {
     settings: r.data.settings,
     day: r.data.day,
     previous: r.data.previous,
+    promises: r.data.promises || {},
     dates: r.data.dates,
     duties: r.data.duties || {},
   });

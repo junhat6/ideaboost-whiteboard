@@ -6,7 +6,11 @@
  * 発言の内容は私的データなので、ログ・エラー応答へ本文を出さない。保存期間は RETENTION_DAYS 日。
  */
 import type { Ledger } from "./coordinator";
-import { carryover, PLANS_LOOKBACK } from "../web/daily-plans.js";
+import {
+  carryover,
+  duePromises,
+  PLANS_LOOKBACK,
+} from "../web/daily-plans.js";
 
 export interface DailyEntry {
   yesterday: string;
@@ -464,13 +468,15 @@ export class DailyScrumStore {
     }
     // 保存期間を過ぎた日は、まだ消えていなくても読ませない（消すのは次の書き込みのとき）。
     const expired = date < addDays(jstDate(this.now()), -RETENTION_DAYS);
+    const day = expired ? emptyDay(date) : await this.day(date);
     return json({
       ok: true,
       today: jstDate(this.now()),
       roster: orderedRoster(roster, settings.order),
       settings,
       duties: await this.duties(roster),
-      day: expired ? emptyDay(date) : await this.day(date),
+      day,
+      promises: expired ? {} : await this.promises(date, day, live, roster),
       previous: prev
         ? {
             date: prev.date,
@@ -483,6 +489,24 @@ export class DailyScrumStore {
         : null,
       dates: live.slice(-120),
     });
+  }
+
+  /**
+   * ツッコミで出た約束（#285、読み取り専用）。基準日より前の記録の日を新しい順に、最大 PLANS_LOOKBACK 日読み、
+   * 期限が基準日以前で、まだ「昨日やったこと」に出てこない約束を人ごとに返す（新しい保存先は作らない）。
+   */
+  private async promises(
+    date: string,
+    day: DailyDay,
+    live: string[],
+    roster: string[],
+  ) {
+    const before = live
+      .filter((d) => d < date)
+      .reverse()
+      .slice(0, PLANS_LOOKBACK);
+    const older = await Promise.all(before.map((d) => this.day(d)));
+    return duePromises([day, ...older], roster, date);
   }
 
   /**
