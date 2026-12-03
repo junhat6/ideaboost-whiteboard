@@ -51,6 +51,12 @@ export interface Env extends AuthConfig {
    * 本番での動作確認の間だけ `wrangler secret put` で置き、終わったら消す（OPERATIONS.md）。
    */
   MEETINGS_SERVICE_SMOKE?: string;
+  /**
+   * "true" の間だけ、CI の service token にデイリーの本番確認の経路（GET /api/daily/features・
+   * POST /api/daily/voice-token・GET /api/daily/activity）を許す。記録（/api/daily）は読めない。
+   * 確認の間だけ `wrangler secret put` で置き、終わったら消す（OPERATIONS.md）。
+   */
+  DAILY_SERVICE_SMOKE?: string;
   /** デイリースクラムの記録（ADR 028）。無ければ /api/daily は 503。 */
   DAILY?: DurableObjectNamespace<import("./entry").DailyScrumCoordinator>;
   /** デイリーの既定の並び（login のカンマ区切り）。画面で並べ替えた順が優先する。 */
@@ -61,6 +67,19 @@ export interface Env extends AuthConfig {
   ELEVENLABS_API_KEY?: string;
 }
 /** デイリーのメンバー（login）。MEMBER_DIRECTORY のキーを、既定の並びを先にして返す。 */
+/** デイリーの画面がボタンを出す補助（表示用。認可は各経路）。 */
+export function dailyFeatures(env: Env) {
+  return {
+    // Gemini のキーか、Workers AI（会議まとめと同じ予算）のどちらかがあれば使える。
+    ai: aiAvailable(env),
+    voice: !!env.ELEVENLABS_API_KEY,
+    github:
+      !!env.GITHUB_APP_ID &&
+      !!env.GITHUB_INSTALLATION_ID &&
+      !!env.GITHUB_APP_PRIVATE_KEY,
+  };
+}
+
 export function dailyRoster(env: Env) {
   const order = (env.DAILY_DEFAULT_ORDER ?? "")
     .split(",")
@@ -379,8 +398,20 @@ export function createWorker(
               env.MEETINGS_SERVICE_SMOKE === "true" &&
               url.pathname === "/api/meetings/digest" &&
               request.method === "POST";
+            // デイリーの本番確認（明示の secret がある間）。使える補助の表示・音声の一時トークン・
+            // GitHub の履歴の読み取りだけ。発言の記録（/api/daily）は読めも書けもしない。
+            // 漏れたときの影響は音声の 1 日の回数（40 回）を使われることと、履歴を読まれることに限られる。
+            const dailySmoke =
+              env.DAILY_SERVICE_SMOKE === "true" &&
+              ((url.pathname === "/api/daily/voice-token" &&
+                request.method === "POST") ||
+                (["/api/daily/features", "/api/daily/activity"].includes(
+                  url.pathname,
+                ) &&
+                  request.method === "GET"));
             if (
               !meetingSmoke &&
+              !dailySmoke &&
               (!readable ||
                 (request.method !== "GET" && request.method !== "HEAD"))
             )
@@ -811,18 +842,15 @@ export function createWorker(
           // 使える補助（AI・音声）は秘密の有無で決まる。画面はこれを見てボタンを出す（表示用。認可は各経路）。
           const data = (await response.json()) as Record<string, unknown>;
           return secure(
-            Response.json({
-              ...data,
-              features: {
-                // Gemini のキーか、Workers AI（会議まとめと同じ予算）のどちらかがあれば使える。
-                ai: aiAvailable(env),
-                voice: !!env.ELEVENLABS_API_KEY,
-                github:
-                  !!env.GITHUB_APP_ID &&
-                  !!env.GITHUB_INSTALLATION_ID &&
-                  !!env.GITHUB_APP_PRIVATE_KEY,
-              },
-            }),
+            Response.json({ ...data, features: dailyFeatures(env) }),
+          );
+        }
+        if (dailyPath === "/api/daily/features") {
+          // 使える補助だけ（記録は含まない）。本番確認で画面のボタンが出るかを確かめるのに使う。
+          if (request.method !== "GET")
+            return secure(new Response(null, { status: 405 }));
+          return secure(
+            Response.json({ ok: true, features: dailyFeatures(env) }),
           );
         }
         if (dailyPath.startsWith("/api/daily/")) {

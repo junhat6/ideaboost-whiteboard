@@ -674,6 +674,64 @@ test("service token は記録を読めず書けない。ブラウザが名乗っ
   assert.equal(seen[0].headers.get("x-verified-user-id"), "member:alice");
 });
 
+test("本番確認の secret がある間だけ、service token は補助の表示・音声の一時トークン・履歴を使え、記録は読めない", async () => {
+  const seen: Request[] = [];
+  const DAILY = {
+    getByName: () => ({
+      fetch: async (r: Request) => {
+        seen.push(r);
+        return Response.json({ ok: true });
+      },
+      reserve: async () => true,
+    }),
+  };
+  const service = createWorker(
+    async () => ({ id: "service:ci-smoke", email: "", service: true as const }),
+    async () => null,
+    async () => null,
+    async () => Response.json({ ok: true }),
+  );
+  const call = (env: object, path: string, method = "GET") =>
+    service.fetch(
+      new Request("https://board.example" + path, {
+        method,
+        headers: { Origin: "https://board.example" },
+      }),
+      teamEnv({ DAILY, ELEVENLABS_API_KEY: "x", ...env }),
+    );
+  const allowed: [string, string][] = [
+    ["/api/daily/features", "GET"],
+    ["/api/daily/voice-token", "POST"],
+    ["/api/daily/activity?login=alice&date=2026-12-03", "GET"],
+  ];
+  for (const flag of [undefined, "TRUE", "1"])
+    for (const [path, method] of allowed)
+      assert.equal(
+        (await call({ DAILY_SERVICE_SMOKE: flag }, path, method)).status,
+        403,
+        `${flag} ${method} ${path}`,
+      );
+  const smoke = { DAILY_SERVICE_SMOKE: "true" };
+  for (const [path, method] of [
+    ["/api/daily", "GET"],
+    ["/api/daily", "POST"],
+    ["/api/daily/ai", "POST"],
+    ["/api/daily/voice-token", "GET"],
+    ["/api/meetings/digest", "POST"],
+  ])
+    assert.equal(
+      (await call(smoke, path, method)).status,
+      403,
+      `${method} ${path}`,
+    );
+  assert.equal(seen.length, 0);
+  for (const [path, method] of allowed)
+    assert.equal((await call(smoke, path, method)).status, 200, path);
+  const features = await (await call(smoke, "/api/daily/features")).json();
+  assert.deepEqual(Object.keys(features).sort(), ["features", "ok"]);
+  assert.equal(features.features.voice, true);
+});
+
 test("保存期間を過ぎた日は消える前でも読ませず、前日の予定はメモだけ・全員欠席の日を飛ばす", async () => {
   const ledger = new MemoryLedger();
   let now = NOW;
