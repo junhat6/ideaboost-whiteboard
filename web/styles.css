@@ -6769,6 +6769,26 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .meeting-topic-ref:hover {
   background: var(--selected);
 }
+/* 「次にやること」の項目から付箋を 1 枚貼る（#271）。行の右端に寄せ、話題チップと並べる。 */
+.meeting-dialog .meeting-to-note {
+  margin-left: auto;
+  min-height: 22px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+.meeting-dialog .meeting-to-note[data-state="done"] {
+  color: var(--muted);
+  border-style: dashed;
+  cursor: default;
+}
+.meeting-dialog .meeting-to-note[data-state="sending"] {
+  color: var(--muted);
+  cursor: progress;
+}
+.meeting-dialog .meeting-to-note[data-state="unknown"] {
+  border-color: var(--status-orange);
+  background: color-mix(in srgb, var(--status-orange) 12%, var(--surface));
+}
 .meeting-topic-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));

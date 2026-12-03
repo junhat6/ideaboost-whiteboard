@@ -23,7 +23,11 @@ const digest = {
       },
     ],
     decisions: [
-      { text: "スポンサーと参加企業に分ける", topic: 0, needsConfirmation: false },
+      {
+        text: "スポンサーと参加企業に分ける",
+        topic: 0,
+        needsConfirmation: false,
+      },
       { text: "企業紹介は最大5分", topic: 1, needsConfirmation: true },
     ],
     actions: [
@@ -166,4 +170,163 @@ test("meeting digest stays unavailable until AI is enabled and is hidden in publ
   await expect(publicPage.locator("#meeting-open")).toBeHidden();
   await publicPage.keyboard.press("m");
   await expect(publicPage.locator("#meeting-dialog")).toBeHidden();
+});
+
+/** /api/team-notes の GET と create だけを持つ偽の棚。next で次の POST だけ差し替える。 */
+async function fakeShelf(page: Page) {
+  let seq = 100;
+  const notes: {
+    id: string;
+    text: string;
+    done: boolean;
+    rev: number;
+    pbi?: number;
+  }[] = [];
+  const posts: any[] = [];
+  let next: "fail" | "abort" | "abort-saved" | null = null;
+  await page.route("**/api/team-notes", async (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill({ json: { ok: true, rev: seq, notes } });
+    const body = route.request().postDataJSON();
+    posts.push(body);
+    const once = next;
+    next = null;
+    if (once === "fail")
+      return route.fulfill({
+        status: 409,
+        json: { ok: false, error: "notes_full" },
+      });
+    const created = body.texts.map((text: string) => ({
+      id: "n_fake" + String(++seq).padStart(6, "0"),
+      text,
+      done: false,
+      rev: 1,
+      ...(body.pbi ? { pbi: body.pbi } : {}),
+    }));
+    if (once !== "abort") notes.unshift(...created);
+    if (once) return route.abort();
+    await new Promise((r) => setTimeout(r, 200));
+    return route.fulfill({ json: { ok: true, notes: created } });
+  });
+  return {
+    notes,
+    posts,
+    failNext(kind: "fail" | "abort" | "abort-saved") {
+      next = kind;
+    },
+  };
+}
+
+test("次にやることの 1 項目を、キーボードで 1 枚だけ付箋にでき、失敗・結果不明は再送しない", async ({
+  page,
+}) => {
+  const shelf = await fakeShelf(page);
+  await setup(page);
+  await expect(page.locator("#team-shelf")).toHaveAttribute("data-mode", "api");
+  await meetings(page);
+  await page.locator("#operations").click();
+  await page.locator("#meeting-open").click();
+  await page.locator("#meeting-text").fill("やること: フォームを直す");
+  await page.locator("#meeting-run").click();
+  const button = page.locator(".meeting-col-actions .meeting-to-note");
+  await expect(button).toHaveText("付箋にする");
+  // 読み上げで何の付箋になるか分かる（担当未定は添えず、期限は添える）。
+  const text = "フォームの表示崩れを直す（期限: 2026-11-25）";
+  await expect(button).toHaveAttribute(
+    "aria-label",
+    `「${text}」をチームの付箋にする`,
+  );
+
+  // 確定した失敗は理由を示して押せる状態へ戻し、自動では送り直さない。
+  shelf.failNext("fail");
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#meeting-status")).toContainText("上限");
+  await expect(button).toHaveText("付箋にする");
+  await page.waitForTimeout(300);
+  expect(shelf.posts).toHaveLength(1);
+
+  // Space で貼る。送っている間と貼った後の二度押しでは 2 枚目を送らない。
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Space");
+  await expect(button).toHaveText("付箋にしました");
+  await expect(button).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  expect(shelf.posts).toHaveLength(2);
+  const sent = shelf.posts[1];
+  expect(Object.keys(sent).sort()).toEqual(["op", "pbi", "requestId", "texts"]);
+  expect(sent).toMatchObject({ op: "create", texts: [text], pbi: 2 });
+  expect(sent.requestId).not.toBe(shelf.posts[0].requestId);
+  expect(shelf.notes.map((n) => n.text)).toEqual([text]);
+
+  const width = page.viewportSize()!.width;
+  await page.screenshot({ path: `.wrangler/meeting-to-note-${width}.png` });
+  // 行の中で押しボタンが列からはみ出さない。
+  const col = await page.locator(".meeting-col-actions").boundingBox();
+  const box = await button.boundingBox();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(col!.x + col!.width);
+
+  // 棚を開くと見える。
+  await page.keyboard.press("Escape");
+  await expect(
+    page.locator("#team-note-list [data-note-id]").filter({ hasText: text }),
+  ).toHaveCount(1);
+});
+
+test("付箋にする通信が結果不明なら、再送せず棚の読み直しで確かめる", async ({
+  page,
+}) => {
+  const shelf = await fakeShelf(page);
+  await setup(page);
+  await expect(page.locator("#team-shelf")).toHaveAttribute("data-mode", "api");
+  await meetings(page);
+  await page.locator("#operations").click();
+  await page.locator("#meeting-open").click();
+  await page.locator("#meeting-text").fill("やること: フォームを直す");
+  await page.locator("#meeting-run").click();
+  const button = page.locator(".meeting-col-actions .meeting-to-note");
+
+  // 届かなかった（保存されていない）結果不明 → 読み直して無ければ、もう一度押せる。
+  shelf.failNext("abort");
+  await button.click();
+  await expect(button).toHaveText("棚で確かめる");
+  await expect(page.locator("#meeting-status")).toContainText("再送せず");
+  await page.waitForTimeout(300);
+  expect(shelf.posts).toHaveLength(1);
+  await button.click();
+  await expect(button).toHaveText("付箋にする");
+  expect(shelf.posts).toHaveLength(1);
+
+  // 保存されたのに応答が途切れた結果不明 → 読み直すと棚にあり、2 枚目を送らない。
+  shelf.failNext("abort-saved");
+  await button.click();
+  await expect(button).toHaveText("棚で確かめる");
+  await button.click();
+  await expect(button).toHaveText("付箋にしました");
+  await expect(page.locator("#meeting-status")).toContainText(
+    "棚に付箋がありました",
+  );
+  await expect(button).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  expect(shelf.posts).toHaveLength(2);
+  expect(shelf.notes).toHaveLength(1);
+});
+
+test("付箋の棚が無効な構成では、会議まとめに付箋にするを出さない", async ({
+  page,
+}) => {
+  await page.route("**/api/team-notes", (route) =>
+    route.fulfill({ status: 404, json: { ok: false, error: "not_found" } }),
+  );
+  await setup(page);
+  await expect(page.locator("#team-shelf")).toHaveAttribute("data-mode", "off");
+  await meetings(page);
+  await page.locator("#operations").click();
+  await page.locator("#meeting-open").click();
+  await page.locator("#meeting-text").fill("やること: フォームを直す");
+  await page.locator("#meeting-run").click();
+  await expect(page.locator(".meeting-headline")).toBeVisible();
+  await expect(page.locator(".meeting-to-note")).toHaveCount(0);
 });

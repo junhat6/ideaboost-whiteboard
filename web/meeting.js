@@ -27,7 +27,8 @@
     meeting_ai_incomplete:
       "AIの整理結果を受け取れませんでした。もう一度押すと整理し直します。",
     meeting_ai_failed: "AIの整理に失敗しました。もう一度押すと整理し直します。",
-    rate_limited: "続けて整理しすぎです。1分ほど待ってからもう一度押してください。",
+    rate_limited:
+      "続けて整理しすぎです。1分ほど待ってからもう一度押してください。",
     not_found: "このモードでは会議まとめを使えません。",
     sign_in_required: "サインインが必要です。",
   };
@@ -259,6 +260,89 @@
     if (row.childElementCount) li.append(row);
   }
 
+  // ---- 「次にやること」から付箋を 1 枚貼る（#271） ----
+  // 項目ごとの状態は結果を描き直すまで（=同じ整理結果の間）覚えておく。
+  // idle（押せる）| sending | done | unknown（結果不明。押すと棚を読み直して確かめる）
+  const noteStates = new WeakMap();
+  const NOTE_LABEL = {
+    idle: "付箋にする",
+    sending: "貼っています…",
+    done: "付箋にしました",
+    unknown: "棚で確かめる",
+  };
+  /** 付箋の本文。担当・期限が記録にあれば添え、棚の上限（200 字）に収める。 */
+  function noteText(a) {
+    const extra = [
+      a.owner ? `担当: ${a.owner}` : "",
+      a.due ? `期限: ${a.due}` : "",
+    ].filter(Boolean);
+    const tail = extra.length ? `（${extra.join(" / ")}）` : "";
+    const body = String(a.text).replace(/\s+/g, " ").trim();
+    const room = 200 - [...tail].length;
+    const chars = [...body];
+    return (
+      (chars.length > room ? chars.slice(0, room - 1).join("") + "…" : body) +
+      tail
+    );
+  }
+  function noteButton(a) {
+    if (!window.TeamNotes?.canCreate?.()) return null;
+    const b = el("button", "quiet-button meeting-to-note");
+    b.type = "button";
+    const text = noteText(a);
+    const paint = (state) => {
+      noteStates.set(a, state);
+      b.dataset.state = state;
+      b.textContent = NOTE_LABEL[state];
+      // done・sending でもフォーカスを失わないよう disabled ではなく aria-disabled にする。
+      b.setAttribute(
+        "aria-disabled",
+        String(state === "sending" || state === "done"),
+      );
+      b.setAttribute(
+        "aria-label",
+        state === "unknown"
+          ? `「${text}」が付箋になったか、棚を読み直して確かめる`
+          : `「${text}」を${state === "done" ? "付箋にしました" : "チームの付箋にする"}`,
+      );
+    };
+    paint(noteStates.get(a) || "idle");
+    b.addEventListener("click", async () => {
+      const state = noteStates.get(a);
+      if (state === "sending" || state === "done") return;
+      if (state === "unknown") {
+        paint("sending");
+        b.textContent = "確かめています…";
+        const found = await window.TeamNotes.reloadAndFind(text);
+        if (found === true) {
+          paint("done");
+          status.textContent = "棚に付箋がありました。もう一度は貼りません。";
+        } else if (found === false) {
+          paint("idle");
+          status.textContent =
+            "棚に見つかりませんでした。もう一度押すと付箋にします。";
+        } else {
+          paint("unknown");
+          status.textContent =
+            "棚を読み直せませんでした。少し待ってから確かめてください。";
+        }
+        return;
+      }
+      paint("sending");
+      const single = a.pbis?.length === 1 ? a.pbis[0] : undefined;
+      const outcome = await window.TeamNotes.createFrom({ text, pbi: single });
+      if (outcome.ok) {
+        paint("done");
+        status.textContent = `付箋にしました: ${text}`;
+      } else {
+        // 失敗・結果不明は自動で再送しない。結果不明は棚の読み直しで人が確かめる。
+        paint(outcome.ambiguous ? "unknown" : "idle");
+        status.textContent = outcome.message;
+      }
+    });
+    return b;
+  }
+
   function render(data) {
     const { digest } = data;
     errorBox.hidden = true;
@@ -314,6 +398,7 @@
             a.due ? el("span", "meeting-due", a.due) : null,
             pbiChips(a.pbis),
             topicRef(digest, a.topic),
+            noteButton(a),
           );
         },
         "やることは記録にありません。",
