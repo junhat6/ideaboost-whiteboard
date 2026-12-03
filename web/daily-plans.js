@@ -128,3 +128,140 @@ export function carryover(days, roster) {
     };
   });
 }
+
+// ---- ツッコミで出た約束（#285）----
+// 発表の後のツッコミで分かった期限は、AI の整えが項目に括弧で足す（「SEO 対策の Issue（明後日まで）」、ADR 028 改訂 2）。
+// 新しい保存先を作らず、保存済みの「今日やること」から期限の言い方を読み、期限の日（と過ぎた日）にその人の番へ出す。
+// 「昨日やったこと」に出てきたら済んだとみなして出さない。人に印・入力を求めない。AI は使わない。
+
+/** 期限を過ぎてから出し続ける日数（暦の日。週末をはさんでも 1 週間ほどは聞ける）。 */
+export const PROMISE_OVERDUE_DAYS = 7;
+/** 1 人の番に出す約束の上限。 */
+export const PROMISES_MAX = 5;
+
+const WEEKDAYS = "日月火水木金土";
+const DUE_RE =
+  /(今日|本日|明日|あした|明後日|あさって|今週|来週(?:の?[月火水木金土日]曜日?)?|[月火水木金土日]曜日?|\d{1,2}\/\d{1,2}|\d{1,2}月\d{1,2}日|\d{1,2}日)(中|末)?(まで|中)/u;
+
+const utc = (date) => {
+  const [y, m, d] = date.split("-").map(Number);
+  return Date.UTC(y, m - 1, d);
+};
+const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
+/** 暦の日を足す（YYYY-MM-DD）。 */
+export const shiftDate = (date, n) => iso(utc(date) + n * 86400000);
+/** b - a の日数。 */
+export const daysBetween = (a, b) => Math.round((utc(b) - utc(a)) / 86400000);
+
+function validYmd(y, m, d) {
+  if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null;
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCMonth() === m - 1 ? iso(t.getTime()) : null;
+}
+
+/**
+ * 行に書かれた期限（「明後日まで」「金曜まで」「12/5 まで」「今週中」など）を、言った日を基準に日付へ直す。
+ * 「まで / 中」が続く言い方だけを読む（「12/5 の発表」のような予定の日付は期限としない）。読めなければ null。
+ * 今週・今週末は言った週の金曜（学校のデイリーは平日だけ）、来週はその次の週の金曜、曜日だけなら次に来るその曜日。
+ * @returns {{due: string, phrase: string} | null}
+ */
+export function promiseDue(line, said) {
+  const m = String(line || "")
+    .normalize("NFKC")
+    .replace(/\s+/g, "")
+    .match(DUE_RE);
+  if (!m || !/^\d{4}-\d{2}-\d{2}$/.test(String(said || ""))) return null;
+  const word = m[1];
+  const dow = new Date(utc(said)).getUTCDay();
+  const [sy, sm, sd] = said.split("-").map(Number);
+  let due = null;
+  if (word === "今日" || word === "本日") due = said;
+  else if (word === "明日" || word === "あした") due = shiftDate(said, 1);
+  else if (word === "明後日" || word === "あさって") due = shiftDate(said, 2);
+  else if (word === "今週")
+    // 土曜に言った「今週中」はその日、日曜はその週（月曜始まりで次の週）の金曜。
+    due = shiftDate(said, dow === 6 ? 0 : dow === 0 ? 5 : 5 - dow);
+  else if (word.startsWith("来週")) {
+    const monday = shiftDate(said, (8 - dow) % 7 || 7);
+    const wd = word.match(/[月火水木金土日]/)?.[0];
+    due = shiftDate(monday, wd ? (WEEKDAYS.indexOf(wd) + 6) % 7 : 4);
+  } else if (/^[月火水木金土日]曜/.test(word)) {
+    const target = WEEKDAYS.indexOf(word[0]);
+    due = shiftDate(said, (target - dow + 7) % 7 || 7);
+  } else {
+    const md = word.match(/^(\d{1,2})(?:\/|月)(\d{1,2})日?$/);
+    if (md) {
+      const [mo, d] = [Number(md[1]), Number(md[2])];
+      due = validYmd(sy, mo, d);
+      // 年をまたぐ言い方（12 月に「1/8 まで」）は翌年にする。
+      if (due && daysBetween(due, said) > 60) due = validYmd(sy + 1, mo, d);
+    } else {
+      const d = Number(word.replace("日", ""));
+      due =
+        d >= sd
+          ? validYmd(sy, sm, d)
+          : sm === 12
+            ? validYmd(sy + 1, 1, d)
+            : validYmd(sy, sm + 1, d);
+    }
+  }
+  return due ? { due, phrase: m[0] } : null;
+}
+
+/** 期限の括弧書き（「（明後日まで）」）を外した項目の本体。照らし合わせで期限の文字に引きずられないようにする。 */
+export function promiseBody(line) {
+  return String(line || "")
+    .replace(/[（(][^（()）]*(?:まで|中)[^（()）]*[)）]/gu, "")
+    .trim();
+}
+
+/**
+ * 基準日に出す約束。人ごとに、基準日より前の記入の「今日やること」で期限を書いた項目のうち、期限が基準日以前で、
+ * 過ぎて PROMISE_OVERDUE_DAYS 日以内、言った日の後（基準日まで）の「昨日やったこと」に出てこないもの。
+ * 同じ項目を後の日に言い直していれば、新しい方の期限だけを見る（期限を延ばした・言い直した）。
+ * 基準日の「昨日やったこと」は保存済みの分で外す。画面は書いている途中の欄でも同じく外す（promiseSettled）。
+ * @param {Array<{date: string, entries: Record<string, {today?: string, yesterday?: string, absent?: boolean}>}>} days 記録の日（新しい順、基準日以前）
+ * @returns {Record<string, Array<{text: string, said: string, due: string, phrase: string, late: number}>>}
+ */
+export function duePromises(days, roster, base) {
+  const out = {};
+  for (const login of roster) {
+    const seen = [],
+      list = [];
+    let entries = 0;
+    for (const day of days) {
+      if (day.date >= base) continue;
+      const e = day?.entries?.[login];
+      if (!e || e.absent || !e.today) continue;
+      if (++entries > PLANS_LOOKBACK) break;
+      for (const text of planLines(e.today)) {
+        const due = promiseDue(text, day.date);
+        if (!due) continue;
+        const body = promiseBody(text);
+        if (seen.some((s) => samePlan(s, body))) continue;
+        seen.push(body);
+        const late = daysBetween(due.due, base);
+        if (late < 0 || late > PROMISE_OVERDUE_DAYS) continue;
+        const settled = days.some(
+          (d) =>
+            d.date > day.date &&
+            d.date <= base &&
+            promiseSettled(text, d.entries?.[login]?.yesterday),
+        );
+        if (!settled)
+          list.push({ text, said: day.date, due: due.due, phrase: due.phrase, late });
+      }
+    }
+    if (list.length)
+      out[login] = list
+        .sort((a, b) => b.late - a.late || a.said.localeCompare(b.said))
+        .slice(0, PROMISES_MAX);
+  }
+  return out;
+}
+
+/** 「昨日やったこと」の欄にその約束が出てくるか（出てくれば済んだとみなす）。 */
+export function promiseSettled(text, yesterday) {
+  const body = promiseBody(text);
+  return planLines(yesterday).some((l) => touchesPlan(body, promiseBody(l)));
+}

@@ -8,6 +8,10 @@ import {
   samePlan,
   touchesPlan,
   PLAN_ITEMS_MAX,
+  promiseDue,
+  duePromises,
+  promiseSettled,
+  PROMISE_OVERDUE_DAYS,
 } from "../web/daily-plans.js";
 
 // みんなのやること（#288 の一部）: 人ごとの最後の「今日やること」と、続けて言っている回数。
@@ -235,4 +239,115 @@ test("view=plans は開いている日以前の記録だけを読み、並び順
     "?date=2026-12-02&date=2026-12-03",
   ])
     assert.equal((await s.fetch(read(q))).status, 400, q);
+});
+
+// ツッコミで出た約束（#285）: 「（明後日まで）」のような期限を言った日から日付に直し、期限の日の番に出す。
+test("期限の言い方を、言った日を基準に日付へ直す。「まで / 中」の無い日付は期限にしない", () => {
+  const due = (line: string, said = "2026-12-02") =>
+    promiseDue(line, said)?.due ?? null; // 12/2 は水曜
+  assert.equal(due("SEO 対策の Issue（明後日まで）"), "2026-12-04");
+  assert.equal(due("ログインを直す（明日まで）"), "2026-12-03");
+  assert.equal(due("今日中に PR を出す"), "2026-12-02");
+  assert.equal(due("資料（金曜まで）"), "2026-12-04");
+  assert.equal(due("資料（水曜日まで）"), "2026-12-09"); // 同じ曜日は次の週
+  assert.equal(due("今週中にレビュー"), "2026-12-04");
+  assert.equal(due("今週末までに仕上げる"), "2026-12-04");
+  assert.equal(due("来週までに"), "2026-12-11");
+  assert.equal(due("来週の月曜まで"), "2026-12-07");
+  assert.equal(due("発表（12/5 まで）"), "2026-12-05");
+  assert.equal(due("発表（１２月１０日まで）"), "2026-12-10");
+  assert.equal(due("申請（1/8 まで）", "2026-12-20"), "2027-01-08"); // 年をまたぐ
+  assert.equal(due("申請（5日まで）", "2026-12-20"), "2027-01-05"); // 月をまたぐ
+  assert.equal(due("提出（2/30 まで）"), null); // 無い日付
+  assert.equal(due("12/5 の発表の準備"), null);
+  assert.equal(due("会場を予約する"), null);
+  assert.equal(promiseDue("x（明日まで）", "")?.due ?? null, null);
+});
+
+test("期限が来て「昨日やったこと」に出てこない約束だけを、期限を過ぎた順に返す", () => {
+  const days = [
+    // 基準日 12/4（金）。保存済みの「昨日やったこと」で済んだ約束は外す。
+    {
+      date: "2026-12-04",
+      entries: { alice: { today: "x", yesterday: "SEO 対策の Issue を終えた" } },
+    },
+    {
+      date: "2026-12-03",
+      entries: {
+        alice: { today: "LP の文言（明日まで）" },
+        // 言い直して期限を延ばした項目は、新しい期限（12/8）で見るので出さない。
+        bob: { today: "テストを書く（来週の火曜まで）" },
+      },
+    },
+    {
+      date: "2026-12-02",
+      entries: {
+        alice: { today: "SEO 対策の Issue（明後日まで）\n会場の予約（明日まで）" },
+        bob: { today: "テストを書く（明後日まで）" },
+        carol: { today: "資料（来週まで）", absent: true },
+      },
+    },
+    {
+      // 期限を PROMISE_OVERDUE_DAYS 日より前に過ぎた約束は出さない。
+      date: "2026-11-20",
+      entries: { carol: { today: "古い約束（明日まで）" } },
+    },
+  ];
+  const got = duePromises(days, ["alice", "bob", "carol"], "2026-12-04");
+  assert.deepEqual(got, {
+    alice: [
+      {
+        text: "会場の予約（明日まで）",
+        said: "2026-12-02",
+        due: "2026-12-03",
+        phrase: "明日まで",
+        late: 1,
+      },
+      {
+        text: "LP の文言（明日まで）",
+        said: "2026-12-03",
+        due: "2026-12-04",
+        phrase: "明日まで",
+        late: 0,
+      },
+    ],
+  });
+  // 基準日に言った期限（今日中など）は、その日の番には出さない。
+  assert.deepEqual(
+    duePromises(
+      [{ date: "2026-12-04", entries: { alice: { today: "PR（今日中）" } } }],
+      ["alice"],
+      "2026-12-04",
+    ),
+    {},
+  );
+  assert.ok(PROMISE_OVERDUE_DAYS >= 5);
+  // 画面は書いている途中の「昨日やったこと」でも消す。期限の括弧に引きずられず本体で照らし合わせる。
+  assert.equal(promiseSettled("会場の予約（明日まで）", "・会場の予約をした"), true);
+  assert.equal(promiseSettled("会場の予約（明日まで）", "LP を直した"), false);
+});
+
+test("/api/daily は開いている日に期限が来た約束を promises で返す", async () => {
+  const s = new DailyScrumStore(
+    new MemoryLedger(),
+    () => "m_test00000001",
+    () => NOW,
+  );
+  await write(s, "2026-12-01", "bob", { today: "資料を作る（明後日まで）" });
+  await write(s, "2026-12-02", "bob", { today: "資料を作る" });
+  const body = await (await s.fetch(read("?date=2026-12-03"))).json();
+  assert.deepEqual(body.promises, {
+    bob: [
+      {
+        text: "資料を作る（明後日まで）",
+        said: "2026-12-01",
+        due: "2026-12-03",
+        phrase: "明後日まで",
+        late: 0,
+      },
+    ],
+  });
+  // 期限より前の日には出さない。
+  const before = await (await s.fetch(read("?date=2026-12-02"))).json();
+  assert.deepEqual(before.promises, {});
 });
