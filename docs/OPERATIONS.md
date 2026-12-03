@@ -80,3 +80,12 @@ Cloudflare OAuthとGitHub sudo本人確認は完了。指定アカウントだ�
 2. キーチェーンの service token（`ideaboost-ci-smoke`）の `CF-Access-Client-Id`・`CF-Access-Client-Secret` と `Origin: https://ideaboost.junhat6.com` を付けて、短い架空の議事録を `{"text": "...", "pbis": []}` で POST する。値はログに出さない。
 3. 終わったらすぐ `npx wrangler secret delete MEETINGS_SERVICE_SMOKE --name ideaboost-whiteboard`。消えた後の同じ POST が 403（`service_token_read_only`）になることを確かめる。
 
+## デイリースクラム（ADR 028）
+
+- 画面 `/daily` と記録（Durable Object `DAILY`、migration v5）は秘密なしで本番に出る。GitHub の履歴からの案も既存の App の鍵だけで動く（`issues: read` のトークンを別に発行）。
+- AI（Gemini）と音声（ElevenLabs）は secret が置かれたときだけ開く。値はリポジトリ・ログ・Issue に書かない。オーナーが mini で次を実行する（プロンプトに値を貼る）:
+  - `npx wrangler secret put GEMINI_API_KEY --name ideaboost-whiteboard`（Google AI Studio で、Google AI Pro のクレジットが付いた＝請求先のあるプロジェクトのキーを発行する。無料枠のキーだと入力が Google の改善に使われうる）
+  - `npx wrangler secret put ELEVENLABS_API_KEY --name ideaboost-whiteboard`（ElevenLabs の API キー。権限は Speech to Text だけにしてよい）
+- secret は置いた直後から効く（deploy は要らない）。外すときは `npx wrangler secret delete <名前> --name ideaboost-whiteboard`。外すと画面のボタンが消え、API は 404。
+- 1 日の上限: AI 120 回・音声のトークン 40 回（チーム全体、DO で数える）。音声は 1 回 30 分で自動で止まる。
+- 記録の保存期間は 180 日。確認は読み取りだけで行う: チームモードで `/daily` を開き、自分の行に試しの文を書いて消す（実 Issue には書かない）。
