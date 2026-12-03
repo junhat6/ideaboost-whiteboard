@@ -1054,3 +1054,86 @@ kbd {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* 今日気にかけること（#308）: 全体の連絡の番に、期限が来た約束と長く続いている項目をまとめて出す */
+.focus-box {
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  border-radius: 10px;
+  background: var(--soft);
+}
+.focus-box h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+.focus-count {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+.focus-items {
+  display: grid;
+  grid-template-columns: 8em max-content 1fr;
+  gap: 8px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* 名前・札・本文の列を全行で揃える（札の長さで本文の位置がずれないように） */
+.focus-item {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  row-gap: 2px;
+  align-items: baseline;
+}
+.focus-tag {
+  justify-self: start;
+}
+.focus-who {
+  font-size: 17px;
+  font-weight: 600;
+  text-align: left;
+}
+.focus-tag {
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.focus-item.promise .focus-tag {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.focus-item.late .focus-tag {
+  border-color: var(--status-yellow);
+  color: var(--status-yellow);
+}
+.focus-text {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.focus-said {
+  grid-column: 3;
+  color: var(--muted);
+  font-size: 13px;
+}
+.focus-empty {
+  margin: 0;
+  font-size: 16px;
+}
+.focus-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
