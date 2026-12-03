@@ -10,7 +10,6 @@ import {
 import { createWorker, dailyRoster } from "../worker/index.ts";
 import {
   callNames,
-  detectPhase,
   sheetRows,
   toTsv,
   stepPhase,
@@ -112,6 +111,126 @@ test("記入は rev で競合を検出し、同じ requestId は二重に適用�
   assert.deepEqual(
     [absent.entry.absent, absent.entry.today, absent.entry.rev],
     [true, "資料を作る", 2],
+  );
+});
+
+test("今日の分のクリアは今日だけ。記入は空にして rev を進め、メモを消す。書き込みが無い 10 分の間だけ元に戻せる", async () => {
+  let now = NOW;
+  const ledger = new MemoryLedger();
+  const s = store(ledger, () => now);
+  const write = async (body: object) => {
+    const r = await s.fetch(post({ requestId: id(), ...body }));
+    return { status: r.status, body: await r.json() };
+  };
+  await write({
+    op: "entry",
+    date: "2026-12-03",
+    login: "alice",
+    rev: 0,
+    fields: { today: "資料を作る", absent: false },
+  });
+  await write({
+    op: "entry",
+    date: "2026-12-03",
+    login: "bob",
+    rev: 0,
+    fields: { absent: true },
+  });
+  await write({
+    op: "memo-add",
+    date: "2026-12-03",
+    phase: "general",
+    text: "金曜は発表会",
+  });
+  await write({
+    op: "entry",
+    date: "2026-12-02",
+    login: "alice",
+    rev: 0,
+    fields: { today: "前日" },
+  });
+
+  assert.equal(
+    (await write({ op: "clear", date: "2026-12-02" })).body.error,
+    "clear_today_only",
+  );
+  const cleared = await write({ op: "clear", date: "2026-12-03" });
+  assert.equal(cleared.status, 200);
+  assert.ok(
+    !JSON.stringify(cleared.body).includes("資料を作る"),
+    "結果に消した内容を入れない",
+  );
+  const day = (await (await s.fetch(get("2026-12-03"))).json()).day;
+  assert.deepEqual(
+    { ...day.entries.alice, by: "", at: 0 },
+    {
+      yesterday: "",
+      today: "",
+      blockers: "",
+      absent: false,
+      rev: 2,
+      by: "",
+      at: 0,
+    },
+  );
+  assert.equal(day.entries.bob.absent, false);
+  assert.deepEqual(day.memos, { general: [], teacher: [] });
+  const past = (await (await s.fetch(get("2026-12-02"))).json()).day;
+  assert.equal(past.entries.alice.today, "前日", "過去の日は消さない");
+
+  // 元に戻せる間にもう一度クリアしても、最初の控えを空の日で上書きしない。
+  assert.equal((await write({ op: "clear", date: "2026-12-03" })).status, 200);
+  // 古い rev の保存（競合）や無いメモの編集は、元に戻せなくしない。
+  assert.equal(
+    (
+      await write({
+        op: "entry",
+        date: "2026-12-03",
+        login: "alice",
+        rev: 1,
+        fields: { today: "古い下書き" },
+      })
+    ).status,
+    409,
+  );
+  assert.equal(ledger.rows.has("clear-backup"), true);
+  // 元に戻すと消す前の内容が新しい rev で戻り、控えは消える。
+  const undo = await write({ op: "clear-undo", date: "2026-12-03" });
+  assert.equal(undo.status, 200);
+  const back = (await (await s.fetch(get("2026-12-03"))).json()).day;
+  assert.equal(back.entries.alice.today, "資料を作る");
+  assert.equal(back.entries.alice.rev, 4);
+  assert.equal(back.entries.bob.absent, true);
+  assert.equal(back.memos.general[0].text, "金曜は発表会");
+  assert.equal(ledger.rows.has("clear-backup"), false);
+  assert.equal(
+    (await write({ op: "clear-undo", date: "2026-12-03" })).status,
+    409,
+  );
+
+  // クリアの後に書き込みがあれば元に戻せず、控えも残さない。
+  await write({ op: "clear", date: "2026-12-03" });
+  await write({
+    op: "entry",
+    date: "2026-12-03",
+    login: "alice",
+    rev: 5,
+    fields: { today: "新しい" },
+  });
+  assert.equal(ledger.rows.has("clear-backup"), false);
+  assert.equal(
+    (await write({ op: "clear-undo", date: "2026-12-03" })).body.error,
+    "clear_undo_unavailable",
+  );
+  // 10 分を過ぎたら元に戻せない。書き込みが無くても、alarm で控えを消す。
+  await write({ op: "clear", date: "2026-12-03" });
+  assert.equal(await s.purgeClearBackup(), now + 10 * 60_000);
+  now += 10 * 60_000 + 1;
+  assert.equal(await s.purgeClearBackup(), null);
+  assert.equal(ledger.rows.has("clear-backup"), false);
+  assert.equal(
+    (await write({ op: "clear-undo", date: "2026-12-03" })).status,
+    409,
   );
 });
 
@@ -560,50 +679,6 @@ test("補助の経路は名簿と、上限の確かめ（失敗なら閉じる�
 });
 
 // ---- 画面の決まり ----
-test("音声で『〇〇が話します』と言ったフェーズを選ぶ。呼ばれていなければ切り替えない", () => {
-  const phases = [
-    { key: "general", names: [] },
-    {
-      key: "junhat6",
-      names: callNames({
-        name: "服部 潤一",
-        aliases: "純一、じゅんいち",
-        login: "junhat6",
-      }),
-    },
-    {
-      key: "mame77",
-      names: callNames({
-        name: "豆",
-        aliases: "まめ、こうた",
-        login: "mame77",
-      }),
-    },
-    { key: "teacher", names: [] },
-  ];
-  assert.equal(detectPhase("では純一が話します", phases), "junhat6");
-  assert.equal(detectPhase("潤一さんお願いします", phases), "junhat6");
-  assert.equal(
-    detectPhase("ありがとうございます。次はこうた", phases),
-    "mame77",
-  );
-  assert.equal(
-    detectPhase("純一さんありがとう。次はまめさんお願いします", phases),
-    "mame77",
-  );
-  assert.equal(
-    detectPhase("では先生から講評をお願いします", phases),
-    "teacher",
-  );
-  assert.equal(detectPhase("まず全体の連絡からです", phases), "general");
-  assert.equal(
-    detectPhase("昨日は純一とログイン画面を直しました", phases),
-    null,
-  );
-  // 1 文字の呼び名（豆）は誤反応が多いので使わない。
-  assert.equal(callNames({ name: "豆" }).includes("豆"), false);
-});
-
 test("管理簿の形: 日付・氏名・出欠・昨日・今日・困りごと。欠席は中身を空にし、改行は引用する", () => {
   const rows = sheetRows(
     "2026-12-03",
@@ -877,62 +952,23 @@ test("音声の前置きで欄を分け、前置きの無い続きは直前の�
   ]);
 });
 
-test("音声の進行: 名前の読みを login から作り、読点・ひらがなでも呼べ、名前の無い「じゃあ次」で進む", async () => {
-  const { callNames, detectPhase, detectNext, romajiKana, stripFillers } =
+test("音声認識の語彙: 名前の読みを login から作り、読めない綴りは推測しない。予備の言いよどみ消しは語を壊さない", async () => {
+  const { callNames, romajiKana, stripFillers } =
     await import("../web/daily-phrases.js");
   assert.equal(romajiKana("rion"), "リオン");
   assert.equal(romajiKana("okamoto"), "オカモト");
-  // 読めない綴りは推測しない。
   assert.equal(romajiKana("noodle"), null);
   assert.equal(romajiKana("x"), null);
   assert.ok(callNames({ login: "rion0918" }).includes("リオン"));
-  const phases = [
-    { key: "rion0918", names: callNames({ login: "rion0918" }) },
-    { key: "mame77", names: callNames({ login: "mame77" }) },
-  ];
-  assert.equal(
-    detectPhase("で、次は、リオン。リオン選んで", phases),
-    "rion0918",
+  assert.ok(
+    callNames({
+      name: "服部 潤一",
+      aliases: "純一、じゅん",
+      login: "junhat6",
+    }).includes("潤一"),
   );
-  assert.equal(detectPhase("つぎはりおんさん", phases), "rion0918");
-  assert.equal(detectPhase("マメさんお願いします", phases), "mame77");
-  assert.equal(detectPhase("次は台本を作ります", phases), null);
-  assert.deepEqual(detectNext("えーっと、ないです。はい。じゃあ次。"), {
-    next: true,
-    before: "えーっと、ないです。はい。",
-  });
-  assert.deepEqual(detectNext("じゃあ、次の人お願いします"), {
-    next: true,
-    before: "",
-  });
-  // 発表の中の「次は〜」や、途中にある「次」では進まない。
-  assert.equal(detectNext("次は台本を作ります。"), null);
-  assert.equal(detectNext("じゃあ次。今日やることは発表です。"), null);
-  // 発表の途中の「えーと、次に」「次。」「はい、次です」では進まない。
-  for (const t of ["えーと、次に", "まあ次に。", "次。", "はい、次です。"])
-    assert.equal(detectNext(t), null, t);
-  assert.deepEqual(detectNext("じゃあ次いきます"), { next: true, before: "" });
-  assert.deepEqual(detectNext("はい。次。"), { next: true, before: "" });
-  // 前置きの無い「次いきます」は話題を次へ移す意味にもなるので進まない。
-  assert.equal(detectNext("えーと、次いきます"), null);
-  const rion = [
-    {
-      key: "rion0918",
-      names: callNames({ login: "rion0918", aliases: "りおん、リオン" }),
-    },
-  ];
-  for (const t of [
-    "次、リオン",
-    "じゃあ次、リオンさん",
-    "次はリオンさんで",
-    "次はりおんかな",
-  ])
-    assert.equal(detectPhase(t, rion), "rion0918", t);
-  // 「次は」の後は名前で言い切ったときだけ（「次はこの機能」で kono さんに移らない）。
-  const kono = [{ key: "kono", names: callNames({ login: "kono" }) }];
-  assert.equal(detectPhase("次はこの機能を作ります", kono), null);
-  assert.equal(detectPhase("次は、この。", kono), "kono");
-  // 予備の言いよどみ消しは語の一部を消さない。
+  // 1 文字の呼び名（豆）は誤反応が多いので使わない。
+  assert.equal(callNames({ name: "豆" }).includes("豆"), false);
   assert.equal(stripFillers("まあまあ進みました"), "まあまあ進みました");
   assert.equal(stripFillers("あーるを直した"), "あーるを直した");
   assert.equal(

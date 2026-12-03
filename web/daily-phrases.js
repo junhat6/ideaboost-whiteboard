@@ -1,7 +1,7 @@
 // デイリースクラムの画面の、DOM に依らない決まり（ADR 028）。単体テストから直接読む。
 
 // ローマ字の login から読みのカタカナを作る（「rion0918」→「リオン」、「mame77」→「マメ」）。
-// 音声認識は名前をカタカナで返しやすく、別名を登録していない人でも「次は、リオン」で切り替えられるようにする。
+// 音声認識へ渡す語彙（keyterms）に読みを足し、別名を登録していない人の名前も聞き取りやすくする。
 // すべての音を確実に読めるとき（子音 + 母音と「n」だけ）だけ返し、読めなければ null（推測しない）。
 const KANA = {
   a: "ア",
@@ -55,7 +55,7 @@ export function romajiKana(word) {
   return out;
 }
 
-/** 呼び名と別名（読点・カンマ・空白区切り）から、音声で呼ばれうる名前の一覧を作る。2 文字未満は誤反応が多いので使わない。 */
+/** 呼び名と別名（読点・カンマ・空白区切り）から、音声で呼ばれうる名前の一覧を作る（音声認識の語彙に渡す）。2 文字未満は誤反応が多いので使わない。 */
 export function callNames({ name = "", aliases = "", login = "" }) {
   const out = new Set();
   for (const raw of [name, ...String(aliases).split(/[、,，\s]+/), login]) {
@@ -71,101 +71,6 @@ export function callNames({ name = "", aliases = "", login = "" }) {
   for (const part of String(name).split(/\s+/))
     if ([...part].length >= 2) out.add(part);
   return [...out];
-}
-
-const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const ACTION =
-  "(?:が|から|の番|さん|くん|ちゃん|、|。|\\s)*(?:話します|はなします|発表します|はっぴょうします|いきます|行きます|お願いします|おねがいします|始めます|はじめます|どうぞ|の番です)";
-
-/**
- * 確定した文字起こし 1 区切りから、切り替える先のフェーズを探す。見つからなければ null。
- * phases: [{key, names: string[]}]（key は "general"・login・"teacher"）
- */
-export function detectPhase(text, phases) {
-  // 読点・空白は飛ばして照合する（「次は、リオン」）。ひらがなはカタカナにそろえる（「りおん」）。
-  const t = String(text || "").replace(/[\s、，,]+/g, "");
-  if (!t) return null;
-  if (
-    /全体(?:の)?(?:連絡|共有)|連絡事項|共有事項/.test(t) &&
-    /(?:から|します|お願いします|始めます|です)/.test(t)
-  )
-    if (phases.some((p) => p.key === "general")) return "general";
-  if (
-    /先生(?:から|の)?(?:講評|コメント|お願いします|おねがいします|一言)/.test(t)
-  )
-    if (phases.some((p) => p.key === "teacher")) return "teacher";
-  let best = null;
-  for (const p of phases) {
-    if (p.key === "general" || p.key === "teacher") continue;
-    for (const n of p.names) {
-      const name = kanaInsensitive(n.replace(/\s+/g, ""));
-      // 「次は」の後は、名前で言い切ったときだけ（「次はこの機能を…」で「この」さんに移らない）。
-      const re = new RegExp(
-        `(?:次は?|つぎは?)${name}(?:さん|くん|ちゃん|君)?(?:で|かな|ね|です)?(?=[。！？!?]|$|${ACTION})|${name}${ACTION}`,
-      );
-      const m = t.match(re);
-      // 文の後ろの方で呼ばれた人を選ぶ（「Aさんありがとうございます。次はBさんお願いします」）。
-      if (m && (!best || m.index > best.index))
-        best = { key: p.key, index: m.index };
-    }
-  }
-  return best?.key ?? null;
-}
-
-// 名前の正規表現を、ひらがな・カタカナのどちらでも当たるようにする（「リオン」と「りおん」）。
-const kanaInsensitive = (name) =>
-  [...name]
-    .map((c) => {
-      const code = c.charCodeAt(0);
-      if (code >= 0x3041 && code <= 0x3096)
-        return `[${c}${String.fromCharCode(code + 0x60)}]`;
-      if (code >= 0x30a1 && code <= 0x30f6)
-        return `[${c}${String.fromCharCode(code - 0x60)}]`;
-      return escape(c);
-    })
-    .join("");
-
-// 名前を言わずに次の人へ進める言い方（「じゃあ次」「次の人お願いします」）。文の全体がこれだけのときに限る
-// （発表の中の「次は〜を作ります」で移らないように）。
-// 発表の途中の「えーと、次に」「次は」で移らないよう、進行と分かる形に限る:
-// 「じゃあ次」（進行の前置き＋次だけ）、「次の人（お願いします）」、「次いきます / 次お願いします」。
-const FILLER = "(?:えー+と?|えっと|ええと|あー+|うーん|んー|まあ)";
-const LEAD = "(?:じゃあ|では|それでは|はい|よし|オッケー|OK|ok)";
-const GO =
-  "(?:いきます|行きます|いこう|行こう|いきましょう|行きましょう|お願いします|おねがいします|どうぞ)";
-const NEXT_RE = new RegExp(
-  `^(?:${FILLER}[、,]?)*(?:` +
-    `(?:${LEAD}[、,]?)+(?:次|つぎ)` +
-    `|(?:${LEAD}[、,]?)*(?:次|つぎ)の(?:人|方|かた)(?:へ|に)?${GO}?` +
-    `|(?:${LEAD}[、,]?)+(?:次|つぎ)(?:へ|に)?${GO}` +
-    // 進行の前置きが無いときは「次お願いします / どうぞ」だけ（「次いきます」は話題を次へ移す意味にもなる）。
-    `|(?:次|つぎ)(?:へ|に)?(?:お願いします|おねがいします|どうぞ)` +
-    `)$`,
-);
-
-/**
- * 確定した区切りの終わりが「じゃあ次」のような、名前の無い進行の言葉か。
- * 戻り値: { next: true, before: その前の文 } か null。
- */
-export function detectNext(text) {
-  const parts = String(text || "")
-    .split(/(?<=[。！？!?])/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const bare = parts[i].replace(/[\s。！？!?…]+/g, "");
-    if (!bare) continue;
-    if (NEXT_RE.test(bare))
-      return { next: true, before: parts.slice(0, i).join("") };
-    // 「はい。次。」のように、進行の前置きと「次」が別の文になったとき。
-    if (/^(?:次|つぎ)$/.test(bare) && i > 0) {
-      const lead = parts[i - 1].replace(/[\s。！？!?…、,]+/g, "");
-      if (new RegExp(`^${LEAD}$`).test(lead))
-        return { next: true, before: parts.slice(0, i - 1).join("") };
-    }
-    return null;
-  }
-  return null;
 }
 
 /**
@@ -189,13 +94,6 @@ export function stripFillers(text) {
       .trim()
   );
 }
-
-/** 区切りを文に分ける（。！？の後ろで切る）。 */
-export const sentences = (text) =>
-  String(text || "")
-    .split(/(?<=[。！？!?])/)
-    .map((p) => p.trim())
-    .filter(Boolean);
 
 /** 日付を管理簿の形（2026/12/03）にする。 */
 export const sheetDate = (date) => date.replaceAll("-", "/");
