@@ -9537,6 +9537,8 @@ function renderReviewVelocity() {
   reviewModule.renderVelocity($("#sprint-review-body"), reviewNotes);
   // 平均に収まる線（#221）も同じベロシティから引く（届く前・読めないときは出さない）。
   reviewModule.renderCut($("#sprint-review-body"), reviewCut());
+  // 次の Sprint の候補（#312）の平均の線も、同じベロシティが届いてから引く。
+  renderReviewNext();
   // ベロシティの画像（#125）は、終わった Sprint の値が読めてから押せる（読み込み中・取得できないは押せない）。
   $("#sprint-review-copy-velocity").disabled =
     !reviewModel?.pbis.length || reviewNotes.velocity.state !== "ok";
@@ -9672,6 +9674,94 @@ function reviewHours() {
       value,
     })),
   };
+}
+// 次の Sprint の候補（#312）。共有手動順（ADR 023）の PBI と SP を読むだけで、Issue・Project は変えない。
+// ボードが Sprint で絞っていなければ、表示中の読み取り（state.lanes は Project の順のまま）を使い、読み取りを増やさない。
+// 絞っているときだけ、既定の読み取り（共有スナップショット）を 1 回読む。adapter.load は使わない
+// （ボードの選択中の Sprint を書き換えるため）。読めないときは理由を返し、まとめの節と画像は飛ばす。
+// value は { lanes, points, milestone } か { skip: 理由 }。まとめを開くたびに読み直す。
+let reviewNext = { model: null, promise: null, value: null };
+function reviewNextPoints(values) {
+  return (lane) => {
+    if (lane?.type !== "PBI" || !values || !Object.hasOwn(values, lane.number))
+      return undefined;
+    const value = values[lane.number];
+    return value === null ||
+      (typeof value === "number" && Number.isFinite(value))
+      ? value
+      : undefined;
+  };
+}
+async function readReviewNext(milestone) {
+  const source = adapter;
+  if (!source || !String(state.scope?.selectedMilestone ?? "")) {
+    // SP はピッカー（#109）と同じく、ボードの読み取りに同梱された view 全体の値と、ボードで書き換えた直後の値。
+    const points = capturePickerPoints();
+    return { lanes: state.lanes, points: (l) => points?.get(l.id), milestone };
+  }
+  let response, data;
+  try {
+    response = await fetch("api/board", {
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", "X-Board-Snapshot": "1" },
+    });
+    data = await response.json().catch(() => null);
+  } catch {
+    return { skip: "候補を読めませんでした" };
+  }
+  if (source !== adapter) return { skip: "公開範囲が変わりました" };
+  // バーンダウンの読み取り（reviewBurndownImage）と同じく、認証切れ・公開範囲の失効はまとめごと止める。
+  if (response.status === 401 || data?.error === "scope_not_public") {
+    stopPrivateScope("公開範囲を確認できません。");
+    return { skip: "公開範囲を確認できません" };
+  }
+  if (!response.ok || data?.ok === false || !Array.isArray(data?.lanes))
+    return { skip: "候補を読めませんでした" };
+  const values = data.storyPoints?.values;
+  return {
+    lanes: data.lanes,
+    points: reviewNextPoints(
+      values && typeof values === "object" && !Array.isArray(values)
+        ? values
+        : null,
+    ),
+    milestone,
+  };
+}
+function loadReviewNext(model, milestone) {
+  const entry = { model, promise: null, value: null };
+  entry.promise = readReviewNext(milestone)
+    .catch(() => ({ skip: "候補を読めませんでした" }))
+    .then((value) => {
+      entry.value = value;
+      if (reviewNext === entry && $("#sprint-review-dialog").open)
+        renderReviewNext();
+      return value;
+    });
+  reviewNext = entry;
+}
+function reviewNextView(model = reviewModel) {
+  const value = reviewNext.model === model ? reviewNext.value : null;
+  if (!value) return { loading: true };
+  if (value.skip) return value;
+  return reviewModule.nextCandidates(model, value, reviewNotes);
+}
+function renderReviewNext() {
+  if (!reviewModel) return;
+  const view = reviewNextView();
+  reviewModule.renderNext($("#sprint-review-body"), view);
+  $("#sprint-review-copy-next").disabled = !("items" in view);
+}
+// 保存・スライド（#169・#223）は候補が届くのを待ってから描く。
+async function reviewNextImage(model) {
+  if (reviewNext.model !== model) return { skip: "まとめが変わりました" };
+  const value = await reviewNext.promise;
+  if (value.skip) return value;
+  return reviewModule.nextImageSvg(
+    model,
+    reviewModule.nextCandidates(model, value, reviewNotes),
+  );
 }
 // 途中で Sprint に入ったタスク（#85）。バーンダウンと同じ読み取り（観測の記録と公開確認）を使い、
 // 新しい GitHub 読み取り経路は作らない。まとめの現在 Sprint と同じ Sprint の記録だけ使い、
@@ -9826,6 +9916,7 @@ async function openSprintReview() {
   $("#sprint-review-status").textContent = "";
   reviewNotes.reviewing = reviewModel.sprint;
   reviewModule.renderReview($("#sprint-review-body"), reviewModel, reviewNotes);
+  loadReviewNext(reviewModel, sprint.milestone);
   renderReviewShare();
   // チームの共有（#224）は開くたびに読み直す（書きかけ・保存中・問題があるときは読み直さない）。
   if (
@@ -9874,6 +9965,7 @@ async function openSprintReview() {
 function clearSprintReview() {
   reviewModel = null;
   reviewEntered = { adapter: null, sprint: "", until: 0, value: null };
+  reviewNext = { model: null, promise: null, value: null };
   reviewNotesKey = "";
   reviewSavedKey = "";
   resetReviewShare(null);
@@ -10054,6 +10146,17 @@ $("#sprint-review-copy-remaining").onclick = () => {
     "残ったタスクを画像でコピーしました。スライドに貼り付けられます。",
   );
 };
+// 次の Sprint の候補（#312）は、まとめを開いたときに読んだ候補と、読み終えたベロシティから描く（通信しない）。
+$("#sprint-review-copy-next").onclick = () => {
+  if (!reviewModule || !reviewModel) return;
+  const view = reviewNextView();
+  if (!("items" in view)) return;
+  copyReviewImage(
+    reviewModel,
+    reviewModule.nextImageSvg(reviewModel, view),
+    "次の Sprint の候補を画像でコピーしました。スライドに貼り付けられます。",
+  );
+};
 // 反省（#160）は、画面で書いた良かったこと / 次に変えることと、まとめに並べた記録・前回の Try から描く（通信しない）。
 $("#sprint-review-copy-reflection").onclick = () => {
   if (!reviewModule || !reviewModel) return;
@@ -10066,7 +10169,7 @@ $("#sprint-review-copy-reflection").onclick = () => {
     "反省を画像でコピーしました。スライドに貼り付けられます。",
   );
 };
-// スプリントレビュー用まとめの画像 8 枚（表紙 #235 を含む）をスライドの順に PNG で保存する（#169）。
+// スプリントレビュー用まとめの画像 9 枚（表紙 #235 を含む）をスライドの順に PNG で保存する（#169）。
 // 各画像は「画像でコピー」と同じ描画（sprint-review.js と burndown.js）から作り、見た目を二重に持たない。
 // 作れない画像は飛ばして状態表示で知らせる。zip などのライブラリは足さず、1 枚ずつのダウンロードにする。
 let reviewSaving = false;
@@ -10117,8 +10220,8 @@ async function reviewBurndownImage(model, burn) {
     ) || { skip: "図がありません" }
   );
 }
-// まとめの画像 8 枚を、スライドの順（表紙 → ボード → バーンダウン → ベロシティ → PBI 一覧 → デモゴール →
-// 残ったタスク → 反省）に [名前, 作る関数] で返す。「画像をまとめて保存」（#169）と「スライドで映す」（#223）
+// まとめの画像 9 枚を、スライドの順（表紙 → ボード → バーンダウン → ベロシティ → PBI 一覧 → デモゴール →
+// 残ったタスク → 次の Sprint の候補 #312 → 反省）に [名前, 作る関数] で返す。「画像をまとめて保存」（#169）と「スライドで映す」（#223）
 // が同じ並びと同じ描画を使い、順番や飛ばす条件を二重に持たない。作る関数は SVG か { skip: 理由 } を返す。
 function reviewSlideImages(model, burn) {
   return [
@@ -10145,6 +10248,7 @@ function reviewSlideImages(model, burn) {
       "残ったタスク",
       () => reviewModule.remainingImageSvg(model, reviewNotes.reasons),
     ],
+    [reviewModule.NEXT_LABEL, () => reviewNextImage(model)],
     [
       "反省",
       () =>
@@ -10243,7 +10347,7 @@ async function saveReviewImages() {
     }, 4000);
 }
 $("#sprint-review-save-images").onclick = () => void saveReviewImages();
-// まとめの画像 8 枚を、保存せずにそのまま全画面のスライドとして 1 枚ずつ映す（#223）。
+// まとめの画像 9 枚を、保存せずにそのまま全画面のスライドとして 1 枚ずつ映す（#223）。
 // 画像は「画像をまとめて保存」と同じ並び・同じ描画の SVG を <img> で映す（拡大しても文字がつぶれず、
 // PNG への変換を待たない）。作れない画像は飛ばして status に理由を残す。GitHub へは書かない。
 function updateReviewSlidesButton() {

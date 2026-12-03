@@ -3615,7 +3615,7 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
 }
-/* 画像コピーの 6 ボタンは見出しの下に 1 行で並べ、見出しと「×」を押し出さない。
+/* 画像コピーの 7 ボタンは見出しの下に 1 行で並べ、見出しと「×」を押し出さない。
    行頭の「画像でコピー」が動詞を受け持ち、各ボタンは対象だけの短いラベルにする（#162）。
    狭い画面では折り返してよい（はみ出して押せなくなるより良い）。 */
 .review-image-actions {
@@ -7109,4 +7109,32 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
 }
 #board.overview .sprint-mismatch-cue {
   display: none;
+}
+
+/* 次の Sprint の候補（#312）: 共有手動順の上から番号・題・SP を 1 行ずつ並べ、平均に収まる最後の行の下辺に
+   PBI 一覧と同じ accent の点線を引く（最初の 1 件で超えるときは一覧の上辺）。 */
+.review-next-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.review-next-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  font-size: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.review-next-list li.review-cut {
+  border-bottom: 2px dashed var(--accent);
+}
+.review-next.review-next-top-cut .review-next-list {
+  border-top: 2px dashed var(--accent);
+}
+.review-next-sp {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
