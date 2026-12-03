@@ -6,6 +6,7 @@
  * 発言の内容は私的データなので、ログ・エラー応答へ本文を出さない。保存期間は RETENTION_DAYS 日。
  */
 import type { Ledger } from "./coordinator";
+import { carryover, PLANS_LOOKBACK } from "../web/daily-plans.js";
 
 export interface DailyEntry {
   yesterday: string;
@@ -435,13 +436,20 @@ export class DailyScrumStore {
     const url = new URL(request.url);
     const keys = [...url.searchParams.keys()];
     const date = url.searchParams.get("date") ?? jstDate(this.now());
-    if (keys.some((k) => k !== "date") || keys.length > 1 || !validDate(date))
+    const view = url.searchParams.get("view");
+    if (
+      keys.some((k) => k !== "date" && k !== "view") ||
+      new Set(keys).size !== keys.length ||
+      (view !== null && view !== "plans") ||
+      !validDate(date)
+    )
       return fail("invalid_query");
     const [settings, dates] = await Promise.all([
       this.settings(),
       this.dates(),
     ]);
     const live = this.liveDates(dates);
+    if (view === "plans") return this.plans(date, live, roster, settings);
     // 前日のつながり: この日より前で、誰かが「今日やること」を言った最後の日（メモだけ・全員欠席の日は飛ばす）。
     let prev: DailyDay | null = null;
     for (const d of [...live]
@@ -474,6 +482,43 @@ export class DailyScrumStore {
           }
         : null,
       dates: live.slice(-120),
+    });
+  }
+
+  /**
+   * みんなのやること（#288 の一部、読み取り専用）。基準日以前の記録の日を新しい順に遡り、人ごとの最後の
+   * 「今日やること」と続いている回数を返す。読む日は PLANS_LOOKBACK 人分の記入が集まるまでに限り、最大 60 日。
+   */
+  private async plans(
+    date: string,
+    live: string[],
+    roster: string[],
+    settings: DailySettings,
+  ) {
+    const order = orderedRoster(roster, settings.order);
+    const days: DailyDay[] = [];
+    const counts = new Map<string, number>();
+    for (const d of live
+      .filter((d) => d <= date)
+      .reverse()
+      .slice(0, 60)) {
+      const day = await this.day(d);
+      days.push(day);
+      for (const login of order) {
+        const e = day.entries[login];
+        if (e && !e.absent && e.today)
+          counts.set(login, (counts.get(login) ?? 0) + 1);
+      }
+      if (order.every((l) => (counts.get(l) ?? 0) >= PLANS_LOOKBACK)) break;
+    }
+    return json({
+      ok: true,
+      view: "plans",
+      date,
+      today: jstDate(this.now()),
+      roster: order,
+      settings,
+      plans: carryover(days, order),
     });
   }
 
