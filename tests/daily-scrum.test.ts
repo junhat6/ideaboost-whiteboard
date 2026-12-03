@@ -13,6 +13,7 @@ import {
   sheetRows,
   toTsv,
   stepPhase,
+  isLaterLine,
   laterItems,
 } from "../web/daily-phrases.js";
 
@@ -731,6 +732,21 @@ test("あとで話す: 今日やること・困りごとの「あとで共有・
     },
     { login: "b", field: "today", text: "デイリーの後で共有します", with: [] },
   ]);
+});
+
+test("あとで話す: 「あとで」と言わない頼み方（実際の発表の言い方）も拾い、ただの作業の行は拾わない", () => {
+  for (const line of [
+    "12 時 40 分のリリースの確認（みんなにレビューしてほしい）",
+    "DDG のコンパスメールの件を福浦さんと話しておいてほしい",
+    "LP の文言を見てほしい",
+  ])
+    assert.equal(isLaterLine(line), true, line);
+  for (const line of [
+    "あとで実装する",
+    "共有ドキュメントを作る",
+    "動画を見て構成を考える",
+  ])
+    assert.equal(isLaterLine(line), false, line);
 });
 
 test("次へは欠席の人を飛ばし、端で止まる", () => {
