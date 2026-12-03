@@ -39,6 +39,11 @@ test("Close済みのIssueを再開し、stateだけを送ってOpenの表示へ�
   await expect(reopen(page)).toBeVisible();
   await expect(reopen(page)).toHaveText("Issueを再開");
   await expect(reopen(page).locator("svg")).toHaveCount(1);
+  // Close 済みの Done 列の付箋には、Open の印を付けない（#259）。
+  await expect(page.locator('[data-task="t0-0-0"]')).not.toHaveAttribute(
+    "data-open-in-done",
+    /.*/,
+  );
   // Close 済みの間は、完了の Status が正しいので選び直しを促さない（#257）。
   await expect(page.locator("#status-reselect")).toBeHidden();
   await reopen(page).click();
@@ -61,6 +66,11 @@ test("Close済みのIssueを再開し、stateだけを送ってOpenの表示へ�
     ),
   ).toMatchObject({ state: "OPEN", status: "完了" });
   expect(payloads.length).toBe(1);
+  // 再開後のボードの付箋は、Done 列の Open として破線と文字で示す（#259）。
+  const card = page.locator('[data-task="t0-0-0"]');
+  await expect(card).toHaveAttribute("data-open-in-done", "true");
+  await expect(card).toHaveAttribute("aria-label", /Issue は Open のまま/);
+  await expect(card).toHaveCSS("border-top-style", "dashed");
   // 再開後は Status の選び直しを促し（#257）、フォーカスは選択中の Status にある。
   const hint = page.locator("#status-reselect");
   await expect(hint).toBeVisible();
@@ -87,6 +97,11 @@ test("OpenのIssueと全画面の閲覧モードには再開を出さない", as
   await expect(page.locator("#issue-state")).toHaveText("Open");
   await expect(reopen(page)).toBeHidden();
   await expect(page.locator("#status-reselect")).toBeHidden();
+  // Done 以外の列の Open の付箋には印を付けない（#259）。
+  await expect(page.locator('[data-task="t0-0-1"]')).not.toHaveAttribute(
+    "data-open-in-done",
+    /.*/,
+  );
   await page.keyboard.press("Escape");
   await expect(page.locator("#details")).not.toHaveAttribute("open");
   await page.keyboard.press("f");

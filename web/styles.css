@@ -7033,3 +7033,20 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
 .goal-presented .goal-check[data-check="done"] .goal-check-mark {
   color: var(--progress-complete);
 }
+
+/* Done 列なのに Issue が Open の付箋（#259）。配置を変えないよう枠の太さ（1px）は変えず、
+   内側へ 2px の破線の outline を重ねる。色は停滞（#97）・再開後の選び直し（#257）と同じ橙。
+   色だけに頼らず、破線の形と、読み上げ・使い方の文字でも伝える。U の強調（outline）が
+   掛かっている間はそちらを優先し、こちらは破線の枠だけにする。 */
+.task[data-open-in-done="true"] {
+  border-style: dashed;
+  border-color: var(--status-orange);
+}
+.task[data-open-in-done="true"]:not(.unestimated-highlight) {
+  outline: 2px dashed var(--status-orange);
+  outline-offset: -2px;
+}
+[data-theme="dark"] .task[data-open-in-done="true"] {
+  border-color: #ffa657;
+  outline-color: #ffa657;
+}
