@@ -1,0 +1,100 @@
+/* デイリーのヘッダーの「みんなのやること」（#288 の一部）。色は daily.css のトークンを使う。 */
+.plans-status {
+  flex: 0 0 auto;
+}
+.plans-status > button {
+  min-height: 36px;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+.plans-panel {
+  /* ヘッダーのどこにボタンがあっても画面からはみ出さないよう、右端揃えで固定する（top は JS）。 */
+  position: fixed;
+  right: 20px;
+  z-index: 30;
+  width: min(880px, calc(100vw - 40px));
+  max-height: calc(100vh - 100px);
+  padding: 20px 24px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
+}
+.plans-panel h2 {
+  margin: 0;
+  font-size: 22px;
+}
+.plans-note,
+.plans-empty {
+  margin: 4px 0 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.plans-list {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.plans-person {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.plans-who {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+}
+.plans-who strong {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+.plans-when {
+  color: var(--muted);
+  font-size: 12px;
+}
+.plans-items {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0 0 0 18px;
+  font-size: 17px;
+  line-height: 1.5;
+}
+.plans-items li {
+  overflow-wrap: anywhere;
+}
+.plans-count {
+  display: inline-block;
+  margin-left: 10px;
+  padding: 0 8px;
+  border: 1px solid var(--status-yellow);
+  border-radius: 999px;
+  color: var(--status-yellow);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  vertical-align: 2px;
+}
+.plans-more,
+.plans-none {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  list-style: none;
+}
+.plans-text a {
+  color: var(--accent);
+}
+@media (max-width: 900px) {
+  .plans-person {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
