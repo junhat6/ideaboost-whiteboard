@@ -1,0 +1,103 @@
+/* デイリーのヘッダーの Sprint の状況と目標（#275）。色は daily.css のトークンを使う。 */
+.sprint-status {
+  position: relative;
+  /* 狭い幅ではヘッダーの他の操作より先に縮み、残りは … で切る（全文は読み上げ名と目標の欄）。 */
+  flex: 0 100 auto;
+  min-width: 120px;
+}
+.sprint-status > button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 560px;
+  min-height: 36px;
+  padding: 0 12px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.sprint-label {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+}
+.sprint-pace {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+}
+/* 1600px 未満では音声・振り分けの操作に幅を譲り、差の 1 行は目標の欄（G）で読む。 */
+@media (max-width: 1599px) {
+  .sprint-pace {
+    display: none;
+  }
+}
+.sprint-pace[data-trend="behind"] {
+  color: var(--status-red);
+  font-weight: 600;
+}
+.sprint-status[data-state="none"] .sprint-label,
+.sprint-status[data-state="unavailable"] .sprint-label {
+  color: var(--muted);
+  font-weight: 400;
+}
+.sprint-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  z-index: 30;
+  width: min(760px, calc(100vw - 40px));
+  max-height: calc(100vh - 100px);
+  padding: 20px 24px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
+}
+.sprint-panel h2 {
+  margin: 0;
+  font-size: 22px;
+}
+.sprint-dates {
+  margin: 4px 0 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.sprint-goal {
+  margin: 0;
+  padding: 4px 0 4px 14px;
+  border-left: 4px solid var(--accent);
+  font-size: 18px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sprint-goal[data-empty="true"] {
+  border-left-color: var(--line);
+  color: var(--muted);
+}
+.sprint-figures {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 18px 0 0;
+  font-size: 16px;
+}
+.sprint-figures dt {
+  color: var(--muted);
+}
+.sprint-figures dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.sprint-note {
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
