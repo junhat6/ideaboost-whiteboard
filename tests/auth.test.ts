@@ -332,6 +332,55 @@ test("service token の主体はスモークが読む経路と静的ファイル
   assert.equal(apiCalls, 2);
 });
 
+test("service token の会議まとめは、確認用の secret がある間の POST /api/meetings/digest だけ通り、枠でも数える", async () => {
+  const keys: string[] = [];
+  let digests = 0;
+  const worker = createWorker(
+    async () => ({ id: "service:ci-smoke", email: "", service: true as const }),
+    async () => null,
+    async (request: Request) => {
+      if (!new URL(request.url).pathname.startsWith("/api/meetings")) return null;
+      digests++;
+      return Response.json({ ok: true });
+    },
+  );
+  const base = {
+    ...serviceEnv,
+    MEETINGS_AI_ENABLED: "true",
+    MEETINGS_LIMITER: {
+      limit: async ({ key }: { key: string }) => (keys.push(key), { success: true }),
+    },
+    ASSETS: { fetch: async () => new Response("asset") },
+  };
+  const call = (e: Record<string, unknown>, path = "/api/meetings/digest", method = "POST") =>
+    worker.fetch(
+      new Request("https://board.example" + path, {
+        method,
+        headers: { Origin: "https://board.example", "content-type": "application/json" },
+        body: method === "POST" ? "{}" : undefined,
+      }),
+      e as any,
+    );
+  // secret が無い（既定）・"true" 以外では今までどおり 403。
+  for (const flag of [undefined, "TRUE", "1"]) {
+    const r = await call({ ...base, MEETINGS_SERVICE_SMOKE: flag });
+    assert.equal(r.status, 403, String(flag));
+    assert.equal(((await r.json()) as any).error, "service_token_read_only");
+  }
+  const smoke = { ...base, MEETINGS_SERVICE_SMOKE: "true" };
+  // 一覧（会議記録の日付）や、ほかの書き込みは secret があっても 403。
+  for (const [path, method] of [
+    ["/api/meetings", "GET"],
+    ["/api/issues/2", "POST"],
+    ["/api/team-notes", "POST"],
+  ])
+    assert.equal((await call(smoke, path, method)).status, 403, `${method} ${path}`);
+  assert.equal(digests, 0);
+  assert.equal((await call(smoke)).status, 200);
+  assert.equal(digests, 1);
+  assert.deepEqual(keys, ["meetings:service:ci-smoke"]);
+});
+
 test("チームモードの旧 public path は、認証の後に GET だけルートへ 308 で転送し、POST は 404", async () => {
   const legacy = "/b/" + "c".repeat(48);
   let authCalls = 0;
