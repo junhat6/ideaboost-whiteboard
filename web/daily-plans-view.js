@@ -1,7 +1,11 @@
 // デイリーのヘッダーの「みんなのやること」（#288 の一部）。T か押して開き、全員が最後に言った「今日やること」と、
 // 前の記録の日から続けて言っている項目の回数を 1 画面で見る。daily.js には触れず、/api/daily?view=plans を読むだけ
 // （読み取り専用。書き込み・AI・GitHub への読み取りは無い）。基準日は画面で開いている日（#date）。
-import { PLANS_LOOKBACK } from "./daily-plans.js";
+// 同じ面の「この Sprint でやったこと」（#306）は、今の Sprint の開始日の翌日から開いている日までの「昨日やったこと」を
+// /api/daily?view=done で人ごとにまとめて読む。R で直接開く。Sprint は /api/current-sprint（ヘッダーの Sprint と同じ）から読み、
+// 読めなければ期間を推測しない。
+import { PLANS_LOOKBACK, SPRINT_DONE_DAYS, shiftDate } from "./daily-plans.js";
+import { todayJst } from "./school-calendar.js";
 
 const $ = (s) => document.querySelector(s);
 const ISSUE_BASE = "https://github.com/engineer-first/idea-boost/issues/";
@@ -12,7 +16,9 @@ const people = new Map();
 let peopleLoaded = false,
   epoch = 0,
   shown = "",
-  watch = 0;
+  watch = 0,
+  mode = "plans";
+const TITLES = { plans: "みんなのやること", done: "この Sprint でやったこと" };
 
 const shortDate = (date) => {
   const [, m, d] = date.split("-").map(Number);
@@ -85,11 +91,45 @@ function lineWithRefs(text) {
   return parts;
 }
 
-function message(text) {
-  panel.replaceChildren(
-    node("h2", { id: "plans-panel-title" }, "みんなのやること"),
-    node("p", { class: "plans-empty" }, text),
+// 面の見出しと切り替え。どちらを見ているかは aria-pressed で示す（T / R でも切り替わる）。
+function head() {
+  const tab = (key, label, shortcut) =>
+    node(
+      "button",
+      {
+        type: "button",
+        "data-plans-mode": key,
+        "aria-pressed": String(mode === key),
+        "aria-keyshortcuts": shortcut,
+      },
+      label,
+    );
+  const bar = node(
+    "div",
+    { class: "plans-head" },
+    node("h2", { id: "plans-panel-title" }, TITLES[mode]),
+    node(
+      "div",
+      { class: "plans-tabs", role: "group", "aria-label": "見るもの" },
+      tab("plans", "いまのやること", "T"),
+      tab("done", "この Sprint でやったこと", "R"),
+    ),
   );
+  bar.addEventListener("click", (e) => {
+    const next = e.target.closest?.("[data-plans-mode]")?.dataset.plansMode;
+    if (next && next !== mode) {
+      // 面を描き直すと押したボタンが外れ、外側のクリックとして閉じてしまうので、ここで止める。
+      e.stopPropagation();
+      mode = next;
+      load();
+      panel.querySelector(`[data-plans-mode="${next}"]`)?.focus();
+    }
+  });
+  return bar;
+}
+
+function message(text) {
+  panel.replaceChildren(head(), node("p", { class: "plans-empty" }, text));
 }
 
 // 前の記入で言ったのに、最後の記入の「今日やること」にも「昨日やったこと」にも出てこない項目（#288 の「触れていない」）。
@@ -174,7 +214,7 @@ function render(data) {
     );
   });
   panel.replaceChildren(
-    node("h2", { id: "plans-panel-title" }, "みんなのやること"),
+    head(),
     node(
       "p",
       { class: "plans-note" },
@@ -184,11 +224,178 @@ function render(data) {
   );
 }
 
+// ---- この Sprint でやったこと（#306）----
+const jstDay = (iso) => todayJst(Date.parse(iso));
+
+/** 今の Sprint を読む。読めない・今の Sprint が無いときは理由の文を返す（期間を推測しない）。 */
+async function currentSprint() {
+  const r = await fetch("api/current-sprint", { cache: "no-store" });
+  const data = await r.json().catch(() => null);
+  const s = data?.currentSprint;
+  if (r.ok && data?.ok === true && data.status === "none")
+    return {
+      error:
+        "今の Sprint がありません（Sprint の milestone が読めないため、期間を決められません）。",
+    };
+  if (
+    !r.ok ||
+    data?.ok !== true ||
+    data.status !== "current" ||
+    !s ||
+    !Number.isSafeInteger(s.number) ||
+    typeof s.title !== "string" ||
+    !Number.isFinite(Date.parse(s.startAt)) ||
+    (s.endAt !== null && !Number.isFinite(Date.parse(s.endAt)))
+  )
+    return {
+      error: "今の Sprint を読めませんでした。開き直すと読み直します。",
+    };
+  return {
+    sprint: s,
+    start: jstDay(s.startAt),
+    // endAt は排他的な終わり。その日の「昨日やったこと」は最終日の仕事なので含める。
+    end: s.endAt === null ? null : jstDay(s.endAt),
+  };
+}
+
+function doneWhen(it) {
+  return it.times > 1
+    ? `${shortDate(it.first)}〜${shortDate(it.last)} に ${it.times} 回`
+    : shortDate(it.first);
+}
+
+function doneMarkdown(data, sprint) {
+  const out = [
+    `## この Sprint でやったこと（${sprint.title}、デイリー ${shortDate(data.dates[0])}〜${shortDate(data.dates.at(-1))}）`,
+    "",
+  ];
+  for (const p of data.done) {
+    out.push(`### ${nameOf(p.login, data)}`);
+    if (!p.items.length) out.push("- （「昨日やったこと」の記入なし）");
+    for (const it of p.items) out.push(`- ${it.text}（${doneWhen(it)}）`);
+    if (p.more) out.push(`- ほか ${p.more} 項目`);
+    out.push("");
+  }
+  return out.join("\n").trimEnd() + "\n";
+}
+
+function renderDone(data, sprint) {
+  const span = `${shortDate(data.dates[0])}〜${shortDate(data.dates.at(-1))}`;
+  const copy = node(
+    "button",
+    { type: "button", class: "plans-copy" },
+    "Markdown でコピー",
+  );
+  const copied = node("span", { class: "plans-copied", role: "status" });
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(doneMarkdown(data, sprint));
+      copied.textContent = "コピーしました";
+    } catch {
+      copied.textContent = "コピーできませんでした";
+    }
+  });
+  const rows = data.done.map((p) =>
+    node(
+      "li",
+      { class: "plans-person", "data-login": p.login },
+      node(
+        "div",
+        { class: "plans-who" },
+        node("strong", {}, nameOf(p.login, data)),
+        node("span", { class: "plans-when" }, `記入 ${p.days} 日`),
+      ),
+      p.items.length
+        ? node(
+            "ul",
+            { class: "plans-items" },
+            ...p.items.map((it) =>
+              node(
+                "li",
+                {},
+                node("span", { class: "plans-text" }, ...lineWithRefs(it.text)),
+                node(
+                  "span",
+                  {
+                    class: it.times > 1 ? "plans-count" : "plans-day",
+                    title:
+                      it.times > 1
+                        ? `${shortDate(it.first)} から ${shortDate(it.last)} までの ${it.times} 回の記録の日で「昨日やったこと」に言っています`
+                        : `${shortDate(it.first)} の「昨日やったこと」で言いました`,
+                  },
+                  doneWhen(it),
+                ),
+              ),
+            ),
+            p.more
+              ? node("li", { class: "plans-more" }, `ほか ${p.more} 項目`)
+              : null,
+          )
+        : node(
+            "p",
+            { class: "plans-none" },
+            `${span} の記録に「昨日やったこと」がありません`,
+          ),
+    ),
+  );
+  panel.replaceChildren(
+    head(),
+    node(
+      "p",
+      { class: "plans-note" },
+      `${sprint.title} のデイリー（${span}）で「昨日やったこと」として言った項目。同じ項目はまとめて言った日と回数を添えます（言い方と #番号で照らし合わせ、AI は使いません）。Sprint の初日の「昨日やったこと」は前の Sprint の仕事なので含めません。`,
+    ),
+    node("div", { class: "plans-actions" }, copy, copied),
+    node("ol", { class: "plans-list" }, ...rows),
+  );
+}
+
+async function loadDone(mine, date) {
+  await loadPeople();
+  const cur = await currentSprint();
+  if (mine !== epoch || panel.hidden) return;
+  if (cur.error) return message(cur.error);
+  const base = date || todayJst();
+  let to = cur.end && cur.end < base ? cur.end : base;
+  const cap = shiftDate(cur.start, SPRINT_DONE_DAYS);
+  if (to > cap) to = cap;
+  if (to <= cur.start)
+    return message(
+      `開いている日（${shortDate(base)}）は ${cur.sprint.title}（${shortDate(cur.start)} から）の 2 日目より前なので、この Sprint の「昨日やったこと」はまだありません。`,
+    );
+  const r = await fetch(`api/daily?view=done&from=${cur.start}&date=${to}`, {
+    cache: "no-store",
+  });
+  const data = await r.json().catch(() => null);
+  if (mine !== epoch || panel.hidden) return;
+  if (
+    !r.ok ||
+    data?.ok !== true ||
+    !Array.isArray(data.done) ||
+    !Array.isArray(data.dates)
+  )
+    return message("読み込めませんでした。開き直すと読み直します。");
+  if (!data.dates.length)
+    return message(
+      `${cur.sprint.title} の ${shortDate(shiftDate(cur.start, 1))}〜${shortDate(to)} にデイリーの記録がありません。`,
+    );
+  renderDone(data, cur.sprint);
+}
+
 async function load() {
   const mine = ++epoch;
   message("読み込み中…");
   const date = pageDate();
   shown = date;
+  if (mode === "done") {
+    try {
+      await loadDone(mine, date);
+    } catch {
+      if (mine === epoch && !panel.hidden)
+        message("読み込めませんでした。開き直すと読み直します。");
+    }
+    return;
+  }
   try {
     const [r] = await Promise.all([
       fetch("api/daily?view=plans" + (date ? "&date=" + date : ""), {
@@ -213,8 +420,15 @@ function place() {
   panel.style.top = `${Math.round(box.bottom + 10)}px`;
 }
 
-function open() {
-  if (!panel.hidden) return;
+function open(next = mode) {
+  if (!panel.hidden) {
+    if (next !== mode) {
+      mode = next;
+      load();
+    }
+    return;
+  }
+  mode = next;
   panel.hidden = false;
   toggle.setAttribute("aria-expanded", "true");
   place();
@@ -236,7 +450,7 @@ function close({ focus = false } = {}) {
 if (root && toggle && panel) {
   root.hidden = false;
   toggle.addEventListener("click", () =>
-    panel.hidden ? open() : close({ focus: true }),
+    panel.hidden ? open("plans") : close({ focus: true }),
   );
   document.addEventListener("click", (e) => {
     if (!panel.hidden && !root.contains(e.target)) close();
@@ -257,9 +471,16 @@ if (root && toggle && panel) {
       e.target.closest?.("textarea,input,select,[contenteditable]")
     )
       return;
-    if (e.key === "t" || e.key === "T") {
+    const want =
+      e.key === "t" || e.key === "T"
+        ? "plans"
+        : e.key === "r" || e.key === "R"
+          ? "done"
+          : null;
+    if (want) {
       e.preventDefault();
-      if (panel.hidden) open();
+      // 開いていて別の面なら切り替え、同じ面なら閉じる。
+      if (panel.hidden || mode !== want) open(want);
       else close({ focus: true });
     }
   });

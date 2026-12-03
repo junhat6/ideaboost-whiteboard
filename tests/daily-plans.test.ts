@@ -12,6 +12,8 @@ import {
   duePromises,
   promiseSettled,
   PROMISE_OVERDUE_DAYS,
+  sprintDone,
+  SPRINT_DONE_MAX,
 } from "../web/daily-plans.js";
 
 // みんなのやること（#288 の一部）: 人ごとの最後の「今日やること」と、続けて言っている回数。
@@ -392,4 +394,117 @@ test("/api/daily は開いている日より前の持ち越しを carry で返�
   // 記録の無い人は入れない。
   const first = await (await s.fetch(read("?date=2026-11-30"))).json();
   assert.deepEqual(first.carry, {});
+});
+
+// この Sprint でやったこと（#306）: 期間の「昨日やったこと」を人ごとに同じ項目でまとめる。
+test("期間の「昨日やったこと」を同じ項目でまとめ、最後の言い方・言った日・回数を残す。「なし」と欠席は数えない", () => {
+  const days = [
+    {
+      date: "2026-12-03",
+      entries: {
+        alice: { yesterday: "・#12 ログインの不具合を直した\n会場の予約" },
+        bob: { yesterday: "なし" },
+      },
+    },
+    {
+      date: "2026-12-01",
+      entries: {
+        alice: { yesterday: "#12 ログインを調べた\nスライドの下書き" },
+        bob: { yesterday: "テストを書いた", absent: true },
+      },
+    },
+    {
+      date: "2026-12-02",
+      entries: {
+        alice: { yesterday: "#12 ログインを直し始めた\n#12 の原因を探した" },
+      },
+    },
+  ];
+  const [alice, bob, carol] = sprintDone(days, ["alice", "bob", "carol"]);
+  assert.deepEqual(alice, {
+    login: "alice",
+    days: 3,
+    items: [
+      {
+        text: "#12 ログインの不具合を直した",
+        refs: [12],
+        first: "2026-12-01",
+        last: "2026-12-03",
+        times: 3,
+      },
+      {
+        text: "スライドの下書き",
+        refs: [],
+        first: "2026-12-01",
+        last: "2026-12-01",
+        times: 1,
+      },
+      {
+        text: "会場の予約",
+        refs: [],
+        first: "2026-12-03",
+        last: "2026-12-03",
+        times: 1,
+      },
+    ],
+    more: 0,
+  });
+  assert.deepEqual(bob, { login: "bob", days: 0, items: [], more: 0 });
+  assert.equal(carol.days, 0);
+  const many = sprintDone(
+    [
+      {
+        date: "2026-12-01",
+        entries: {
+          alice: {
+            yesterday: Array.from(
+              { length: SPRINT_DONE_MAX + 2 },
+              (_, i) => `仕事${i}番`,
+            ).join("\n"),
+          },
+        },
+      },
+    ],
+    ["alice"],
+  )[0];
+  assert.equal(many.items.length, SPRINT_DONE_MAX);
+  assert.equal(many.more, 2);
+});
+
+test("view=done は Sprint の開始日の翌日から基準日までの記録だけを読む。範囲の誤り・31 日超・from の無い query は断る", async () => {
+  const s = new DailyScrumStore(
+    new MemoryLedger(),
+    () => "m_test00000001",
+    () => NOW,
+  );
+  await write(s, "2026-11-27", "bob", { yesterday: "前の Sprint の仕事" });
+  await write(s, "2026-11-30", "bob", {
+    yesterday: "開始日に言った前の Sprint の仕事",
+  });
+  await write(s, "2026-12-01", "bob", { yesterday: "資料を作った" });
+  await write(s, "2026-12-02", "bob", {
+    yesterday: "資料を直した\n#40 をレビューした",
+  });
+  await write(s, "2026-12-03", "bob", { yesterday: "基準日より後" });
+  const r = await s.fetch(read("?view=done&from=2026-11-30&date=2026-12-02"));
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  assert.equal(body.view, "done");
+  assert.deepEqual(body.dates, ["2026-12-01", "2026-12-02"]);
+  const bob = body.done.find((p: { login: string }) => p.login === "bob");
+  assert.deepEqual(
+    bob.items.map((i: { text: string }) => i.text),
+    ["資料を作った", "資料を直した", "#40 をレビューした"],
+  );
+  assert.equal(bob.days, 2);
+  for (const q of [
+    "?view=done&date=2026-12-02",
+    "?view=done&from=2026-12-02&date=2026-12-02",
+    "?view=done&from=2026-10-01&date=2026-12-02",
+    "?view=done&from=2026-11-31&date=2026-12-02",
+    "?view=plans&from=2026-11-30",
+    "?from=2026-11-30",
+    "?view=done&from=2026-11-30&from=2026-11-29&date=2026-12-02",
+  ])
+    assert.equal((await s.fetch(read(q))).status, 400, q);
 });

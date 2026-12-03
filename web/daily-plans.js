@@ -249,7 +249,13 @@ export function duePromises(days, roster, base) {
             promiseSettled(text, d.entries?.[login]?.yesterday),
         );
         if (!settled)
-          list.push({ text, said: day.date, due: due.due, phrase: due.phrase, late });
+          list.push({
+            text,
+            said: day.date,
+            due: due.due,
+            phrase: due.phrase,
+            late,
+          });
       }
     }
     if (list.length)
@@ -264,4 +270,76 @@ export function duePromises(days, roster, base) {
 export function promiseSettled(text, yesterday) {
   const body = promiseBody(text);
   return planLines(yesterday).some((l) => touchesPlan(body, promiseBody(l)));
+}
+
+// ---- この Sprint でやったこと（#306）----
+// チームは Issue を立てずに仕事をしていて、やった仕事はデイリーの「昨日やったこと」にしか残らない。スプリントレビューと
+// レトロで「この Sprint で誰が何をやったか」を思い出せるよう、期間の記録の「昨日やったこと」を人ごとに同じ項目でまとめる。
+// 新しい保存先・AI は使わない。同じ項目かどうかは持ち越しと同じ samePlan（言い方・#番号）で決める。
+
+/** 読む期間の上限（暦の日。6 日の Sprint に週末と祝日をはさんでも足りる）。 */
+export const SPRINT_DONE_DAYS = 31;
+/** 1 人の項目の上限（長い Sprint で面を埋めない）。 */
+export const SPRINT_DONE_MAX = 30;
+const NOTHING = new Set([
+  "なし",
+  "特になし",
+  "とくになし",
+  "無し",
+  "特に無し",
+  "ない",
+  "特にない",
+]);
+
+/**
+ * 期間の記録の「昨日やったこと」を人ごとにまとめる。同じ項目（samePlan）は 1 つにし、最後に言った言い方を残す。
+ * 「なし」だけの行は数えない。並びは最初に言った日の順。
+ * @param {Array<{date: string, entries: Record<string, {yesterday?: string, absent?: boolean}>}>} days 期間の記録の日（順不同）
+ * @param {string[]} roster 並び順の名簿
+ * @returns {Array<{login: string, days: number, items: Array<{text: string, refs: number[], first: string, last: string, times: number}>, more: number}>}
+ */
+export function sprintDone(days, roster) {
+  const ordered = [...days].sort((a, b) => a.date.localeCompare(b.date));
+  return roster.map((login) => {
+    const items = [];
+    let present = 0;
+    for (const day of ordered) {
+      const e = day?.entries?.[login];
+      if (!e || e.absent) continue;
+      const lines = planLines(e.yesterday).filter(
+        (l) => !NOTHING.has(planKey(l)),
+      );
+      if (!lines.length) continue;
+      present++;
+      const seen = new Set();
+      for (const text of lines) {
+        const hit = items.find((it) => samePlan(it.text, text));
+        if (!hit) {
+          items.push({
+            text,
+            refs: planRefs(text),
+            first: day.date,
+            last: day.date,
+            times: 1,
+          });
+          seen.add(items.length - 1);
+          continue;
+        }
+        const at = items.indexOf(hit);
+        hit.text = text;
+        hit.refs = planRefs(text);
+        if (!seen.has(at)) {
+          seen.add(at);
+          hit.last = day.date;
+          hit.times++;
+        }
+      }
+    }
+    return {
+      login,
+      days: present,
+      items: items.slice(0, SPRINT_DONE_MAX),
+      more: Math.max(0, items.length - SPRINT_DONE_MAX),
+    };
+  });
 }
