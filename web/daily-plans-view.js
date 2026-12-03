@@ -159,11 +159,12 @@ async function load() {
   const date = pageDate();
   shown = date;
   try {
-    await loadPeople();
-    const r = await fetch(
-      "api/daily?view=plans" + (date ? "&date=" + date : ""),
-      { cache: "no-store" },
-    );
+    const [r] = await Promise.all([
+      fetch("api/daily?view=plans" + (date ? "&date=" + date : ""), {
+        cache: "no-store",
+      }),
+      loadPeople(),
+    ]);
     const data = await r.json().catch(() => null);
     if (mine !== epoch || panel.hidden) return;
     if (!r.ok || data?.ok !== true || !Array.isArray(data.plans))

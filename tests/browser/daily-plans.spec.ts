@@ -92,11 +92,13 @@ test("T でみんなのやることを開き、続けて言っている項目に
   await page.goto("/daily");
   const toggle = page.locator("#plans-toggle");
   await expect(toggle).toBeVisible();
+  // 基準日は画面で開いている日。daily.js が日付を入れてから開く。
+  await expect(page.locator("#date")).toHaveValue("2026-12-03");
   await page.locator("body").press("t");
   const panel = page.locator("#plans-panel");
   await expect(panel).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  expect(requests.at(-1)).toBe("?view=plans&date=2026-12-03");
+  await expect.poll(() => requests.at(-1)).toBe("?view=plans&date=2026-12-03");
   const alice = panel.locator('[data-login="alice"]');
   await expect(alice).toContainText("ありす");
   await expect(alice.locator(".plans-count")).toHaveText("12/1 から 3 回目");
