@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="daily.css" />
     <link rel="stylesheet" href="daily-sprint.css" />
     <link rel="stylesheet" href="daily-clock.css" />
+    <link rel="stylesheet" href="daily-plans.css" />
   </head>
   <body>
     <header class="daily-head">
@@ -41,6 +42,23 @@
           id="sprint-panel"
           class="sprint-panel"
           aria-labelledby="sprint-panel-title"
+          hidden
+        ></section>
+      </div>
+      <div id="plans" class="plans-status" hidden>
+        <button
+          id="plans-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="plans-panel"
+          aria-keyshortcuts="T"
+        >
+          みんなのやること
+        </button>
+        <section
+          id="plans-panel"
+          class="plans-panel"
+          aria-labelledby="plans-panel-title"
           hidden
         ></section>
       </div>
@@ -120,5 +138,6 @@
     <script type="module" src="daily.js"></script>
     <script type="module" src="daily-sprint.js"></script>
     <script type="module" src="daily-clock.js"></script>
+    <script type="module" src="daily-plans-view.js"></script>
   </body>
 </html>

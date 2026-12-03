@@ -1,0 +1,135 @@
+import { test, expect, type Page } from "@playwright/test";
+
+// デイリーのヘッダーの「みんなのやること」（#288 の一部）。API は route で置き換え、実チームのデータは使わない。
+function daily(page: Page) {
+  const requests: string[] = [];
+  page.route("**/api/daily**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("view") === "plans") {
+      requests.push(url.search);
+      return route.fulfill({
+        json: {
+          ok: true,
+          view: "plans",
+          date: "2026-12-03",
+          today: "2026-12-03",
+          roster: ["alice", "bob"],
+          settings: {
+            rev: 1,
+            order: [],
+            members: { alice: { name: "ありす" } },
+          },
+          plans: [
+            {
+              login: "alice",
+              date: "2026-12-03",
+              items: [
+                {
+                  text: "#12 ログインを直す",
+                  refs: [12],
+                  count: 3,
+                  since: "2026-12-01",
+                },
+                {
+                  text: "会場を予約する",
+                  refs: [],
+                  count: 1,
+                  since: "2026-12-03",
+                },
+              ],
+              more: 0,
+            },
+            {
+              login: "bob",
+              date: "2026-12-02",
+              items: [
+                {
+                  text: "テストを書く",
+                  refs: [],
+                  count: 1,
+                  since: "2026-12-02",
+                },
+              ],
+              more: 0,
+            },
+          ],
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        ok: true,
+        today: "2026-12-03",
+        roster: ["alice", "bob"],
+        settings: { rev: 0, order: [], members: {} },
+        day: {
+          date: "2026-12-03",
+          entries: {},
+          memos: { general: [], teacher: [] },
+        },
+        previous: null,
+        dates: ["2026-12-03"],
+        duties: {},
+        features: { ai: false, voice: false, github: false },
+      },
+    });
+  });
+  page.route("**/api/board", (route) =>
+    route.fulfill({
+      json: { assigneeOptions: [{ login: "bob", name: "Bob B" }] },
+    }),
+  );
+  page.route("**/api/current-sprint", (route) =>
+    route.fulfill({ json: { ok: true, status: "none" } }),
+  );
+  return requests;
+}
+
+test("T でみんなのやることを開き、続けて言っている項目に回数を出し、#番号をリンクにする。Esc で閉じる", async ({
+  page,
+}) => {
+  const requests = daily(page);
+  await page.goto("/daily");
+  const toggle = page.locator("#plans-toggle");
+  await expect(toggle).toBeVisible();
+  await page.locator("body").press("t");
+  const panel = page.locator("#plans-panel");
+  await expect(panel).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(requests.at(-1)).toBe("?view=plans&date=2026-12-03");
+  const alice = panel.locator('[data-login="alice"]');
+  await expect(alice).toContainText("ありす");
+  await expect(alice.locator(".plans-count")).toHaveText("12/1 から 3 回目");
+  await expect(alice.getByRole("link", { name: "#12" })).toHaveAttribute(
+    "href",
+    "https://github.com/engineer-first/idea-boost/issues/12",
+  );
+  // 1 回目の項目には回数を出さない。最後に言った日が基準日でなければ、その日を添える。
+  await expect(alice.locator("li").nth(1).locator(".plans-count")).toHaveCount(
+    0,
+  );
+  const bob = panel.locator('[data-login="bob"]');
+  await expect(bob).toContainText("Bob B");
+  await expect(bob).toContainText("12/2 に言ったこと");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+});
+
+test("読み込めないときは空と言わず、読み込めなかったと出す", async ({
+  page,
+}) => {
+  daily(page);
+  await page.route("**/api/daily?view=plans**", (route) =>
+    route.fulfill({
+      status: 503,
+      json: { ok: false, error: "service_unavailable" },
+    }),
+  );
+  await page.goto("/daily");
+  await page.locator("#plans-toggle").click();
+  await expect(page.locator("#plans-panel")).toContainText(
+    "読み込めませんでした",
+  );
+});
