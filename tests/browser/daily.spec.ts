@@ -1,4 +1,11 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import {
+  test,
+  expect,
+  type Page,
+  type Route,
+  type WebSocketRoute,
+} from "@playwright/test";
+import { DailyLiveHub, type LiveSocket } from "../../worker/daily-live";
 
 // デイリースクラムの画面（ADR 028）。API は route で置き換え、実チームのデータは使わない。
 const roster = ["alice", "bob", "carol"];
@@ -16,16 +23,21 @@ function server(
   {
     features = { ai: false, voice: false, github: true },
     entries = {} as Record<string, Entry>,
+    shared = undefined as undefined | { day: unknown },
+    onWrite = undefined as
+      undefined | ((body: Record<string, unknown>, result: unknown) => void),
     ai = undefined as
       | undefined
       | ((body: Record<string, unknown>) => unknown | Promise<unknown>),
   } = {},
 ) {
-  const day = {
+  // shared を渡すと、別の画面（別のブラウザ）と同じ記録を読み書きする。
+  const fresh = {
     date: "2026-12-03",
     entries: structuredClone(entries),
     memos: { general: [] as object[], teacher: [] as object[] },
   };
+  const day = (shared?.day as typeof fresh | undefined) ?? fresh;
   let settings = { rev: 0, order: [] as string[], members: {} as object };
   const duties: Record<string, { duties: string[]; rev: number }> = {};
   const aiCalls: Record<string, unknown>[] = [];
@@ -69,6 +81,7 @@ function server(
         });
       const next = { ...cur, ...body.fields, rev: cur.rev + 1, at: Date.now() };
       day.entries[body.login] = next;
+      onWrite?.(body, next);
       return route.fulfill({ json: { ok: true, entry: next } });
     }
     if (body.op === "memo-add") {
@@ -80,6 +93,7 @@ function server(
         at: Date.parse("2026-12-03T00:05:00Z"),
       };
       day.memos[body.phase as "general"].push(memo);
+      onWrite?.(body, memo);
       return route.fulfill({ json: { ok: true, memo } });
     }
     if (body.op === "duties") {
@@ -497,7 +511,16 @@ async function fakeVoice(page: Page) {
         this.readyState = 3;
       }
     }
-    w.WebSocket = FakeSocket;
+    // 音声認識の接続だけを作り物にする（画面どうしの中継 /api/daily/live は本物の経路か routeWebSocket へ）。
+    const Real = window.WebSocket;
+    w.WebSocket = Object.assign(
+      function (url: string | URL) {
+        return String(url).includes("elevenlabs")
+          ? new FakeSocket(String(url))
+          : new Real(url);
+      },
+      { OPEN: 1, CONNECTING: 0, CLOSING: 2, CLOSED: 3 },
+    );
     w.__say = (message_type: string, text: string) =>
       (w.__socket as EventTarget).dispatchEvent(
         new MessageEvent("message", {
@@ -938,4 +961,178 @@ test("第一責任は人ごとに直せて、直近 1 週間の日付のバー�
   );
   await days.nth(1).click();
   await asked;
+});
+
+// 画面どうしの中継（ADR 028 改訂 3）。本物の中継の処理（DailyLiveHub）に、2 つのブラウザの接続をつなぐ。
+function liveHub() {
+  const sockets: (LiveSocket & { closed: boolean; tags: string[] })[] = [];
+  const hub = new DailyLiveHub({
+    acceptWebSocket: (ws, tags) =>
+      Object.assign(ws as (typeof sockets)[number], { tags }),
+    getWebSockets: (tag) =>
+      sockets.filter((s) => !s.closed && (!tag || s.tags.includes(tag))),
+    setAlarm: () => {},
+  });
+  const seats = new Map<string, (typeof sockets)[number]>();
+  const connect = (page: Page, user: string) =>
+    page.routeWebSocket(/\/api\/daily\/live/, (ws) => {
+      let attachment: unknown = null;
+      const sock = {
+        closed: false,
+        tags: [] as string[],
+        send: (m: string) => {
+          if (!sock.closed) ws.send(m);
+        },
+        close: () => {
+          if (sock.closed) return;
+          sock.closed = true;
+          ws.close();
+        },
+        serializeAttachment: (v: unknown) => (attachment = structuredClone(v)),
+        deserializeAttachment: () => structuredClone(attachment),
+      };
+      sockets.push(sock);
+      seats.set(user, sock);
+      hub.join(sock, user, new URL(ws.url()).searchParams.get("date")!);
+      ws.onMessage((m) => hub.message(sock, String(m)));
+      ws.onClose(() => {
+        if (sock.closed) return;
+        hub.close(sock);
+      });
+    });
+  // 記録の DO と同じく、保存が済んだらその日の画面へ知らせる。
+  const onWrite = (body: Record<string, unknown>, result: unknown) =>
+    body.op === "entry"
+      ? hub.notify(String(body.date), {
+          t: "entry",
+          login: body.login,
+          entry: result,
+        })
+      : hub.notify(String(body.date), { t: "changed" });
+  // 接続が切れたとき（DO の webSocketClose と同じ）。
+  const drop = (user: string) => {
+    const s = seats.get(user)!;
+    if (!s.closed) hub.close(s);
+  };
+  return { connect, onWrite, drop };
+}
+
+test("中継: 音声入力を始めた画面が進行役になり、同じ日の他の画面に番・字幕・欄とメモの更新が出る", async ({
+  page,
+  browser,
+}) => {
+  const live = liveHub();
+  const shared = {
+    day: {
+      date: "2026-12-03",
+      entries: {},
+      memos: { general: [], teacher: [] },
+    },
+  };
+  const options = {
+    features: { ai: true, voice: true, github: false },
+    shared,
+    onWrite: live.onWrite,
+    ai: (body: Record<string, unknown>) =>
+      body.mode === "tidy"
+        ? {
+            json: {
+              ok: true,
+              mode: "tidy",
+              result: { yesterday: "企画書の修正", today: "", blockers: "" },
+            },
+          }
+        : undefined,
+  };
+  await fakeVoice(page);
+  server(page, options);
+  await live.connect(page, "member:alice");
+  const other = await browser.newContext({
+    baseURL: test.info().project.use.baseURL,
+  });
+  const viewer = await other.newPage();
+  await fakeVoice(viewer);
+  server(viewer, options);
+  await live.connect(viewer, "member:bob");
+  await page.goto("/daily");
+  await viewer.goto("/daily");
+
+  // 中継を routeWebSocket でつなぐと音声認識の接続もその仕組みを通るので、こちらも routeWebSocket で受ける。
+  let recognizer: WebSocketRoute | null = null;
+  await page.routeWebSocket(/elevenlabs/, (ws) => {
+    recognizer = ws;
+    ws.onMessage(() => {});
+  });
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#live-state")).toContainText("この画面が進行役");
+  await expect(viewer.locator("#live-state")).toHaveText(
+    "Alice Example さんの画面に合わせています",
+  );
+  await expect(viewer.locator("#stage-title")).toHaveText("Alice Example");
+
+  // 字幕（聞こえている言葉）は、確定前の文字から流れる。
+  const say = async (message_type: string, text: string) =>
+    recognizer!.send(JSON.stringify({ message_type, text }));
+  await say("partial_transcript", "昨日は企画書");
+  await expect(viewer.locator(".caption-text .partial")).toHaveText(
+    "昨日は企画書",
+  );
+  await say("committed_transcript", "昨日は企画書の修正をしました。");
+  await expect(viewer.locator(".caption-text")).toContainText(
+    "昨日は企画書の修正をしました。",
+  );
+  await expect(viewer.locator(".caption-clear")).toHaveCount(0);
+
+  // 進行役の画面で AI が整えて保存した欄が出る。見ている画面では読むだけ。
+  await expect(viewer.locator("#f-yesterday")).toHaveValue("企画書の修正");
+  await expect(viewer.locator("#f-yesterday")).toHaveJSProperty(
+    "readOnly",
+    true,
+  );
+  await expect(viewer.locator(".absent-toggle input")).toBeDisabled();
+  await expect(viewer.locator('#phases [data-phase="alice"]')).toContainText(
+    "記入済み",
+  );
+  // 見ている画面からは進行役になれない。
+  await viewer.getByRole("button", { name: "音声入力" }).click();
+  await expect(viewer.locator("#toast")).toContainText(
+    "Alice Example さんの画面が進行役です",
+  );
+  await expect(viewer.locator("#voice-state")).toBeHidden();
+
+  // 番は進行役に合わせて動く。自分で選ぶと合わせるのをやめ、ボタンで戻る。
+  await page.getByRole("button", { name: /次へ/ }).click();
+  await expect(viewer.locator("#stage-title")).toHaveText("bob");
+  await viewer.locator('#phases [data-phase="carol"]').click();
+  await page.locator('#phases [data-phase="general"]').click();
+  await expect(viewer.locator("#stage-title")).toHaveText("carol");
+  await expect(viewer.locator("#live-state")).toContainText(
+    "Alice Example さんが進行中",
+  );
+  await viewer.getByRole("button", { name: "進行に合わせる" }).click();
+  await expect(viewer.locator("#stage-title")).toHaveText(
+    "全体の連絡・共有事項",
+  );
+
+  // 進行役の画面で足したメモが出る。
+  await page.locator("#memo-input").fill("発表会は金曜");
+  await page.getByRole("button", { name: "追加", exact: true }).click();
+  await expect(viewer.locator(".memo-text")).toHaveText(["発表会は金曜"]);
+
+  // 進行役の画面が切れたら、見ている画面が代われる。
+  await page.close();
+  live.drop("member:alice");
+  await expect(viewer.locator("#toast")).toContainText(
+    "進行役の画面がいなくなりました",
+  );
+  await expect(viewer.locator("#f-yesterday")).toHaveCount(0);
+  await viewer.locator('#phases [data-phase="alice"]').click();
+  await expect(viewer.locator("#f-yesterday")).toHaveJSProperty(
+    "readOnly",
+    false,
+  );
+  await viewer.getByRole("button", { name: "音声入力" }).click();
+  await expect(viewer.locator("#live-state")).toContainText("この画面が進行役");
+  await other.close();
 });

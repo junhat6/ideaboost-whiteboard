@@ -209,6 +209,22 @@ kbd {
   font-size: 14px;
   font-weight: 600;
 }
+/* 同じ日の画面どうしの中継: だれの画面に合わせているか */
+.live-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.live-state button {
+  white-space: nowrap;
+}
+.field textarea[readonly] {
+  background: var(--soft);
+  cursor: default;
+}
 
 /* 本体: 左の進行と右の記入 */
 .daily-main {

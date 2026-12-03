@@ -162,6 +162,8 @@ async function load(date) {
   render();
   prefetchActivity();
   warmAi();
+  connectLive();
+  followPhase();
 }
 
 async function loadBoardPeople() {
@@ -219,6 +221,10 @@ const TURN_END_DELAY_MS = 2500;
 function selectPhase(key, { focus = false } = {}) {
   if (!phaseKeys().includes(key)) return;
   const prev = state.phase;
+  if (prev !== key) {
+    stopFollowing();
+    if (isHost()) sendLive({ t: "phase", phase: key });
+  }
   state.phase = key;
   state.dutyEdit = null;
   state.dutyDraft = null;
@@ -315,6 +321,7 @@ function renderHead() {
   $("#date-next").disabled = !state.date || state.date >= state.today;
   $("#voice-toggle").hidden = !state.features.voice;
   $("#copy-sheet").disabled = !state.day;
+  renderLive();
 }
 
 function renderRail() {
@@ -401,7 +408,7 @@ function renderStage() {
   const stage = $("#stage");
   // 書いている欄を作り直さない（入力中のカーソルと IME を保つ）。同じフェーズ・日付なら部分だけ直す。
   const focused = document.activeElement;
-  const keepKey = `${state.date}|${state.phase}|${state.loading}|${state.loadError}`;
+  const keepKey = `${state.date}|${state.phase}|${state.loading}|${state.loadError}|${otherHost()}`;
   if (
     stage.dataset.key === keepKey &&
     stage.contains(focused) &&
@@ -459,6 +466,7 @@ function refreshStageParts() {
   }
   const t = $("#stage .transcript");
   if (t) t.replaceWith(transcriptBox(state.phase));
+  relayCaption();
   const a = $("#stage .assist");
   if (a && !(login in MEMO_TITLES)) a.replaceWith(assistBox(login));
   const pr = $("#stage .proposal-slot");
@@ -577,6 +585,8 @@ function memberStage(login) {
       el("input", {
         type: "checkbox",
         checked: absent,
+        // 進行役が別の画面にいる間は読むだけ（発表中の人の欄を見ている人が崩さない）。
+        disabled: otherHost(),
         onchange: (e) => setAbsent(login, e.target.checked),
       }),
       "欠席",
@@ -610,7 +620,7 @@ function memberStage(login) {
           "h2",
           {},
           el("label", { for: "f-" + key }, label),
-          d.locked?.has(key) && state.features.ai
+          d.locked?.has(key) && state.features.ai && !otherHost()
             ? el(
                 "button",
                 {
@@ -634,6 +644,10 @@ function memberStage(login) {
           id: "f-" + key,
           "data-field": key,
           spellcheck: "false",
+          readonly: otherHost(),
+          title: otherHost()
+            ? `${hostName()} さんの画面が進行中のため、ここでは読むだけです`
+            : null,
           placeholder:
             key === "blockers" ? "なし" : "話すと、整えた内容がここに入ります",
           oninput: (e) => {
@@ -1058,12 +1072,16 @@ function assistBox(login) {
 
 const CAPTION_LINES = 3;
 function transcriptBox(phase) {
-  const t = state.transcripts.get(tk(phase));
+  // 進行役が別の画面にいる間は、その画面から届いた字幕を出す（自分では整えない・消さない）。
+  const remote = otherHost();
+  const t = remote
+    ? live.remote.get(tk(phase))
+    : state.transcripts.get(tk(phase));
   const has = !!(t && (t.lines.length || t.partial));
   const memo = phase in MEMO_TITLES;
   if (!memo) {
     // 人の番: 生の文字は「今聞こえている言葉」として直近の数行を流すだけ。欄には入れず、保存もしない。
-    if (!state.features.voice && !has)
+    if (!state.features.voice && !has && !remote)
       return el("section", { class: "transcript", hidden: true });
     const lines = (t?.lines || []).slice(-CAPTION_LINES);
     return el(
@@ -1078,16 +1096,18 @@ function transcriptBox(phase) {
           ? el(
               "p",
               { class: "muted" },
-              voice.active
-                ? "話すと、聞こえた言葉がここに流れます"
-                : "「音声入力」を押すと、話した内容を AI が整えて上の欄に入れます",
+              remote
+                ? `${hostName()} さんの画面で聞こえた言葉がここに流れます`
+                : voice.active
+                  ? "話すと、聞こえた言葉がここに流れます"
+                  : "「音声入力」を押すと、話した内容を AI が整えて上の欄に入れます",
             )
           : null,
       ),
       el(
         "p",
         { class: "caption-note muted" },
-        t?.lines.length
+        t?.lines.length && !remote
           ? el(
               "button",
               {
@@ -1114,7 +1134,7 @@ function transcriptBox(phase) {
     );
   }
   const actions = [];
-  if (t?.lines.length) {
+  if (t?.lines.length && !remote) {
     if (memo) {
       actions.push(
         el(
@@ -1945,6 +1965,12 @@ function voiceState(text) {
 }
 async function startVoice() {
   if (voice.active) return;
+  if (otherHost()) {
+    toast(
+      `${hostName()} さんの画面が進行役です。終わってから「音声入力」を押してください。`,
+    );
+    return;
+  }
   warmAi();
   const button = $("#voice-toggle");
   button.disabled = true;
@@ -1987,6 +2013,8 @@ async function startVoice() {
   );
   const ctx = new AudioContext({ sampleRate: 16000 });
   Object.assign(voice, { active: true, ws, stream, ctx });
+  // この画面が進行役になる（だれかが先に名乗っていたら denied で止まる）。
+  claimHost();
   ws.addEventListener("message", (e) => {
     let m;
     try {
@@ -2023,6 +2051,7 @@ async function startVoice() {
       const source = ctx.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(ctx, "pcm16-chunker");
       node.port.onmessage = (e) => {
+        liveBeat();
         if (ws.readyState !== WebSocket.OPEN) return;
         ws.send(
           JSON.stringify({
@@ -2066,6 +2095,7 @@ function stopVoice(note) {
     anchor: null,
   });
   clearTimeout(voice.stopTimer);
+  releaseHost();
   try {
     ws?.close();
   } catch {
@@ -2085,6 +2115,7 @@ function stopVoice(note) {
 function refreshTranscript() {
   const t = $("#stage .transcript");
   if (t) t.replaceWith(transcriptBox(state.phase));
+  relayCaption();
 }
 function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
   const clean = text.trim();
@@ -2275,6 +2306,266 @@ function showPartial(phase, text) {
   if (!t) state.transcripts.set(key, (t = { lines: [], partial: "" }));
   t.partial = text || "";
   refreshTranscript();
+}
+
+// ---------- 同じ日の画面どうしの中継（ADR 028 改訂 3） ----------
+// 音声入力を始めた画面が「進行役」になり、選んだ番と聞こえている言葉を同じ日を開いている画面へ流す。
+// 他の画面は既定で進行役の番に合わせ、3 つの欄と欠席は読むだけにする（見ている人の操作で発表を崩さない）。
+// 番や日付を自分で選ぶと合わせるのをやめ、「進行に合わせる」で戻る。字幕は中継だけで、どこにも保存しない。
+const LIVE_BEAT_MS = 10_000;
+const LIVE_CAPTION_MS = 200;
+const live = {
+  ws: null,
+  date: "", // つないでいる日
+  you: "", // この接続の id
+  host: null, // {id, user, phase}
+  follow: true,
+  back: null, // 合わせるのをやめて別の日へ移ったときの、進行中の日 {date, user}
+  remote: new Map(), // `${date}|${phase}` → {lines, partial}（進行役から届いた字幕。保存しない）
+  sent: new Map(), // phase → 最後に送った字幕（同じものを送り直さない）
+  retry: 0,
+  timer: null,
+  captionTimer: null,
+  refreshTimer: null,
+  beatAt: 0,
+};
+const isHost = () => !!live.host && !!live.you && live.host.id === live.you;
+const otherHost = () =>
+  !!live.host && live.host.id !== live.you && live.date === state.date;
+const hostName = (h = live.host) =>
+  h?.user?.startsWith("member:") ? memberName(h.user.slice(7)) : "別の人";
+
+function connectLive() {
+  if (typeof WebSocket !== "function" || !state.date) return;
+  if (live.ws && live.date === state.date) return;
+  closeLive();
+  const date = state.date;
+  const url = new URL("api/daily/live?date=" + date, location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  let ws;
+  try {
+    ws = new WebSocket(url);
+  } catch {
+    return;
+  }
+  Object.assign(live, { ws, date, you: "", host: null });
+  live.remote.clear();
+  live.sent.clear();
+  ws.addEventListener("message", (e) => onLive(ws, e.data));
+  ws.addEventListener("close", () => {
+    if (live.ws !== ws) return;
+    const had = live.host;
+    Object.assign(live, { ws: null, you: "", host: null });
+    live.remote.clear();
+    if (had) render();
+    // 切れたらつなぎ直す（失敗が続くほど間を空ける）。
+    clearTimeout(live.timer);
+    live.timer = setTimeout(
+      connectLive,
+      Math.min(30_000, 1000 * 2 ** live.retry++),
+    );
+  });
+}
+function closeLive() {
+  const ws = live.ws;
+  clearTimeout(live.timer);
+  Object.assign(live, { ws: null, you: "", host: null });
+  try {
+    ws?.close();
+  } catch {
+    /* 閉じ済み */
+  }
+}
+function sendLive(m) {
+  if (live.ws?.readyState !== WebSocket.OPEN) return false;
+  live.ws.send(JSON.stringify(m));
+  return true;
+}
+function onLive(ws, raw) {
+  if (live.ws !== ws) return;
+  let m;
+  try {
+    m = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (m.t === "hello") {
+    live.you = m.you;
+    live.retry = 0;
+    setHost(m.host);
+  } else if (m.t === "host") setHost(m.host);
+  else if (m.t === "denied") {
+    setHost(m.host);
+    if (voice.active)
+      stopVoice(
+        `${hostName()} さんの画面が進行役です。終わってから「音声入力」を押してください。`,
+      );
+  } else if (m.t === "phase") {
+    if (live.host) live.host.phase = m.phase;
+    followPhase();
+  } else if (m.t === "caption") {
+    live.remote.set(live.date + "|" + m.phase, {
+      lines: Array.isArray(m.lines) ? m.lines.map(String) : [],
+      partial: String(m.partial || ""),
+    });
+    if (otherHost() && state.phase === m.phase) refreshTranscript();
+  } else if (m.t === "entry") applyLiveEntry(m);
+  else if (m.t === "changed") refreshSoon();
+}
+function setHost(h) {
+  const had = live.host;
+  live.host = h || null;
+  if (!h) live.remote.clear();
+  if (voice.active && live.you && !isHost()) {
+    // 音声入力中なのに進行役でない: だれもいなければ名乗り、別の画面が進行役なら止める。
+    if (!h) claimHost();
+    else
+      stopVoice(
+        `${hostName(h)} さんの画面が進行役になったので、この画面の音声入力を止めました。`,
+      );
+  } else if (otherHost()) {
+    live.back = null;
+    followPhase();
+  } else if (had && !h && had.id !== live.you) {
+    live.follow = true;
+    toast(
+      "進行役の画面がいなくなりました。続けるときは、どの画面からでも「音声入力」を押すと進行役を代われます。",
+    );
+  }
+  render();
+}
+function claimHost() {
+  live.follow = true;
+  live.back = null;
+  live.beatAt = Date.now();
+  sendLive({ t: "claim", phase: state.phase });
+}
+function releaseHost() {
+  if (isHost()) sendLive({ t: "release" });
+}
+/** 進行役の生存通知。音声の処理から呼ぶ（裏のタブで timer が間引かれても途切れない）。 */
+function liveBeat() {
+  if (!isHost() || Date.now() - live.beatAt < LIVE_BEAT_MS) return;
+  live.beatAt = Date.now();
+  sendLive({ t: "beat" });
+}
+function followPhase() {
+  const phase = live.host?.phase;
+  if (!otherHost() || !live.follow || !phase || state.phase === phase) return;
+  if (!phaseKeys().includes(phase)) return;
+  state.phase = phase;
+  state.dutyEdit = null;
+  state.dutyDraft = null;
+  render();
+  prefetchActivity();
+}
+/** 自分で番や日付を選んだ（見ている人だけ）: 進行に合わせるのをやめる。 */
+function stopFollowing(toDate) {
+  if (!otherHost()) return;
+  live.follow = false;
+  if (toDate && toDate !== live.date)
+    live.back = { date: live.date, user: live.host.user };
+}
+function resumeFollowing() {
+  live.follow = true;
+  const back = live.back;
+  live.back = null;
+  if (back && back.date !== state.date) load(back.date);
+  else {
+    followPhase();
+    render();
+  }
+}
+function relayCaption() {
+  if (!isHost() || live.captionTimer) return;
+  live.captionTimer = setTimeout(() => {
+    live.captionTimer = null;
+    if (!isHost()) return;
+    const phases = new Set([state.phase]);
+    if (voice.anchor?.date === state.date) phases.add(voice.anchor.phase);
+    for (const phase of phases) {
+      const t = state.transcripts.get(state.date + "|" + phase);
+      const m = {
+        t: "caption",
+        phase,
+        lines: (t?.lines || []).slice(-CAPTION_LINES),
+        partial: t?.partial || "",
+      };
+      const s = JSON.stringify(m);
+      if (live.sent.get(phase) === s) continue;
+      live.sent.set(phase, s);
+      sendLive(m);
+    }
+  }, LIVE_CAPTION_MS);
+}
+function applyLiveEntry(m) {
+  if (m.date !== state.date || !state.day || !m.entry || !m.login) return;
+  const cur = state.day.entries[m.login];
+  if (cur && cur.rev >= m.entry.rev) return;
+  const absentChanged = !!cur?.absent !== !!m.entry.absent;
+  state.day.entries[m.login] = m.entry;
+  if (state.phase === m.login) {
+    const d = draftOf(m.login); // 自分が書いていない下書きは新しい内容を取り込む
+    if (absentChanged) rerenderStage();
+    else {
+      showFields(d);
+      refreshStageParts();
+    }
+  }
+  renderRail();
+}
+function refreshSoon() {
+  clearTimeout(live.refreshTimer);
+  live.refreshTimer = setTimeout(refreshDay, 300);
+}
+/** 読み込み中の表示を出さずに、今の日の記録だけを読み直す（他の画面での保存を映す）。 */
+async function refreshDay() {
+  const date = state.date;
+  const seq = loadSeq;
+  if (!date || state.loading) return;
+  const r = await api("api/daily?date=" + date);
+  if (!r.ok || seq !== loadSeq || state.date !== date) return;
+  Object.assign(state, {
+    roster: r.data.roster,
+    settings: r.data.settings,
+    day: r.data.day,
+    previous: r.data.previous,
+    dates: r.data.dates,
+    duties: r.data.duties || {},
+  });
+  render();
+}
+function renderLive() {
+  const box = $("#live-state");
+  if (!box) return;
+  let text = "";
+  let action = null;
+  if (isHost())
+    text = "● この画面が進行役（番と字幕を全員の画面へ流しています）";
+  else if (otherHost()) {
+    if (live.follow) text = `${hostName()} さんの画面に合わせています`;
+    else {
+      text = `${hostName()} さんが進行中`;
+      action = ["進行に合わせる", resumeFollowing];
+    }
+  } else if (live.back && live.back.date !== state.date) {
+    text = `${hostName(live.back)} さんが ${shortDate(live.back.date)} を進行中`;
+    action = ["進行中の日に戻る", resumeFollowing];
+  }
+  box.hidden = !text;
+  // replaceChildren は null を "null" と描くので、ボタンが無いときは渡さない。
+  box.replaceChildren(
+    el("span", {}, text),
+    ...(action
+      ? [
+          el(
+            "button",
+            { type: "button", class: "small", onclick: action[1] },
+            action[0],
+          ),
+        ]
+      : []),
+  );
 }
 
 // ---------- 並び・呼び名 ----------
@@ -2470,6 +2761,7 @@ function addDays(date, n) {
 }
 function goDate(date) {
   if (!date || date === state.date) return;
+  stopFollowing(date);
   load(date);
 }
 

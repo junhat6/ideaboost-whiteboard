@@ -6,6 +6,7 @@ import { BurnHistory } from "./burndown";
 import { TeamNotesStore } from "./team-notes";
 import { MeetingsBudgetStore } from "./meetings-budget";
 import { DailyScrumStore, type DailyQuotaKind } from "./daily-scrum";
+import { DailyLiveHub, type LiveSocket } from "./daily-live";
 import type { Env } from "./index";
 export { default } from "./index";
 export class HistoryCoordinator extends DurableObject<Env> {
@@ -138,12 +139,60 @@ export class MeetingsBudget extends DurableObject<Env> {
 /** デイリースクラムの記録（ADR 028）。全体で 1 つ。GitHub には書かない。 */
 export class DailyScrumCoordinator extends DurableObject<Env> {
   private store: DailyScrumStore;
+  private live: DailyLiveHub;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.store = new DailyScrumStore(ctx.storage);
+    this.live = new DailyLiveHub({
+      acceptWebSocket: (ws, tags) =>
+        ctx.acceptWebSocket(ws as unknown as WebSocket, tags),
+      getWebSockets: (tag) => ctx.getWebSockets(tag) as unknown as LiveSocket[],
+      setAlarm: (at) => ctx.storage.setAlarm(at),
+    });
   }
-  fetch(request: Request) {
-    return this.store.fetch(request);
+  async fetch(request: Request) {
+    if (new URL(request.url).pathname === "/api/daily/live")
+      return this.live.accept(request);
+    if (request.method !== "POST") return this.store.fetch(request);
+    // 保存が済んだら、同じ日を開いている画面へ知らせる（本文は会員にだけ届く。字幕と違い記録は保存済みのもの）。
+    const raw = await request.clone().text();
+    const response = await this.store.fetch(request);
+    if (response.status === 200) {
+      try {
+        const op = JSON.parse(raw) as { op?: string; date?: string };
+        const body = (await response.clone().json()) as {
+          entry?: unknown;
+          alreadyProcessed?: boolean;
+        };
+        if (!body.alreadyProcessed) {
+          if (op.op === "entry" && body.entry)
+            this.live.notify(op.date!, {
+              t: "entry",
+              login: (op as { login?: string }).login,
+              entry: body.entry,
+            });
+          else if (op.op === "settings" || op.op === "duties")
+            this.live.notify(null, { t: "changed" });
+          else if (typeof op.date === "string")
+            this.live.notify(op.date, { t: "changed" });
+        }
+      } catch {
+        /* 知らせられなくても保存の結果はそのまま返す */
+      }
+    }
+    return response;
+  }
+  webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    this.live.message(ws as unknown as LiveSocket, message);
+  }
+  webSocketClose(ws: WebSocket) {
+    this.live.close(ws as unknown as LiveSocket);
+  }
+  webSocketError(ws: WebSocket) {
+    this.live.close(ws as unknown as LiveSocket);
+  }
+  alarm() {
+    this.live.alarm();
   }
   /** AI・音声の 1 日の回数の上限（全体）。Worker の内部から RPC でだけ呼ぶ。 */
   reserve(kind: DailyQuotaKind, day: string, limit: number, amount = 1) {
