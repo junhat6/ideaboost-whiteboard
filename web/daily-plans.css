@@ -184,3 +184,58 @@
 .promise-note {
   margin: 6px 0 0;
 }
+
+/* みんなのやること の面の見出しと切り替え（#306）。 */
+.plans-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.plans-tabs {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.plans-tabs button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.plans-tabs button + button {
+  border-left: 1px solid var(--line);
+}
+.plans-tabs button[aria-pressed="true"] {
+  background: var(--soft);
+  color: inherit;
+  font-weight: 700;
+}
+/* この Sprint でやったこと（#306）。1 回だけの項目は日付を薄く添える。 */
+.plans-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: -4px 0 12px;
+}
+.plans-copy {
+  min-height: 32px;
+  padding: 0 12px;
+}
+.plans-copied {
+  color: var(--muted);
+  font-size: 13px;
+}
+.plans-day {
+  margin-left: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

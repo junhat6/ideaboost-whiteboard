@@ -6,7 +6,13 @@
  * 発言の内容は私的データなので、ログ・エラー応答へ本文を出さない。保存期間は RETENTION_DAYS 日。
  */
 import type { Ledger } from "./coordinator";
-import { carryover, duePromises, PLANS_LOOKBACK } from "../web/daily-plans.js";
+import {
+  carryover,
+  duePromises,
+  PLANS_LOOKBACK,
+  sprintDone,
+  SPRINT_DONE_DAYS,
+} from "../web/daily-plans.js";
 
 export interface DailyEntry {
   yesterday: string;
@@ -437,11 +443,20 @@ export class DailyScrumStore {
     const keys = [...url.searchParams.keys()];
     const date = url.searchParams.get("date") ?? jstDate(this.now());
     const view = url.searchParams.get("view");
+    const from = url.searchParams.get("from");
     if (
-      keys.some((k) => k !== "date" && k !== "view") ||
+      keys.some(
+        (k) =>
+          k !== "date" && k !== "view" && !(k === "from" && view === "done"),
+      ) ||
       new Set(keys).size !== keys.length ||
-      (view !== null && view !== "plans") ||
-      !validDate(date)
+      (view !== null && view !== "plans" && view !== "done") ||
+      !validDate(date) ||
+      (view === "done" &&
+        (from === null ||
+          !validDate(from) ||
+          from >= date ||
+          addDays(from, SPRINT_DONE_DAYS) < date))
     )
       return fail("invalid_query");
     const [settings, dates] = await Promise.all([
@@ -450,6 +465,8 @@ export class DailyScrumStore {
     ]);
     const live = this.liveDates(dates);
     if (view === "plans") return this.plans(date, live, roster, settings);
+    if (view === "done")
+      return this.done(from as string, date, live, roster, settings);
     // 前日のつながり: この日より前で、誰かが「今日やること」を言った最後の日（メモだけ・全員欠席の日は飛ばす）。
     let prev: DailyDay | null = null;
     for (const d of [...live]
@@ -552,6 +569,33 @@ export class DailyScrumStore {
       roster: order,
       settings,
       plans: carryover(days, order),
+    });
+  }
+
+  /**
+   * この Sprint でやったこと（#306、読み取り専用）。from の翌日から date までの記録の「昨日やったこと」を人ごとにまとめる。
+   * from は Sprint の開始日（その日の「昨日やったこと」は前の Sprint の仕事なので含めない）。期間は SPRINT_DONE_DAYS 日まで。
+   */
+  private async done(
+    from: string,
+    date: string,
+    live: string[],
+    roster: string[],
+    settings: DailySettings,
+  ) {
+    const order = orderedRoster(roster, settings.order);
+    const inRange = live.filter((d) => d > from && d <= date);
+    const days = await Promise.all(inRange.map((d) => this.day(d)));
+    return json({
+      ok: true,
+      view: "done",
+      from,
+      date,
+      today: jstDate(this.now()),
+      roster: order,
+      settings,
+      dates: inRange,
+      done: sprintDone(days, order),
     });
   }
 
