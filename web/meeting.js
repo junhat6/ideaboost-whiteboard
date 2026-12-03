@@ -128,6 +128,11 @@
   new MutationObserver(() => {
     openButton.hidden =
       document.documentElement.dataset.accessMode === "public-temporary";
+    // デイリースクラムの画面（ADR 028）も公開モードでは存在しない。入口も隠す。
+    const daily = document.getElementById("daily-open");
+    if (daily)
+      daily.hidden =
+        document.documentElement.dataset.accessMode === "public-temporary";
   }).observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["data-access-mode"],

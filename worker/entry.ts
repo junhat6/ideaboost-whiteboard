@@ -5,6 +5,7 @@ import { MutationCoordinator } from "./coordinator";
 import { BurnHistory } from "./burndown";
 import { TeamNotesStore } from "./team-notes";
 import { MeetingsBudgetStore } from "./meetings-budget";
+import { DailyScrumStore } from "./daily-scrum";
 import type { Env } from "./index";
 export { default } from "./index";
 export class HistoryCoordinator extends DurableObject<Env> {
@@ -132,5 +133,20 @@ export class MeetingsBudget extends DurableObject<Env> {
   }
   settle(day: string, estimate: number, actual: number) {
     return this.store.settle(day, estimate, actual);
+  }
+}
+/** デイリースクラムの記録（ADR 028）。全体で 1 つ。GitHub には書かない。 */
+export class DailyScrumCoordinator extends DurableObject<Env> {
+  private store: DailyScrumStore;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.store = new DailyScrumStore(ctx.storage);
+  }
+  fetch(request: Request) {
+    return this.store.fetch(request);
+  }
+  /** AI・音声の 1 日の回数の上限（全体）。Worker の内部から RPC でだけ呼ぶ。 */
+  reserve(kind: "ai" | "voice", day: string, limit: number) {
+    return this.store.reserve(kind, day, limit);
   }
 }

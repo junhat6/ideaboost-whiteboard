@@ -6972,3 +6972,19 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
   border-color: #ffa657;
   outline-color: #ffa657;
 }
+/* デイリースクラムの画面への入口（ADR 028）。ボタンと同じ見た目のリンク。 */
+.toolbar-link {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 8px 12px;
+  font-size: 12px;
+  text-decoration: none;
+}
+.toolbar-link:hover {
+  background: var(--soft);
+  border-color: var(--input-border);
+}

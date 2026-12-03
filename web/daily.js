@@ -1,0 +1,1826 @@
+// デイリースクラムの画面（ADR 028）。左に進行の 8 フェーズ、右にそのフェーズの記入。
+// 記録は /api/daily（Worker の DO）に置き、GitHub へは書かない。発言の文字起こしはこのタブのメモリーにだけ持ち、
+// 人が欄へ入れた内容だけを保存する。保存は項目ごとの rev で競合を検出し、結果が分からない保存は自動で送り直さない。
+import {
+  callNames,
+  detectPhase,
+  sheetRows,
+  toTsv,
+  toHtmlTable,
+  stepPhase,
+} from "./daily-phrases.js";
+
+// ボードと同じ配色の選択（操作メニューの「配色切替」で保存した値）を使う。
+try {
+  document.documentElement.dataset.theme =
+    localStorage.getItem("ideaboost-theme") === "dark" ? "dark" : "light";
+} catch {
+  /* 読めなければライト */
+}
+const $ = (s, root = document) => root.querySelector(s);
+const FIELDS = [
+  ["yesterday", "昨日やったこと"],
+  ["today", "今日やること"],
+  ["blockers", "困っていること"],
+];
+const MEMO_TITLES = {
+  general: "全体の連絡・共有事項",
+  teacher: "先生からの講評",
+};
+const MESSAGES = {
+  daily_conflict: "別の画面で同じ欄が書き換えられました。",
+  daily_outcome_unresolved:
+    "保存できたか分かりません。読み直して確かめてください（自動では送り直しません）。",
+  network:
+    "通信できませんでした。保存できたか分かりません。読み直して確かめてください。",
+  text_too_long: "長すぎます（1 欄 2000 字まで）。",
+  memos_full: "この日のメモが上限（50 件）です。",
+  date_out_of_range:
+    "この日付には書けません（180 日より前、または明日より先）。",
+  invalid_member: "このメンバーは名簿にいません。読み直してください。",
+  daily_not_configured: "デイリーの保存先が設定されていません。",
+  not_found: "この画面はログインが必要なチームモードでだけ使えます。",
+  sign_in_required: "サインインが必要です。",
+  member_not_allowed: "このアカウントでは使えません。",
+  ai_not_configured: "AI はまだ有効になっていません（管理者の設定待ち）。",
+  ai_daily_limit: "今日の AI の回数の上限に達しました。明日また使えます。",
+  ai_busy: "AI が混み合っています。少し待ってからもう一度押してください。",
+  ai_incomplete: "AI の結果を受け取れませんでした。もう一度押してください。",
+  ai_failed: "AI の整理に失敗しました。もう一度押してください。",
+  input_too_long:
+    "文字起こしが長すぎます。古い部分を消してからもう一度押してください。",
+  transcript_required: "文字起こしがまだありません。",
+  github_unavailable: "GitHub の履歴を読めませんでした。",
+  voice_not_configured:
+    "音声入力はまだ有効になっていません（管理者の設定待ち）。",
+  voice_daily_limit: "今日の音声入力の回数の上限に達しました。",
+  voice_unavailable: "音声認識につなげませんでした。もう一度押してください。",
+  rate_limited: "続けて操作しすぎです。少し待ってください。",
+};
+const message = (code) =>
+  MESSAGES[code] || "うまくいきませんでした（" + code + "）。";
+const requestId = () =>
+  "r" + crypto.randomUUID().replace(/-/g, "") + Date.now().toString(36);
+const shortDate = (d) =>
+  d && `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+const WEEK = "日月火水木金土";
+const weekday = (d) => WEEK[new Date(d + "T00:00:00Z").getUTCDay()];
+
+const state = {
+  date: "",
+  today: "",
+  roster: [],
+  settings: { rev: 0, order: [], members: {} },
+  day: null,
+  previous: null,
+  dates: [],
+  features: { ai: false, voice: false, github: false },
+  phase: "general",
+  boardPeople: new Map(),
+  drafts: new Map(), // `${date}|${login}` → {fields, rev, dirty, saving, problem, timer}
+  activity: new Map(), // `${date}|${login}` → {status, data, error}
+  proposals: new Map(), // `${date}|${phase}` → {kind, result}
+  transcripts: new Map(), // phase → {lines: string[], partial: string}
+  memoDraft: new Map(), // `${date}|${phase}` → text
+  loading: true,
+  loadError: "",
+};
+
+// ---------- 通信 ----------
+async function api(path, { method = "GET", body } = {}) {
+  let r;
+  try {
+    r = await fetch(path, {
+      method,
+      credentials: "same-origin",
+      headers: body === undefined ? {} : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      data: { error: "network", ambiguous: method !== "GET" },
+    };
+  }
+  let data = null;
+  try {
+    data = await r.json();
+  } catch {
+    data = { error: r.ok ? "invalid_response" : "service_unavailable" };
+  }
+  return { ok: r.ok, status: r.status, data: data || {} };
+}
+
+let loadSeq = 0;
+async function load(date) {
+  const seq = ++loadSeq;
+  state.loading = true;
+  render();
+  const r = await api("api/daily" + (date ? "?date=" + date : ""));
+  // ◀ の連打などで重なったら、最後に頼んだ日の返事だけを映す。
+  if (seq !== loadSeq) return;
+  state.loading = false;
+  if (!r.ok) {
+    state.loadError = r.data.error || "service_unavailable";
+    render();
+    return;
+  }
+  state.loadError = "";
+  Object.assign(state, {
+    date: r.data.day.date,
+    today: r.data.today,
+    roster: r.data.roster,
+    settings: r.data.settings,
+    day: r.data.day,
+    previous: r.data.previous,
+    dates: r.data.dates,
+    features: r.data.features || state.features,
+  });
+  const phases = phaseKeys();
+  if (!phases.includes(state.phase)) state.phase = "general";
+  try {
+    history.replaceState(null, "", "?date=" + state.date + location.hash);
+  } catch {
+    /* 履歴に書けなくても表示は続ける */
+  }
+  render();
+  prefetchActivity();
+}
+
+async function loadBoardPeople() {
+  // 呼び名が未設定の人は、ボードの担当者の名前（GitHub の表示名）を使う。読めなければ login のまま。
+  const r = await api("api/board");
+  if (!r.ok) return;
+  for (const p of r.data.assigneeOptions || [])
+    if (p?.login) state.boardPeople.set(String(p.login).toLowerCase(), p);
+  render();
+}
+
+// 文字起こしは日付とフェーズごと（別の日の発言を、その日の振り分けに混ぜない）。
+const tk = (phase) => state.date + "|" + phase;
+
+// ---------- 名前・フェーズ ----------
+const memberName = (login) =>
+  state.settings.members?.[login]?.name ||
+  state.boardPeople.get(login)?.name ||
+  login;
+const phaseKeys = () => ["general", ...state.roster, "teacher"];
+const entryOf = (login) => state.day?.entries?.[login];
+const absentSet = () => new Set(state.roster.filter((l) => entryOf(l)?.absent));
+const phaseTitle = (key) => MEMO_TITLES[key] || memberName(key);
+
+function draftOf(login) {
+  const key = state.date + "|" + login;
+  let d = state.drafts.get(key);
+  const e = entryOf(login);
+  if (!d) {
+    d = {
+      login,
+      date: state.date,
+      fields: {
+        yesterday: e?.yesterday ?? "",
+        today: e?.today ?? "",
+        blockers: e?.blockers ?? "",
+      },
+      rev: e?.rev ?? 0,
+      dirty: false,
+      saving: false,
+      problem: null,
+    };
+    state.drafts.set(key, d);
+  } else if (!d.dirty && !d.saving && !d.problem && e && e.rev > d.rev) {
+    // 自分が書いていない間に読み直した新しい内容は、そのまま映す。
+    d.fields = { yesterday: e.yesterday, today: e.today, blockers: e.blockers };
+    d.rev = e.rev;
+  }
+  return d;
+}
+const unsaved = () =>
+  [...state.drafts.values()].some((d) => d.dirty || d.saving || d.problem);
+
+function selectPhase(key, { focus = false } = {}) {
+  if (!phaseKeys().includes(key)) return;
+  state.phase = key;
+  render();
+  if (focus) $(`#phases [data-phase="${CSS.escape(key)}"]`)?.focus();
+  prefetchActivity();
+}
+
+// ---------- 描画 ----------
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v === true) node.setAttribute(k, "");
+    else node.setAttribute(k, v);
+  }
+  for (const c of children.flat())
+    if (c !== null && c !== undefined && c !== false)
+      node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return node;
+}
+
+function render() {
+  renderHead();
+  renderRail();
+  renderStage();
+}
+
+function renderHead() {
+  const input = $("#date");
+  input.value = state.date || "";
+  input.max = state.today ? addDays(state.today, 1) : "";
+  const note = $("#date-note");
+  if (!state.date) note.textContent = "";
+  else
+    note.textContent =
+      `（${weekday(state.date)}）` +
+      (state.date === state.today
+        ? " 今日"
+        : state.date < state.today
+          ? " 過去の日"
+          : " 先の日");
+  $("#date-prev").disabled = !state.dates.some((d) => d < state.date);
+  $("#date-next").disabled = !state.date || state.date >= state.today;
+  $("#voice-toggle").hidden = !state.features.voice;
+  $("#copy-sheet").disabled = !state.day;
+}
+
+function renderRail() {
+  const list = $("#phases");
+  const keys = phaseKeys();
+  const absent = absentSet();
+  const active = document.activeElement?.closest?.("#phases [data-phase]")
+    ?.dataset.phase;
+  list.replaceChildren(
+    ...keys.map((key, i) => {
+      const memo = key in MEMO_TITLES;
+      const entry = memo ? null : entryOf(key);
+      const draft = memo ? null : state.drafts.get(state.date + "|" + key);
+      let badge = "";
+      if (memo) {
+        const n = state.day?.memos?.[key]?.length || 0;
+        badge = n ? `メモ ${n}` : "";
+      } else if (entry?.absent) badge = "欠席";
+      else if (draft?.problem) badge = "要確認";
+      else if (entry && (entry.yesterday || entry.today || entry.blockers))
+        badge = "記入済み";
+      const person = memo ? null : state.boardPeople.get(key);
+      return el(
+        "li",
+        {},
+        el(
+          "button",
+          {
+            type: "button",
+            class:
+              "phase" +
+              (key === state.phase ? " current" : "") +
+              (absent.has(key) ? " absent" : "") +
+              (memo ? " memo-phase" : ""),
+            "data-phase": key,
+            "aria-current": key === state.phase ? "step" : null,
+            onclick: () => selectPhase(key),
+          },
+          el(
+            "span",
+            { class: "phase-no", "aria-hidden": "true" },
+            String(i + 1),
+          ),
+          memo
+            ? el(
+                "span",
+                { class: "phase-icon", "aria-hidden": "true" },
+                key === "general" ? "◎" : "✎",
+              )
+            : person?.avatarUrl
+              ? el("img", {
+                  class: "avatar",
+                  src: person.avatarUrl,
+                  alt: "",
+                  width: 28,
+                  height: 28,
+                })
+              : el(
+                  "span",
+                  { class: "avatar fallback", "aria-hidden": "true" },
+                  memberName(key).slice(0, 1),
+                ),
+          el(
+            "span",
+            { class: "phase-name" },
+            el("span", { class: "name" }, phaseTitle(key)),
+            memo ? null : el("span", { class: "login" }, key),
+          ),
+          badge
+            ? el(
+                "span",
+                { class: "phase-badge " + (badge === "要確認" ? "warn" : "") },
+                badge,
+              )
+            : null,
+        ),
+      );
+    }),
+  );
+  if (active) $(`#phases [data-phase="${CSS.escape(active)}"]`)?.focus();
+}
+
+function renderStage() {
+  const stage = $("#stage");
+  // 書いている欄を作り直さない（入力中のカーソルと IME を保つ）。同じフェーズ・日付なら部分だけ直す。
+  const focused = document.activeElement;
+  const keepKey = `${state.date}|${state.phase}|${state.loading}|${state.loadError}`;
+  if (
+    stage.dataset.key === keepKey &&
+    stage.contains(focused) &&
+    focused.matches("textarea,input")
+  ) {
+    refreshStageParts();
+    return;
+  }
+  stage.dataset.key = keepKey;
+  if (state.loadError) {
+    stage.replaceChildren(
+      el(
+        "div",
+        { class: "empty" },
+        el("h1", { id: "stage-title" }, "読み込めませんでした"),
+        el("p", {}, message(state.loadError)),
+        el(
+          "button",
+          { type: "button", onclick: () => load(state.date) },
+          "読み直す",
+        ),
+      ),
+    );
+    return;
+  }
+  if (!state.day) {
+    stage.replaceChildren(
+      el(
+        "div",
+        { class: "empty", "aria-busy": "true" },
+        el("h1", { id: "stage-title" }, "読み込み中…"),
+      ),
+    );
+    return;
+  }
+  stage.replaceChildren(
+    state.phase in MEMO_TITLES
+      ? memoStage(state.phase)
+      : memberStage(state.phase),
+  );
+}
+
+function refreshStageParts() {
+  // 保存状態・案・文字起こしだけを差し替える（textarea は残す）。
+  const login = state.phase;
+  if (!(login in MEMO_TITLES)) {
+    const d = draftOf(login);
+    const s = $("#stage .save-state");
+    if (s) s.replaceWith(saveState(d));
+    const p = $("#stage .entry-problem");
+    const np = entryProblem(d);
+    if (p) p.replaceWith(np);
+  }
+  const t = $("#stage .transcript");
+  if (t) t.replaceWith(transcriptBox(state.phase));
+  const a = $("#stage .assist");
+  if (a && !(login in MEMO_TITLES)) a.replaceWith(assistBox(login));
+  const pr = $("#stage .proposal-slot");
+  if (pr) pr.replaceWith(proposalBox(state.phase));
+  const pl = $("#stage .plan-links");
+  if (pl && !(login in MEMO_TITLES)) pl.replaceWith(planLinks(login));
+}
+
+function stageHead(title, extra = []) {
+  const keys = phaseKeys();
+  return el(
+    "header",
+    { class: "stage-head" },
+    el(
+      "span",
+      { class: "stage-step" },
+      `${keys.indexOf(state.phase) + 1} / ${keys.length}`,
+    ),
+    el("h1", { id: "stage-title" }, title),
+    ...extra,
+  );
+}
+
+function saveState(d) {
+  const text = d.saving
+    ? "保存中…"
+    : d.dirty
+      ? "未保存"
+      : d.problem
+        ? ""
+        : d.rev
+          ? "保存済み"
+          : "";
+  return el("span", { class: "save-state", "aria-live": "off" }, text);
+}
+
+function entryProblem(d) {
+  if (!d.problem) return el("div", { class: "entry-problem", hidden: true });
+  const p = d.problem;
+  const actions = [];
+  if (p.code === "daily_conflict") {
+    actions.push(
+      el(
+        "button",
+        { type: "button", onclick: () => takeServer(d, p.entry) },
+        "相手の内容にする",
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "primary",
+          onclick: () => overwrite(d, p.entry),
+        },
+        "自分の内容で上書き",
+      ),
+    );
+  } else if (p.ambiguous) {
+    actions.push(
+      el(
+        "button",
+        { type: "button", class: "primary", onclick: () => verify(d) },
+        "読み直して確かめる",
+      ),
+    );
+  } else {
+    actions.push(
+      el(
+        "button",
+        {
+          type: "button",
+          onclick: () => {
+            d.problem = null;
+            d.dirty = true;
+            scheduleSave(d, 0);
+            render();
+          },
+        },
+        "もう一度保存する",
+      ),
+    );
+  }
+  const server = p.entry
+    ? el(
+        "details",
+        { class: "server-copy" },
+        el("summary", {}, "相手の内容を見る"),
+        ...FIELDS.map(([k, label]) =>
+          el("p", {}, el("b", {}, label + "："), p.entry[k] || "（空）"),
+        ),
+      )
+    : null;
+  return el(
+    "div",
+    { class: "entry-problem", role: "alert" },
+    el("p", {}, message(p.code)),
+    server,
+    el("div", { class: "actions" }, ...actions),
+  );
+}
+
+function memberStage(login) {
+  const d = draftOf(login);
+  const entry = entryOf(login);
+  const absent = !!entry?.absent;
+  const head = stageHead(memberName(login), [
+    el("span", { class: "stage-login" }, login),
+    el(
+      "label",
+      { class: "absent-toggle" },
+      el("input", {
+        type: "checkbox",
+        checked: absent,
+        onchange: (e) => setAbsent(login, e.target.checked),
+      }),
+      "欠席",
+    ),
+    saveState(d),
+  ]);
+  if (absent)
+    return el(
+      "div",
+      { class: "stage-inner" },
+      head,
+      el(
+        "div",
+        { class: "empty absent-note" },
+        el(
+          "p",
+          {},
+          `${memberName(login)} さんは欠席です。「次へ」で飛ばします。`,
+        ),
+      ),
+    );
+  const grid = el(
+    "div",
+    { class: "fields" },
+    ...FIELDS.map(([key, label]) =>
+      el(
+        "section",
+        { class: "field field-" + key },
+        el("h2", {}, el("label", { for: "f-" + key }, label)),
+        key === "yesterday" ? planLinks(login) : null,
+        el("textarea", {
+          id: "f-" + key,
+          "data-field": key,
+          spellcheck: "false",
+          placeholder: key === "blockers" ? "なし" : "1 行に 1 つ",
+          oninput: (e) => {
+            d.fields[key] = e.target.value;
+            d.dirty = true;
+            scheduleSave(d);
+            refreshStageParts();
+          },
+          onkeydown: (e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              scheduleSave(d, 0);
+            }
+          },
+        }),
+      ),
+    ),
+  );
+  for (const [key] of FIELDS) $("#f-" + key, grid).value = d.fields[key];
+  return el(
+    "div",
+    { class: "stage-inner" },
+    head,
+    entryProblem(d),
+    grid,
+    proposalBox(login),
+    el("div", { class: "lower" }, assistBox(login), transcriptBox(login)),
+  );
+}
+
+const STATUS = {
+  done: ["✓", "済み"],
+  progress: ["→", "進めた"],
+  not_done: ["×", "できていない"],
+  unknown: ["?", "履歴では確かめられない"],
+};
+function planLinks(login) {
+  const plan = state.previous?.plans?.[login];
+  if (!plan)
+    return el(
+      "div",
+      { class: "plan-links none" },
+      state.previous
+        ? `前日（${shortDate(state.previous.date)}）の「今日やること」はありません`
+        : "前日の記録はありません",
+    );
+  const act = state.activity.get(state.date + "|" + login);
+  const proposal = state.proposals.get(state.date + "|" + login);
+  const links = proposal?.result?.continuity?.length
+    ? proposal.result.continuity
+    : act?.data?.continuity;
+  const lines = links?.length
+    ? links
+    : plan
+        .split("\n")
+        .filter(Boolean)
+        .map((p) => ({ plan: p, status: null }));
+  return el(
+    "div",
+    { class: "plan-links" },
+    el(
+      "h3",
+      {},
+      `前日（${shortDate(state.previous.date)}）に言った「今日やること」`,
+    ),
+    el(
+      "ul",
+      {},
+      ...lines.map((c) => {
+        const [mark, label] = STATUS[c.status] || ["・", ""];
+        return el(
+          "li",
+          { class: "plan " + (c.status || "") },
+          el(
+            "span",
+            { class: "mark", title: label, "aria-label": label || null },
+            mark,
+          ),
+          el("span", { class: "plan-text" }, c.plan),
+          ...(c.evidence || []).map((ev) =>
+            el(
+              "a",
+              {
+                href: ev.url,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                class: "evidence",
+              },
+              `#${ev.number} ${ev.label}`,
+            ),
+          ),
+          c.note ? el("span", { class: "note" }, c.note) : null,
+        );
+      }),
+    ),
+  );
+}
+
+function assistBox(login) {
+  const d = draftOf(login);
+  const act = state.activity.get(state.date + "|" + login);
+  const body = [];
+  if (!state.features.github)
+    body.push(el("p", { class: "muted" }, "GitHub の履歴は読めない設定です。"));
+  else if (!act || act.status === "loading")
+    body.push(
+      el(
+        "p",
+        { class: "muted", "aria-busy": "true" },
+        "GitHub の履歴を読んでいます…",
+      ),
+    );
+  else if (act.status === "error")
+    body.push(
+      el(
+        "p",
+        { class: "muted" },
+        message(act.error),
+        " ",
+        el(
+          "button",
+          {
+            type: "button",
+            class: "link",
+            onclick: () => fetchActivity(login, true),
+          },
+          "読み直す",
+        ),
+      ),
+    );
+  else {
+    const s = act.data.suggestion;
+    const items = act.data.activity.items;
+    body.push(
+      el(
+        "div",
+        { class: "suggest" },
+        ...FIELDS.map(([k, label]) =>
+          el(
+            "div",
+            { class: "suggest-col" },
+            el("h4", {}, label),
+            el("pre", {}, s[k] || "（案なし）"),
+            s[k]
+              ? el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "small",
+                    onclick: () => insertText(d, k, s[k]),
+                  },
+                  d.fields[k] ? "下に足す" : "入れる",
+                )
+              : null,
+          ),
+        ),
+      ),
+      el(
+        "details",
+        { class: "evidence-list" },
+        el(
+          "summary",
+          {},
+          `根拠: ${act.data.since} 以降の GitHub の動き ${items.length + act.data.activity.commits.length} 件`,
+        ),
+        el(
+          "ul",
+          {},
+          ...items.map((i) =>
+            el(
+              "li",
+              {},
+              el(
+                "a",
+                { href: i.url, target: "_blank", rel: "noopener noreferrer" },
+                `${i.kind === "pr" ? "PR " : ""}#${i.number}`,
+              ),
+              ` ${i.title}（${i.label}）`,
+            ),
+          ),
+          ...act.data.activity.commits.map((c) =>
+            el(
+              "li",
+              {},
+              el(
+                "a",
+                { href: c.url, target: "_blank", rel: "noopener noreferrer" },
+                "commit",
+              ),
+              " " + c.message,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+  const busy = state.proposals.get(state.date + "|" + login)?.busy;
+  return el(
+    "section",
+    { class: "assist", "aria-label": "GitHub からの案" },
+    el(
+      "header",
+      {},
+      el("h3", {}, "GitHub からの案"),
+      state.features.ai
+        ? el(
+            "button",
+            {
+              type: "button",
+              disabled: !!busy || act?.status === "loading",
+              onclick: () => runAi(login, "suggest"),
+            },
+            busy === "suggest" ? "AI が下書き中…" : "AI で下書き",
+          )
+        : null,
+    ),
+    ...body,
+  );
+}
+
+function transcriptBox(phase) {
+  const t = state.transcripts.get(tk(phase));
+  const has = !!(t && (t.lines.length || t.partial));
+  const memo = phase in MEMO_TITLES;
+  const actions = [];
+  if (t?.lines.length) {
+    if (memo) {
+      actions.push(
+        el(
+          "button",
+          {
+            type: "button",
+            onclick: () => {
+              setMemoDraft(
+                phase,
+                joinDraft(memoDraftOf(phase), t.lines.join("\n")),
+              );
+              clearTranscript(phase);
+            },
+          },
+          "メモ欄に入れる",
+        ),
+      );
+      if (state.features.ai)
+        actions.push(
+          el(
+            "button",
+            { type: "button", onclick: () => runAi(phase, "memo") },
+            "AI で整えてメモ欄へ",
+          ),
+        );
+    } else {
+      if (state.features.ai)
+        actions.push(
+          el(
+            "button",
+            {
+              type: "button",
+              class: "primary",
+              onclick: () => runAi(phase, "sort"),
+            },
+            "AI で 3 つに振り分け",
+          ),
+        );
+      for (const [k, label] of FIELDS)
+        actions.push(
+          el(
+            "button",
+            {
+              type: "button",
+              class: "small",
+              onclick: () => {
+                insertText(draftOf(phase), k, t.lines.join("\n"));
+                clearTranscript(phase);
+              },
+            },
+            `「${label}」へ`,
+          ),
+        );
+    }
+    actions.push(
+      el(
+        "button",
+        {
+          type: "button",
+          class: "small quiet",
+          onclick: () => clearTranscript(phase),
+        },
+        "消す",
+      ),
+    );
+  }
+  if (!state.features.voice && !has)
+    return el("section", { class: "transcript", hidden: true });
+  return el(
+    "section",
+    { class: "transcript", "aria-label": "文字起こし" },
+    el(
+      "header",
+      {},
+      el("h3", {}, "文字起こし"),
+      el(
+        "span",
+        { class: "muted" },
+        voice.active
+          ? voice.phaseLock
+            ? ""
+            : "話すとここに出ます"
+          : "音声入力は止まっています",
+      ),
+    ),
+    el(
+      "div",
+      { class: "transcript-text", "aria-live": "off" },
+      ...(t?.lines || []).map((l) => el("p", {}, l)),
+      t?.partial ? el("p", { class: "partial" }, t.partial) : null,
+      !has ? el("p", { class: "muted" }, "（まだありません）") : null,
+    ),
+    actions.length ? el("div", { class: "actions" }, ...actions) : null,
+  );
+}
+
+function proposalBox(phase) {
+  const p = state.proposals.get(state.date + "|" + phase);
+  if (!p?.result || phase in MEMO_TITLES)
+    return el("div", { class: "proposal-slot", hidden: true });
+  const d = draftOf(phase);
+  const r = p.result;
+  return el(
+    "section",
+    { class: "proposal-slot proposal", "aria-label": "AI の案" },
+    el(
+      "header",
+      {},
+      el(
+        "h3",
+        {},
+        p.mode === "sort" ? "AI が発言を振り分けた案" : "AI の下書き",
+      ),
+      el(
+        "span",
+        { class: "muted" },
+        "確かめてから入れてください。入れるまで保存されません。",
+      ),
+    ),
+    el(
+      "div",
+      { class: "suggest" },
+      ...FIELDS.map(([k, label]) =>
+        el(
+          "div",
+          { class: "suggest-col" },
+          el("h4", {}, label),
+          el("pre", {}, r[k] || "（なし）"),
+        ),
+      ),
+    ),
+    el(
+      "div",
+      { class: "actions" },
+      el(
+        "button",
+        {
+          type: "button",
+          class: "primary",
+          onclick: () => {
+            for (const [k] of FIELDS) d.fields[k] = r[k] || "";
+            afterInsert(d);
+            dropProposal(phase);
+          },
+        },
+        "この内容で置き換える",
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          onclick: () => {
+            for (const [k] of FIELDS)
+              if (r[k]) d.fields[k] = joinDraft(d.fields[k], r[k]);
+            afterInsert(d);
+            dropProposal(phase);
+          },
+        },
+        "下に足す",
+      ),
+      el(
+        "button",
+        { type: "button", class: "quiet", onclick: () => dropProposal(phase) },
+        "捨てる",
+      ),
+    ),
+  );
+}
+
+function memoStage(phase) {
+  const memos = state.day.memos?.[phase] || [];
+  const list = el(
+    "ol",
+    { class: "memos" },
+    ...memos.map((m) => memoItem(phase, m)),
+  );
+  if (!memos.length)
+    list.append(
+      el("li", { class: "muted empty-memo" }, "まだメモはありません。"),
+    );
+  const input = el("textarea", {
+    id: "memo-input",
+    rows: 4,
+    placeholder:
+      phase === "teacher"
+        ? "講評の要点（Ctrl/⌘+Enter で追加）"
+        : "連絡・共有事項（Ctrl/⌘+Enter で追加）",
+    oninput: (e) =>
+      state.memoDraft.set(state.date + "|" + phase, e.target.value),
+    onkeydown: (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        addMemo(phase);
+      }
+    },
+  });
+  input.value = memoDraftOf(phase);
+  return el(
+    "div",
+    { class: "stage-inner memo-stage" },
+    stageHead(MEMO_TITLES[phase]),
+    list,
+    el(
+      "form",
+      {
+        class: "memo-form",
+        onsubmit: (e) => {
+          e.preventDefault();
+          addMemo(phase);
+        },
+      },
+      el("label", { for: "memo-input", class: "sr" }, "メモ"),
+      input,
+      el("button", { type: "submit", class: "primary" }, "追加"),
+    ),
+    transcriptBox(phase),
+  );
+}
+const memoDraftOf = (phase) =>
+  state.memoDraft.get(state.date + "|" + phase) || "";
+function setMemoDraft(phase, text) {
+  state.memoDraft.set(state.date + "|" + phase, text);
+  const input = $("#memo-input");
+  if (input) input.value = text;
+}
+
+function memoItem(phase, m) {
+  const time = new Date(m.at).toLocaleTimeString("ja-JP", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Tokyo",
+  });
+  const li = el(
+    "li",
+    { class: "memo", "data-memo": m.id },
+    el("span", { class: "memo-time" }, time),
+    el("p", { class: "memo-text" }, m.text),
+    el(
+      "span",
+      { class: "memo-actions" },
+      el(
+        "button",
+        {
+          type: "button",
+          class: "small quiet",
+          onclick: () => editMemo(phase, m, li),
+        },
+        "直す",
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "small quiet",
+          onclick: () => removeMemo(phase, m),
+        },
+        "消す",
+      ),
+    ),
+  );
+  return li;
+}
+
+// ---------- 保存 ----------
+function scheduleSave(d, delay = 1200) {
+  if (d.problem) return; // 競合・結果不明の間は自動で送らない（人が選ぶ）。
+  clearTimeout(d.timer);
+  d.timer = setTimeout(() => save(d), delay);
+}
+async function save(d, { overwriteRev } = {}) {
+  if (d.saving || d.problem || (!d.dirty && overwriteRev === undefined)) return;
+  d.saving = true;
+  d.dirty = false;
+  const sent = { ...d.fields };
+  render();
+  const r = await api("api/daily", {
+    method: "POST",
+    body: {
+      requestId: requestId(),
+      op: "entry",
+      date: d.date,
+      login: d.login,
+      rev: overwriteRev ?? d.rev,
+      fields: sent,
+    },
+  });
+  d.saving = false;
+  if (r.ok) {
+    d.rev = r.data.entry.rev;
+    if (state.day?.date === d.date) state.day.entries[d.login] = r.data.entry;
+    // 送った後に書き足していたら、続けて送る。
+    if (FIELDS.some(([k]) => d.fields[k] !== sent[k])) {
+      d.dirty = true;
+      scheduleSave(d);
+    }
+  } else {
+    d.dirty = true;
+    d.problem = {
+      code: r.data.error || "service_unavailable",
+      entry: r.data.entry || null,
+      ambiguous: !!r.data.ambiguous || r.status === 0 || r.status >= 500,
+    };
+  }
+  render();
+}
+function takeServer(d, entry) {
+  d.fields = {
+    yesterday: entry?.yesterday || "",
+    today: entry?.today || "",
+    blockers: entry?.blockers || "",
+  };
+  d.rev = entry?.rev || 0;
+  d.dirty = false;
+  d.problem = null;
+  if (entry && state.day?.date === d.date) state.day.entries[d.login] = entry;
+  rerenderStage();
+}
+function overwrite(d, entry) {
+  d.problem = null;
+  d.rev = entry?.rev ?? 0;
+  d.dirty = true;
+  save(d);
+}
+async function verify(d) {
+  const r = await api("api/daily?date=" + d.date);
+  if (!r.ok) {
+    toast(message(r.data.error || "service_unavailable"));
+    return;
+  }
+  if (state.date === d.date) {
+    state.day = r.data.day;
+  }
+  const entry = r.data.day.entries[d.login] || null;
+  const same =
+    entry &&
+    FIELDS.every(([k]) => (entry[k] || "") === (d.fields[k] || "").trim());
+  if (same) {
+    d.rev = entry.rev;
+    d.dirty = false;
+    d.problem = null;
+    toast("保存できていました。");
+  } else {
+    d.problem = { code: "daily_conflict", entry, ambiguous: false };
+  }
+  render();
+}
+function rerenderStage() {
+  $("#stage").dataset.key = "";
+  render();
+}
+function insertText(d, key, text) {
+  d.fields[key] = joinDraft(d.fields[key], text);
+  afterInsert(d);
+}
+const joinDraft = (a, b) => (a?.trim() ? a.replace(/\s+$/, "") + "\n" + b : b);
+function afterInsert(d) {
+  d.dirty = true;
+  scheduleSave(d);
+  rerenderStage();
+}
+
+async function setAbsent(login, absent) {
+  const d = draftOf(login);
+  if (d.saving || d.problem) {
+    toast("保存の確認が終わってから切り替えてください。");
+    rerenderStage();
+    return;
+  }
+  d.saving = true;
+  render();
+  const date = state.date;
+  const r = await api("api/daily", {
+    method: "POST",
+    body: {
+      requestId: requestId(),
+      op: "entry",
+      date,
+      login,
+      rev: d.rev,
+      fields: { absent },
+    },
+  });
+  d.saving = false;
+  if (r.ok) {
+    d.rev = r.data.entry.rev;
+    // 返事を待つ間に日付を変えていたら、今の日の画面へは入れない（下書きは日付ごと）。
+    if (state.day?.date === date) state.day.entries[login] = r.data.entry;
+    // 送信中に書き足した分は、ここで改めて予約する。
+    if (d.dirty) scheduleSave(d);
+  } else {
+    d.problem = {
+      code: r.data.error || "service_unavailable",
+      entry: r.data.entry || null,
+      ambiguous: !!r.data.ambiguous || r.status === 0 || r.status >= 500,
+    };
+  }
+  rerenderStage();
+}
+
+async function addMemo(phase) {
+  const text = memoDraftOf(phase).trim();
+  if (!text) return;
+  const date = state.date;
+  const r = await api("api/daily", {
+    method: "POST",
+    body: {
+      requestId: requestId(),
+      op: "memo-add",
+      date,
+      phase,
+      text,
+    },
+  });
+  if (r.ok) {
+    state.memoDraft.delete(date + "|" + phase);
+    if (state.day?.date !== date) return;
+    state.day.memos[phase].push(r.data.memo);
+    rerenderStage();
+    $("#memo-input")?.focus();
+  } else
+    problem(
+      message(r.data.error || "service_unavailable") +
+        (r.data.ambiguous || r.status === 0
+          ? " 一覧を読み直してから、もう一度追加するか決めてください。"
+          : ""),
+      r.data.ambiguous || r.status === 0,
+    );
+}
+function editMemo(phase, m, li) {
+  const area = el("textarea", { rows: 3, "aria-label": "メモを直す" });
+  area.value = m.text;
+  const done = async () => {
+    const text = area.value.trim();
+    if (!text || text === m.text) return rerenderStage();
+    const date = state.date;
+    const r = await api("api/daily", {
+      method: "POST",
+      body: {
+        requestId: requestId(),
+        op: "memo-edit",
+        date,
+        phase,
+        id: m.id,
+        rev: m.rev,
+        text,
+      },
+    });
+    if (r.ok) {
+      if (state.day?.date !== date) return;
+      const list = state.day.memos[phase];
+      list[list.findIndex((x) => x.id === m.id)] = r.data.memo;
+      rerenderStage();
+    } else problem(message(r.data.error || "service_unavailable"), true);
+  };
+  li.replaceChildren(
+    area,
+    el(
+      "span",
+      { class: "memo-actions" },
+      el(
+        "button",
+        { type: "button", class: "small primary", onclick: done },
+        "保存",
+      ),
+      el(
+        "button",
+        { type: "button", class: "small", onclick: rerenderStage },
+        "やめる",
+      ),
+    ),
+  );
+  area.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      done();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      rerenderStage();
+    }
+  });
+  area.focus();
+}
+async function removeMemo(phase, m) {
+  if (!confirm("このメモを消しますか？")) return;
+  const date = state.date;
+  const r = await api("api/daily", {
+    method: "POST",
+    body: {
+      requestId: requestId(),
+      op: "memo-remove",
+      date,
+      phase,
+      id: m.id,
+      rev: m.rev,
+    },
+  });
+  if (r.ok) {
+    if (state.day?.date !== date) return;
+    state.day.memos[phase] = state.day.memos[phase].filter(
+      (x) => x.id !== m.id,
+    );
+    rerenderStage();
+  } else problem(message(r.data.error || "service_unavailable"), true);
+}
+
+// ---------- 案（GitHub・AI） ----------
+function prefetchActivity() {
+  if (!state.features.github || !state.day) return;
+  if (!(state.phase in MEMO_TITLES)) fetchActivity(state.phase);
+  // 次の人の分も先に読んでおく（発表の前に案が出ているように）。
+  const next = stepPhase(phaseKeys(), state.phase, 1, absentSet());
+  if (next && !(next in MEMO_TITLES)) fetchActivity(next);
+}
+async function fetchActivity(login, force = false) {
+  const key = state.date + "|" + login;
+  const cur = state.activity.get(key);
+  if (!force && cur && cur.status !== "error") return;
+  state.activity.set(key, { status: "loading" });
+  if (state.phase === login) refreshStageParts();
+  const params = new URLSearchParams({ login, date: state.date });
+  if (state.previous?.date) params.set("since", state.previous.date);
+  const date = state.date;
+  const r = await api("api/daily/activity?" + params);
+  state.activity.set(
+    date + "|" + login,
+    r.ok
+      ? { status: "ready", data: r.data }
+      : { status: "error", error: r.data.error || "github_unavailable" },
+  );
+  if (state.date === date && state.phase === login) refreshStageParts();
+  else renderRail();
+}
+
+function activityText(login) {
+  const act = state.activity.get(state.date + "|" + login)?.data;
+  if (!act) return "";
+  return [
+    ...act.activity.items.map(
+      (i) =>
+        `${i.kind === "pr" ? "PR " : ""}#${i.number} ${i.title}（${i.label}）`,
+    ),
+    ...act.activity.commits.map((c) => `commit: ${c.message}`),
+    ...act.work.map(
+      (t) => `担当の${t.status}のタスク: #${t.number} ${t.title}`,
+    ),
+    ...act.openPrs.map(
+      (p) =>
+        `開いたままの自分の PR: #${p.number} ${p.title}（${p.createdAt?.slice(0, 10)} から）`,
+    ),
+  ].join("\n");
+}
+
+async function runAi(phase, mode) {
+  const key = state.date + "|" + phase;
+  const prior = state.proposals.get(key) || {};
+  if (prior.busy) return;
+  state.proposals.set(key, { ...prior, busy: mode });
+  refreshStageParts();
+  const t = state.transcripts.get(tk(phase));
+  const body = { mode };
+  if (mode === "memo") {
+    body.phase = phase;
+    body.transcript = t?.lines.join("\n") || "";
+  } else {
+    const d = draftOf(phase);
+    body.name = memberName(phase);
+    body.plan = state.previous?.plans?.[phase] || "";
+    body.activity = activityText(phase);
+    body.draft = FIELDS.map(([k, l]) =>
+      d.fields[k] ? `${l}:\n${d.fields[k]}` : "",
+    )
+      .filter(Boolean)
+      .join("\n");
+    if (mode === "sort") body.transcript = t?.lines.join("\n") || "";
+  }
+  const date = state.date;
+  const r = await api("api/daily/ai", { method: "POST", body });
+  if (!r.ok) {
+    state.proposals.set(key, { ...prior, busy: null });
+    toast(message(r.data.error || "ai_failed"));
+  } else if (mode === "memo") {
+    state.proposals.delete(key);
+    if (state.date === date) {
+      setMemoDraft(phase, joinDraft(memoDraftOf(phase), r.data.result.memo));
+      clearTranscript(phase);
+      toast("整えたメモを入力欄に入れました。確かめて「追加」してください。");
+    }
+  } else {
+    state.proposals.set(key, { mode, result: r.data.result, busy: null });
+    if (mode === "sort") clearTranscript(phase, false);
+  }
+  if (state.date === date) rerenderStage();
+}
+function dropProposal(phase) {
+  state.proposals.delete(state.date + "|" + phase);
+  rerenderStage();
+}
+
+// ---------- 音声 ----------
+const voice = {
+  active: false,
+  ws: null,
+  stream: null,
+  ctx: null,
+  stopTimer: null,
+  phaseLock: false,
+};
+const VOICE_MAX_MS = 30 * 60_000;
+
+function clearTranscript(phase, rerender = true) {
+  state.transcripts.delete(tk(phase));
+  if (rerender) refreshStageParts();
+}
+function transcriptOf(phase) {
+  let t = state.transcripts.get(tk(phase));
+  if (!t) state.transcripts.set(tk(phase), (t = { lines: [], partial: "" }));
+  return t;
+}
+function voiceState(text) {
+  const s = $("#voice-state");
+  s.hidden = !text;
+  s.textContent = text || "";
+}
+async function startVoice() {
+  if (voice.active) return;
+  const button = $("#voice-toggle");
+  button.disabled = true;
+  voiceState("準備中…");
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        channelCount: 1,
+      },
+    });
+  } catch {
+    button.disabled = false;
+    voiceState("");
+    toast(
+      "マイクを使えませんでした。ブラウザのマイクの許可を確かめてください。",
+    );
+    return;
+  }
+  const r = await api("api/daily/voice-token", { method: "POST", body: {} });
+  if (!r.ok) {
+    stream.getTracks().forEach((t) => t.stop());
+    button.disabled = false;
+    voiceState("");
+    toast(message(r.data.error || "voice_unavailable"));
+    return;
+  }
+  const params = new URLSearchParams({ ...r.data.params, token: r.data.token });
+  // 呼び名を語彙として渡し、「〇〇が話します」を聞き取りやすくする（名前は文字起こしと同じ送り先にだけ渡る）。
+  for (const login of state.roster)
+    for (const n of callNames({
+      name: memberName(login),
+      aliases: state.settings.members?.[login]?.aliases,
+    }).slice(0, 3))
+      params.append("keyterms", n);
+  const ws = new WebSocket(
+    "wss://api.elevenlabs.io/v1/speech-to-text/realtime?" + params,
+  );
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  Object.assign(voice, { active: true, ws, stream, ctx });
+  ws.addEventListener("message", (e) => {
+    let m;
+    try {
+      m = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    if (m.message_type === "partial_transcript") {
+      transcriptOf(state.phase).partial = m.text || "";
+      refreshTranscript();
+    } else if (
+      m.message_type === "committed_transcript" ||
+      m.message_type === "committed_transcript_with_timestamps"
+    ) {
+      onCommitted(m.text || "");
+    } else if (/error/i.test(m.message_type || "")) {
+      stopVoice(
+        "音声認識が止まりました。もう一度「音声入力」を押してください。",
+      );
+    }
+  });
+  ws.addEventListener("close", () => {
+    if (voice.ws === ws)
+      stopVoice(
+        "音声認識が切れました。続けるときは「音声入力」を押してください。",
+      );
+  });
+  ws.addEventListener("open", async () => {
+    try {
+      await ctx.audioWorklet.addModule("daily-pcm-worklet.js");
+      const source = ctx.createMediaStreamSource(stream);
+      const node = new AudioWorkletNode(ctx, "pcm16-chunker");
+      node.port.onmessage = (e) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        ws.send(
+          JSON.stringify({
+            message_type: "input_audio_chunk",
+            audio_base_64: base64(e.data),
+            commit: false,
+            sample_rate: 16000,
+          }),
+        );
+      };
+      source.connect(node);
+      button.disabled = false;
+      button.setAttribute("aria-pressed", "true");
+      button.textContent = "音声入力を止める";
+      voiceState("● 聞き取り中");
+      voice.stopTimer = setTimeout(
+        () => stopVoice("30 分たったので音声入力を止めました。"),
+        VOICE_MAX_MS,
+      );
+      refreshStageParts();
+    } catch {
+      stopVoice("音声の準備に失敗しました。");
+    }
+  });
+}
+function base64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function stopVoice(note) {
+  if (!voice.active) return;
+  const { ws, stream, ctx } = voice;
+  Object.assign(voice, { active: false, ws: null, stream: null, ctx: null });
+  clearTimeout(voice.stopTimer);
+  try {
+    ws?.close();
+  } catch {
+    /* 閉じ済み */
+  }
+  stream?.getTracks().forEach((t) => t.stop());
+  ctx?.close().catch(() => {});
+  for (const t of state.transcripts.values()) t.partial = "";
+  const button = $("#voice-toggle");
+  button.disabled = false;
+  button.setAttribute("aria-pressed", "false");
+  button.textContent = "音声入力";
+  voiceState("");
+  if (note) toast(note);
+  refreshStageParts();
+}
+function refreshTranscript() {
+  const t = $("#stage .transcript");
+  if (t) t.replaceWith(transcriptBox(state.phase));
+}
+function onCommitted(text) {
+  const clean = text.trim();
+  const before = state.phase;
+  transcriptOf(before).partial = "";
+  if (!clean) return refreshTranscript();
+  // 「〇〇が話します」で、そのフェーズへ切り替える（人がすぐ戻せるよう、通知に「元に戻す」を出す）。
+  const target = detectPhase(
+    clean,
+    phaseKeys().map((key) => ({
+      key,
+      names:
+        key in MEMO_TITLES
+          ? []
+          : callNames({
+              name: memberName(key),
+              aliases: state.settings.members?.[key]?.aliases,
+              login: key,
+            }),
+    })),
+  );
+  if (target && target !== before) {
+    transcriptOf(target).lines.push(clean);
+    selectPhase(target);
+    toast(`音声で「${phaseTitle(target)}」に切り替えました。`, {
+      label: "元に戻す",
+      run: () => {
+        const t = transcriptOf(target);
+        const i = t.lines.lastIndexOf(clean);
+        if (i >= 0) t.lines.splice(i, 1);
+        transcriptOf(before).lines.push(clean);
+        selectPhase(before);
+      },
+    });
+    return;
+  }
+  transcriptOf(before).lines.push(clean);
+  refreshTranscript();
+}
+
+// ---------- 並び・呼び名 ----------
+let orderDraft = null;
+function openOrder() {
+  orderDraft = state.roster.map((login) => ({
+    login,
+    name: state.settings.members?.[login]?.name || "",
+    aliases: state.settings.members?.[login]?.aliases || "",
+  }));
+  $("#order-form").hidden = false;
+  $("#edit-order").setAttribute("aria-pressed", "true");
+  renderOrder();
+  $("#order-list input")?.focus();
+}
+function closeOrder() {
+  orderDraft = null;
+  $("#order-form").hidden = true;
+  $("#edit-order").setAttribute("aria-pressed", "false");
+}
+function renderOrder() {
+  $("#order-list").replaceChildren(
+    ...orderDraft.map((m, i) =>
+      el(
+        "li",
+        {},
+        el("span", { class: "order-login" }, m.login),
+        el("input", {
+          "aria-label": `${m.login} の呼び名`,
+          placeholder: state.boardPeople.get(m.login)?.name || "呼び名",
+          value: m.name,
+          maxlength: 40,
+          oninput: (e) => (m.name = e.target.value),
+        }),
+        el("input", {
+          "aria-label": `${m.login} の別名`,
+          placeholder: "別名（読点区切り）",
+          value: m.aliases,
+          maxlength: 120,
+          oninput: (e) => (m.aliases = e.target.value),
+        }),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "small",
+            "aria-label": `${m.login} を上へ`,
+            disabled: i === 0,
+            onclick: () => moveOrder(i, -1),
+          },
+          "↑",
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "small",
+            "aria-label": `${m.login} を下へ`,
+            disabled: i === orderDraft.length - 1,
+            onclick: () => moveOrder(i, 1),
+          },
+          "↓",
+        ),
+      ),
+    ),
+  );
+}
+function moveOrder(i, delta) {
+  const [m] = orderDraft.splice(i, 1);
+  orderDraft.splice(i + delta, 0, m);
+  renderOrder();
+  $(
+    `#order-list li:nth-child(${i + delta + 1}) button[aria-label$="${delta < 0 ? "上へ" : "下へ"}"]`,
+  )?.focus();
+}
+async function saveOrder(e) {
+  e.preventDefault();
+  const members = Object.fromEntries(
+    orderDraft.map((m) => [
+      m.login,
+      { name: m.name.trim(), aliases: m.aliases.trim() },
+    ]),
+  );
+  const r = await api("api/daily", {
+    method: "POST",
+    body: {
+      requestId: requestId(),
+      op: "settings",
+      rev: state.settings.rev,
+      order: orderDraft.map((m) => m.login),
+      members,
+    },
+  });
+  if (r.ok) {
+    state.settings = r.data.settings;
+    state.roster = orderDraft.map((m) => m.login);
+    closeOrder();
+    render();
+    toast("並びと呼び名を保存しました。");
+  } else if (r.data.error === "daily_conflict") {
+    state.settings = r.data.settings;
+    toast(
+      "別の画面で並びが変わりました。読み直した並びで、もう一度直してください。",
+    );
+    closeOrder();
+    load(state.date);
+  } else
+    problem(message(r.data.error || "service_unavailable"), !!r.data.ambiguous);
+}
+
+// ---------- 管理簿のコピー ----------
+async function copySheet() {
+  const members = state.roster.map((login) => ({
+    login,
+    name: memberName(login),
+  }));
+  const rows = sheetRows(state.date, members, state.day.entries);
+  const tsv = toTsv(rows);
+  try {
+    if (window.ClipboardItem)
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/plain": new Blob([tsv], { type: "text/plain" }),
+          "text/html": new Blob([toHtmlTable(rows)], { type: "text/html" }),
+        }),
+      ]);
+    else await navigator.clipboard.writeText(tsv);
+    toast(
+      `${rows.length} 人分をコピーしました。管理簿の「日付」の列に貼り付けてください。`,
+    );
+  } catch {
+    toast(
+      "コピーできませんでした。ブラウザのクリップボードの許可を確かめてください。",
+    );
+  }
+}
+
+// ---------- 通知 ----------
+let toastTimer;
+function toast(text, action) {
+  const t = $("#toast");
+  t.replaceChildren(
+    el("span", {}, text),
+    action
+      ? el(
+          "button",
+          {
+            type: "button",
+            onclick: () => {
+              t.hidden = true;
+              action.run();
+            },
+          },
+          action.label,
+        )
+      : null,
+  );
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), action ? 8000 : 5000);
+}
+function problem(text, reload) {
+  const p = $("#problem");
+  p.replaceChildren(
+    el("span", {}, text),
+    reload
+      ? el(
+          "button",
+          {
+            type: "button",
+            onclick: () => {
+              p.hidden = true;
+              load(state.date);
+            },
+          },
+          "読み直す",
+        )
+      : null,
+    el(
+      "button",
+      { type: "button", class: "quiet", onclick: () => (p.hidden = true) },
+      "閉じる",
+    ),
+  );
+  p.hidden = false;
+}
+
+// ---------- 日付 ----------
+function addDays(date, n) {
+  return new Date(Date.parse(date + "T00:00:00Z") + n * 86400_000)
+    .toISOString()
+    .slice(0, 10);
+}
+function goDate(date) {
+  if (!date || date === state.date) return;
+  load(date);
+}
+
+// ---------- 起動 ----------
+$("#date").addEventListener("change", (e) => goDate(e.target.value));
+$("#date-prev").addEventListener("click", () =>
+  goDate([...state.dates].reverse().find((d) => d < state.date)),
+);
+$("#date-next").addEventListener("click", () => {
+  const next = state.dates.find((d) => d > state.date);
+  goDate(
+    next && next <= state.today
+      ? next
+      : state.date < state.today
+        ? state.today
+        : "",
+  );
+});
+$("#date-today").addEventListener("click", () => goDate(state.today));
+$("#phase-next").addEventListener("click", () =>
+  selectPhase(stepPhase(phaseKeys(), state.phase, 1, absentSet())),
+);
+$("#edit-order").addEventListener("click", () =>
+  orderDraft ? closeOrder() : openOrder(),
+);
+$("#order-cancel").addEventListener("click", closeOrder);
+$("#order-form").addEventListener("submit", saveOrder);
+$("#copy-sheet").addEventListener("click", copySheet);
+$("#voice-toggle").addEventListener("click", () =>
+  voice.active ? stopVoice() : startVoice(),
+);
+
+document.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey)
+    return;
+  const t = e.target;
+  if (t.closest?.("textarea,input,select,[contenteditable]")) {
+    if (e.key === "Escape") t.blur();
+    return;
+  }
+  const keys = phaseKeys();
+  if (e.key === "ArrowDown" || e.key === "j" || e.key === "J") {
+    e.preventDefault();
+    selectPhase(stepPhase(keys, state.phase, 1, absentSet()), {
+      focus: !!t.closest?.("#phases"),
+    });
+  } else if (e.key === "ArrowUp" || e.key === "k" || e.key === "K") {
+    e.preventDefault();
+    selectPhase(stepPhase(keys, state.phase, -1, absentSet()), {
+      focus: !!t.closest?.("#phases"),
+    });
+  } else if (/^[1-9]$/.test(e.key) && Number(e.key) <= keys.length) {
+    e.preventDefault();
+    selectPhase(keys[Number(e.key) - 1]);
+  } else if ((e.key === "v" || e.key === "V") && state.features.voice) {
+    e.preventDefault();
+    if (voice.active) stopVoice();
+    else startVoice();
+  }
+});
+window.addEventListener("beforeunload", (e) => {
+  if (
+    unsaved() ||
+    voice.active ||
+    [...state.transcripts.values()].some((t) => t.lines.length)
+  ) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+
+const initial = new URLSearchParams(location.search).get("date");
+load(/^\d{4}-\d{2}-\d{2}$/.test(initial || "") ? initial : "");
+loadBoardPeople();

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="robots" content="noindex,nofollow,noarchive" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Idea Boost — デイリースクラム</title>
+    <link rel="stylesheet" href="daily.css" />
+  </head>
+  <body>
+    <header class="daily-head">
+      <div class="brand">
+        <b>ib<span>・</span></b
+        ><strong>デイリースクラム</strong>
+      </div>
+      <nav class="date-nav" aria-label="日付">
+        <button id="date-prev" type="button" aria-label="前の記録の日">
+          ◀
+        </button>
+        <input id="date" type="date" aria-label="日付" />
+        <button id="date-next" type="button" aria-label="次の記録の日">
+          ▶
+        </button>
+        <button id="date-today" type="button">今日</button>
+        <span id="date-note" class="date-note"></span>
+      </nav>
+      <div class="head-actions">
+        <span id="voice-state" class="voice-state" hidden></span>
+        <button
+          id="voice-toggle"
+          type="button"
+          aria-pressed="false"
+          aria-keyshortcuts="V"
+          hidden
+        >
+          音声入力
+        </button>
+        <button id="copy-sheet" type="button">管理簿の形でコピー</button>
+        <a id="to-board" href="./">作業ボード</a>
+      </div>
+    </header>
+    <main class="daily-main">
+      <nav class="rail" aria-label="進行">
+        <ol id="phases" class="phases"></ol>
+        <div class="rail-foot">
+          <button id="phase-next" type="button" aria-keyshortcuts="ArrowDown J">
+            次へ <kbd>↓</kbd>
+          </button>
+          <button id="edit-order" type="button" aria-pressed="false">
+            並び・呼び名
+          </button>
+        </div>
+        <form id="order-form" class="order-form" hidden>
+          <p class="hint">
+            ↑↓
+            で発表の順を入れ替えます。別名（読点区切り）は、音声で「〇〇が話します」と言ったときの切り替えに使います。
+          </p>
+          <ol id="order-list"></ol>
+          <div class="order-actions">
+            <button type="submit" class="primary">保存</button>
+            <button type="button" id="order-cancel">やめる</button>
+          </div>
+        </form>
+      </nav>
+      <section id="stage" class="stage" aria-labelledby="stage-title"></section>
+    </main>
+    <div id="problem" class="problem" role="alert" hidden></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script type="module" src="daily.js"></script>
+  </body>
+</html>

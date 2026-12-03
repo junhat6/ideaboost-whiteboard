@@ -26,6 +26,11 @@ const allowed = new Map([
   ["/pbi-create.js", "pbi-create.js"],
   ["/meeting.js", "meeting.js"],
   ["/styles.css", "styles.css"],
+  ["/daily", "daily.html"],
+  ["/daily.js", "daily.js"],
+  ["/daily-phrases.js", "daily-phrases.js"],
+  ["/daily-pcm-worklet.js", "daily-pcm-worklet.js"],
+  ["/daily.css", "daily.css"],
 ]);
 // 付箋の棚の見本。本番の Worker は sample を返さない（無効なら 404 で棚を隠す）。
 const sampleNote = (text, i, extra = {}) => ({

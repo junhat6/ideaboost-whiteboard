@@ -1,0 +1,433 @@
+import { test, expect, type Page, type Route } from "@playwright/test";
+
+// デイリースクラムの画面（ADR 028）。API は route で置き換え、実チームのデータは使わない。
+const roster = ["alice", "bob", "carol"];
+type Entry = {
+  yesterday: string;
+  today: string;
+  blockers: string;
+  absent: boolean;
+  rev: number;
+  by: string;
+  at: number;
+};
+function server(
+  page: Page,
+  {
+    features = { ai: false, voice: false, github: true },
+    entries = {} as Record<string, Entry>,
+  } = {},
+) {
+  const day = {
+    date: "2026-12-03",
+    entries: structuredClone(entries),
+    memos: { general: [] as object[], teacher: [] as object[] },
+  };
+  let settings = { rev: 0, order: [] as string[], members: {} as object };
+  const posts: Record<string, unknown>[] = [];
+  const control = { failNext: "" as "" | "conflict" | "unknown" };
+  page.route("**/api/daily?**", (route) => read(route));
+  page.route("**/api/daily", async (route) => {
+    if (route.request().method() === "GET") return read(route);
+    const body = route.request().postDataJSON();
+    posts.push(body);
+    if (control.failNext === "unknown") {
+      control.failNext = "";
+      return route.fulfill({
+        status: 503,
+        json: { ok: false, error: "daily_outcome_unresolved", ambiguous: true },
+      });
+    }
+    if (body.op === "entry") {
+      const cur = day.entries[body.login] ?? {
+        yesterday: "",
+        today: "",
+        blockers: "",
+        absent: false,
+        rev: 0,
+        by: "",
+        at: 0,
+      };
+      if (control.failNext === "conflict") {
+        control.failNext = "";
+        const other = { ...cur, today: "別の画面の内容", rev: cur.rev + 1 };
+        day.entries[body.login] = other;
+        return route.fulfill({
+          status: 409,
+          json: { ok: false, error: "daily_conflict", entry: other },
+        });
+      }
+      if (cur.rev !== body.rev)
+        return route.fulfill({
+          status: 409,
+          json: { ok: false, error: "daily_conflict", entry: cur },
+        });
+      const next = { ...cur, ...body.fields, rev: cur.rev + 1, at: Date.now() };
+      day.entries[body.login] = next;
+      return route.fulfill({ json: { ok: true, entry: next } });
+    }
+    if (body.op === "memo-add") {
+      const memo = {
+        id: "m_test" + posts.length.toString().padStart(8, "0"),
+        text: body.text,
+        rev: 1,
+        by: "member:alice",
+        at: Date.parse("2026-12-03T00:05:00Z"),
+      };
+      day.memos[body.phase as "general"].push(memo);
+      return route.fulfill({ json: { ok: true, memo } });
+    }
+    if (body.op === "settings") {
+      settings = {
+        rev: settings.rev + 1,
+        order: body.order,
+        members: body.members,
+      };
+      return route.fulfill({ json: { ok: true, settings } });
+    }
+    return route.fulfill({ status: 400, json: { ok: false } });
+  });
+  page.route("**/api/daily/activity?**", (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        since: "2026-12-02",
+        activity: {
+          items: [
+            {
+              kind: "pr",
+              number: 12,
+              title: "ログイン画面を直す",
+              url: "https://github.com/engineer-first/idea-boost/pull/12",
+              done: true,
+              label: "マージした",
+              state: "closed",
+            },
+          ],
+          commits: [],
+        },
+        work: [],
+        openPrs: [],
+        continuity: [
+          {
+            plan: "#12 ログイン画面を直す",
+            status: "done",
+            evidence: [
+              {
+                number: 12,
+                url: "https://github.com/engineer-first/idea-boost/pull/12",
+                label: "マージした",
+              },
+            ],
+          },
+          { plan: "発表資料を作る", status: "unknown", evidence: [] },
+        ],
+        suggestion: {
+          yesterday: "PR #12 ログイン画面を直す（マージした）",
+          today: "発表資料を作る（前日の予定の続き）",
+          blockers: "",
+        },
+      },
+    }),
+  );
+  page.route("**/api/board", (route) =>
+    route.fulfill({
+      json: {
+        assigneeOptions: [{ login: "alice", name: "Alice Example" }],
+      },
+    }),
+  );
+  function read(route: Route) {
+    return route.fulfill({
+      json: {
+        ok: true,
+        today: "2026-12-03",
+        roster: settings.order.length ? settings.order : roster,
+        settings,
+        day,
+        previous: {
+          date: "2026-12-02",
+          plans: { alice: "#12 ログイン画面を直す\n発表資料を作る" },
+        },
+        dates: ["2026-12-02", "2026-12-03"],
+        features,
+      },
+    });
+  }
+  return { posts, control, day };
+}
+
+test("8 つのフェーズを左に並べ、キーボードと「次へ」で欠席を飛ばして進む", async ({
+  page,
+}) => {
+  server(page, {
+    entries: {
+      bob: {
+        yesterday: "",
+        today: "",
+        blockers: "",
+        absent: true,
+        rev: 1,
+        by: "",
+        at: 0,
+      },
+    },
+  });
+  await page.goto("/daily");
+  const phases = page.locator("#phases .phase");
+  await expect(phases).toHaveCount(5);
+  await expect(phases.first()).toHaveAttribute("aria-current", "step");
+  await expect(page.locator("#stage-title")).toHaveText("全体の連絡・共有事項");
+  await expect(phases.nth(1)).toContainText("Alice Example");
+  await expect(phases.nth(2)).toContainText("欠席");
+  await page.locator("body").press("ArrowDown");
+  await expect(page.locator("#stage-title")).toHaveText("Alice Example");
+  // bob は欠席なので飛ばす。
+  await page.getByRole("button", { name: /次へ/ }).click();
+  await expect(page.locator("#stage-title")).toHaveText("carol");
+  await page.locator("body").press("k");
+  await expect(page.locator("#stage-title")).toHaveText("Alice Example");
+  await page.locator("body").press("5");
+  await expect(page.locator("#stage-title")).toHaveText("先生からの講評");
+  const box = await page.locator(".rail").boundingBox();
+  const vw = page.viewportSize()!.width;
+  // 右の 7〜8 割が本体。
+  expect(box!.width / vw).toBeLessThan(0.25);
+});
+
+test("記入は少し待って自動で保存し、前日の予定とのつながりと GitHub の案を出す", async ({
+  page,
+}) => {
+  const { posts } = server(page);
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await expect(page.locator(".plan-links li.done")).toContainText(
+    "#12 ログイン画面を直す",
+  );
+  await expect(page.locator(".plan-links li.unknown")).toContainText(
+    "発表資料を作る",
+  );
+  await expect(page.locator(".assist")).toContainText("マージした");
+  await page
+    .locator(".assist .suggest-col")
+    .first()
+    .getByRole("button", { name: "入れる" })
+    .click();
+  await expect(page.locator("#f-yesterday")).toHaveValue(
+    "PR #12 ログイン画面を直す（マージした）",
+  );
+  await page.locator("#f-today").fill("発表資料の図を作る");
+  await expect(page.locator(".save-state")).toHaveText("保存済み");
+  const last = posts.at(-1)!;
+  expect(last).toMatchObject({
+    op: "entry",
+    login: "alice",
+    date: "2026-12-03",
+    fields: {
+      yesterday: "PR #12 ログイン画面を直す（マージした）",
+      today: "発表資料の図を作る",
+    },
+  });
+  // 繰り返し編集しても rev を進めて続けて保存できる。
+  await page.locator("#f-blockers").fill("レビュー待ち");
+  await expect(page.locator(".save-state")).toHaveText("保存済み");
+  expect(posts.at(-1)).toMatchObject({ rev: (last.rev as number) + 1 });
+});
+
+test("競合と結果不明は自動で送り直さず、人に選ばせる", async ({ page }) => {
+  const { posts, control } = server(page);
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="carol"]').click();
+  control.failNext = "conflict";
+  await page.locator("#f-today").fill("自分の内容");
+  await expect(page.locator(".entry-problem")).toContainText(
+    "別の画面で同じ欄が書き換えられました",
+  );
+  const sent = posts.length;
+  await page.locator("#f-today").fill("自分の内容を続けて書く");
+  await page.waitForTimeout(1600);
+  expect(posts.length).toBe(sent);
+  await page.getByRole("button", { name: "自分の内容で上書き" }).click();
+  await expect(page.locator(".save-state")).toHaveText("保存済み");
+  expect(posts.at(-1)).toMatchObject({
+    rev: 1,
+    fields: { today: "自分の内容を続けて書く" },
+  });
+
+  control.failNext = "unknown";
+  await page.locator("#f-blockers").fill("結果不明になる");
+  await expect(page.locator(".entry-problem")).toContainText(
+    "保存できたか分かりません",
+  );
+  const after = posts.length;
+  await page.waitForTimeout(1600);
+  expect(posts.length).toBe(after);
+  await page.getByRole("button", { name: "読み直して確かめる" }).click();
+  await expect(page.locator(".entry-problem")).toContainText(
+    "別の画面で同じ欄が書き換えられました",
+  );
+  await page.getByRole("button", { name: "相手の内容にする" }).click();
+  await expect(page.locator("#f-blockers")).toHaveValue("");
+});
+
+test("欠席を付けると記入欄を閉じ、管理簿の形で 1 日分をコピーできる", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  server(page, {
+    entries: {
+      alice: {
+        yesterday: "PR #12 を出した",
+        today: "発表資料\n図を作る",
+        blockers: "",
+        absent: false,
+        rev: 2,
+        by: "",
+        at: 0,
+      },
+    },
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="bob"]').click();
+  await page.getByLabel("欠席").check();
+  await expect(page.locator(".absent-note")).toBeVisible();
+  await expect(page.locator('#phases [data-phase="bob"]')).toContainText(
+    "欠席",
+  );
+  await page.getByRole("button", { name: "管理簿の形でコピー" }).click();
+  await expect(page.locator("#toast")).toContainText("3 人分をコピーしました");
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text.split("\n")[0]).toBe(
+    '2026/12/03\tAlice Example\t出席\tPR #12 を出した\t"発表資料',
+  );
+  expect(text).toContain("2026/12/03\tbob\t欠席\t\t\t");
+});
+
+test("全体連絡と先生の講評はメモを積み重ね、並びと呼び名を保存できる", async ({
+  page,
+}) => {
+  const { posts } = server(page);
+  await page.goto("/daily");
+  await page.locator("#memo-input").fill("12/10 は休講");
+  await page.locator("#memo-input").press("Control+Enter");
+  await expect(page.locator(".memo-text")).toHaveText("12/10 は休講");
+  await page.locator("#memo-input").fill("発表は 3 分");
+  await page.getByRole("button", { name: "追加" }).click();
+  await expect(page.locator(".memo-text")).toHaveCount(2);
+  expect(posts.filter((p) => p.op === "memo-add")).toHaveLength(2);
+
+  await page.getByRole("button", { name: "並び・呼び名" }).click();
+  await page.getByLabel("carol の呼び名").fill("キャロル");
+  await page.getByRole("button", { name: "carol を上へ" }).click();
+  await page.getByRole("button", { name: "carol を上へ" }).click();
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#phases .phase").nth(1)).toContainText("キャロル");
+  expect(posts.at(-1)).toMatchObject({
+    op: "settings",
+    order: ["carol", "alice", "bob"],
+  });
+});
+
+test("音声と AI はキーが無ければ出さない。キーがあればボタンを出す", async ({
+  page,
+}) => {
+  server(page);
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await expect(page.locator("#voice-toggle")).toBeHidden();
+  await expect(page.getByRole("button", { name: "AI で下書き" })).toHaveCount(
+    0,
+  );
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  server(page, { features: { ai: true, voice: true, github: true } });
+  await page.reload();
+  await page.locator('#phases [data-phase="alice"]').click();
+  await expect(page.locator("#voice-toggle")).toBeVisible();
+  await expect(page.getByRole("button", { name: "AI で下書き" })).toBeVisible();
+});
+
+test("公開モード・未ログインで API が使えないときは理由を示す", async ({
+  page,
+}) => {
+  await page.route("**/api/daily**", (route) =>
+    route.fulfill({ status: 404, json: { ok: false, error: "not_found" } }),
+  );
+  await page.route("**/api/board", (route) =>
+    route.fulfill({ status: 404, json: {} }),
+  );
+  await page.goto("/daily");
+  await expect(page.locator("#stage")).toContainText(
+    "ログインが必要なチームモードでだけ使えます",
+  );
+});
+
+test("返事を待つ間に日付を変えても、前の日の保存結果を今の日の画面に入れない", async ({
+  page,
+}) => {
+  const days: Record<
+    string,
+    { date: string; entries: Record<string, unknown>; memos: object }
+  > = {
+    "2026-12-02": {
+      date: "2026-12-02",
+      entries: {},
+      memos: { general: [], teacher: [] },
+    },
+    "2026-12-03": {
+      date: "2026-12-03",
+      entries: {},
+      memos: { general: [], teacher: [] },
+    },
+  };
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/board", (route) =>
+    route.fulfill({ json: { assigneeOptions: [] } }),
+  );
+  await page.route(/\/api\/daily(\?.*)?$/, async (route) => {
+    const req = route.request();
+    if (req.method() === "GET") {
+      const date = new URL(req.url()).searchParams.get("date") || "2026-12-03";
+      return route.fulfill({
+        json: {
+          ok: true,
+          today: "2026-12-03",
+          roster,
+          settings: { rev: 0, order: [], members: {} },
+          day: days[date],
+          previous: null,
+          dates: ["2026-12-02", "2026-12-03"],
+          features: { ai: false, voice: false, github: false },
+        },
+      });
+    }
+    const body = req.postDataJSON();
+    await held;
+    const entry = {
+      yesterday: "",
+      today: "前の日の内容",
+      blockers: "",
+      absent: true,
+      rev: 1,
+      by: "",
+      at: 0,
+    };
+    days[body.date].entries[body.login] = entry;
+    return route.fulfill({ json: { ok: true, entry } });
+  });
+  await page.goto("/daily?date=2026-12-02");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByLabel("欠席").check();
+  await page.getByRole("button", { name: "今日" }).click();
+  await expect(page.locator("#date-note")).toContainText("今日");
+  release();
+  await page.waitForTimeout(300);
+  await expect(page.locator('#phases [data-phase="alice"]')).not.toContainText(
+    "欠席",
+  );
+  await expect(page.locator("#f-today")).toHaveValue("");
+});
