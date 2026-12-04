@@ -25,6 +25,7 @@ function server(
     entries = {} as Record<string, Entry>,
     shared = undefined as undefined | { day: unknown },
     defaultAliases = {} as Record<string, string>,
+    sheetMembers = [] as { login: string; name: string }[],
     onWrite = undefined as
       undefined | ((body: Record<string, unknown>, result: unknown) => void),
     ai = undefined as
@@ -233,6 +234,7 @@ function server(
         duties,
         features,
         defaultAliases,
+        sheetMembers,
       },
     });
   }
@@ -354,7 +356,7 @@ test("競合と結果不明は自動で送り直さず、人に選ばせる", as
   await expect(page.locator("#f-blockers")).toHaveValue("");
 });
 
-test("欠席を付けると記入欄を閉じ、管理簿の形で 1 日分をコピーできる", async ({
+test("欠席を付けると記入欄を閉じ、管理簿の順と氏名・列の並びで 1 日分をコピーできる", async ({
   page,
   context,
 }) => {
@@ -371,6 +373,11 @@ test("欠席を付けると記入欄を閉じ、管理簿の形で 1 日分を�
         at: 0,
       },
     },
+    // 管理簿の行の順（発表の順とは違う）と氏名。carol は無いので呼び名で後ろに付く。
+    sheetMembers: [
+      { login: "bob", name: "Bob Builder" },
+      { login: "alice", name: "Alice Liddell" },
+    ],
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="bob"]').click();
@@ -381,11 +388,16 @@ test("欠席を付けると記入欄を閉じ、管理簿の形で 1 日分を�
   );
   await page.getByRole("button", { name: "管理簿の形でコピー" }).click();
   await expect(page.locator("#toast")).toContainText("3 人分をコピーしました");
-  const text = await page.evaluate(() => navigator.clipboard.readText());
-  expect(text.split("\n")[0]).toBe(
-    '2026/12/03\tAlice Example\t出席\tPR #12 を出した\t"発表資料',
+  await expect(page.locator("#toast")).toContainText(
+    "1 人は氏名が未設定のため呼び名で入れました",
   );
-  expect(text).toContain("2026/12/03\tbob\t欠席\t\t\t");
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  // A 日付（1 行目だけ）・B 氏名・C 出欠・D 昨日・E/F 空・G 今日・H/I 空・J 困りごと。セルの中に改行を入れない。
+  expect(text.split("\n")).toEqual([
+    "12/03\tBob Builder\t欠席\t\t\t\t\t\t\t",
+    "\tAlice Liddell\t出席\tPR #12 を出した\t\t\t発表資料、図を作る\t\t\t",
+    "\tcarol\t出席\t\t\t\t\t\t\t",
+  ]);
 });
 
 test("次の人へ移ると前の人の行を「いま終わった」で省略せずに出し、1 行ずつ管理簿の形でコピーできる（#314）", async ({
@@ -423,7 +435,7 @@ test("次の人へ移ると前の人の行を「いま終わった」で省略�
   await expect(page.locator("#toast")).toContainText("の行をコピーしました");
   const text = await page.evaluate(() => navigator.clipboard.readText());
   expect(text).toBe(
-    '2026/12/03\tAlice Example\t出席\tPR #12 を出した\t"発表資料\n図を作る\n台本\n練習"\t',
+    "12/03\tAlice Example\t出席\tPR #12 を出した\t\t\t発表資料、図を作る、台本、練習\t\t\t",
   );
   await expect(table.locator("tr.just-done .copy-row")).toHaveText(
     /コピー済み/,

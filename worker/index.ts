@@ -66,6 +66,11 @@ export interface Env extends AuthConfig {
    * 読むときに defaultAliases として別に返し、画面は別名を保存していない人の呼び名の照合にだけ使う（保存しない）。
    */
   DAILY_MEMBER_ALIASES?: string;
+  /**
+   * 学校の DS 管理簿の行の順と氏名（secret。JSON で [{"login": "...", "name": "氏名"}, …] を管理簿の順に）。
+   * 実名なのでリポジトリ・DO に置かない。日の記録を読むときに sheetMembers として返し、画面は「管理簿の形でコピー」にだけ使う。
+   */
+  DAILY_SHEET_MEMBERS?: string;
   /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
   GEMINI_API_KEY?: string;
   /** ElevenLabs の API キー（secret）。Worker の外へ出さず、音声認識の一時トークンだけを発行する。無ければ音声は閉じる。 */
@@ -100,6 +105,32 @@ export function dailyDefaultAliases(env: Env, roster: string[]) {
     const v = (raw as Record<string, unknown>)[login];
     if (typeof v === "string" && v.trim() && [...v].length <= 120)
       out[login] = v.trim();
+  }
+  return out;
+}
+
+/** 管理簿の順と氏名を、名簿の人・重複なし・氏名 40 字までに絞って読む。読めなければ空（画面は呼び名で入れる）。 */
+export function dailySheetMembers(env: Env, roster: string[]) {
+  const out: { login: string; name: string }[] = [];
+  if (!env.DAILY_SHEET_MEMBERS) return out;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(env.DAILY_SHEET_MEMBERS);
+  } catch {
+    return out;
+  }
+  if (!Array.isArray(raw)) return out;
+  const seen = new Set<string>();
+  for (const m of raw) {
+    if (!m || typeof m !== "object") continue;
+    const { login, name } = m as Record<string, unknown>;
+    if (typeof login !== "string" || typeof name !== "string") continue;
+    const l = login.trim().toLowerCase();
+    const n = name.trim();
+    if (!roster.includes(l) || seen.has(l) || !n || [...n].length > 40)
+      continue;
+    seen.add(l);
+    out.push({ login: l, name: n });
   }
   return out;
 }
@@ -911,6 +942,9 @@ export function createWorker(
           const data = (await response.json()) as Record<string, unknown>;
           // 既定の別名は settings に混ぜず別に返す（画面は呼び名の照合にだけ使い、保存しない。DO に実名を書かない）。
           data.defaultAliases = dailyDefaultAliases(env, dailyRoster(env));
+          // 管理簿の順と氏名（secret）も同じく別に返す。日の記録を読むときだけ（view=plans などには付けない）。
+          if (!new URL(request.url).searchParams.has("view"))
+            data.sheetMembers = dailySheetMembers(env, dailyRoster(env));
           return secure(
             Response.json({ ...data, features: dailyFeatures(env) }),
           );
