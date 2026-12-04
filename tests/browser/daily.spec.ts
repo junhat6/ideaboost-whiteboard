@@ -454,6 +454,71 @@ test("欠席を付けると記入欄を閉じ、管理簿の順と氏名・列�
   ]);
 });
 
+test("管理簿へのコピーは、番を終えた人の長いセルだけを先に作った短い文で出し、昨日・今日・困りごとを 3 列の結合で貼れる表にする（#324）", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const { aiCalls } = server(page, {
+    features: { ai: true, voice: false, github: false },
+    entries: {
+      alice: {
+        yesterday: "PR #12 を出した",
+        today:
+          "発表資料の構成を決める\n図を 3 枚作る\n台本を書く\n通しで練習する",
+        blockers: "",
+        absent: false,
+        rev: 2,
+        by: "",
+        at: 0,
+      },
+    },
+    ai: (body) =>
+      body.mode === "sheet"
+        ? {
+            json: {
+              ok: true,
+              mode: "sheet",
+              result: {
+                yesterday: "",
+                today: "発表資料と図 3 枚、練習",
+                blockers: "",
+              },
+            },
+          }
+        : undefined,
+  });
+  await page.goto("/daily");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.locator('#phases [data-phase="bob"]').click();
+  // 番を終えた人の分を、コピーを押す前に作っておく。短くする必要のある欄（30 字を超える）だけを送る。
+  await expect
+    .poll(() => aiCalls.filter((c) => c.mode === "sheet").length)
+    .toBe(1);
+  const sent = aiCalls.find((c) => c.mode === "sheet")!;
+  expect(sent.yesterday).toBe("");
+  expect(sent.today).toContain("通しで練習する");
+  await page
+    .locator("tr.just-done")
+    .getByRole("button", { name: /コピー.*の行を管理簿の形で/ })
+    .click();
+  await expect(page.locator("#toast")).toContainText("の行をコピーしました");
+  const { text, html } = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return {
+      text: await (await item.getType("text/plain")).text(),
+      html: await (await item.getType("text/html")).text(),
+    };
+  });
+  expect(text).toBe(
+    "12/03\tAlice Example\t出席\tPR #12 を出した\t\t\t発表資料と図 3 枚、練習\t\t\t",
+  );
+  expect(html.match(/colspan="3"/g)).toHaveLength(3);
+  // 画面の欄は細かいまま。
+  await page.locator('#phases [data-phase="alice"]').click();
+  await expect(page.locator("#f-today")).toHaveValue(/通しで練習する/);
+});
+
 test("次の人へ移ると前の人の行を「いま終わった」で省略せずに出し、1 行ずつ管理簿の形でコピーできる（#314）", async ({
   page,
   context,

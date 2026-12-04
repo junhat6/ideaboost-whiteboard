@@ -361,9 +361,18 @@ const TIDY_SCHEMA = {
 const SHEET_SCHEMA = {
   type: "object",
   properties: {
-    yesterday: { type: "string", description: "昨日したこと。1〜3 行" },
-    today: { type: "string", description: "今日すること。1〜3 行" },
-    blockers: { type: "string", description: "困っていること。無ければ空文字" },
+    yesterday: {
+      type: "string",
+      description: "昨日したこと。1〜2 句、30 字前後まで",
+    },
+    today: {
+      type: "string",
+      description: "今日すること。1〜2 句、30 字前後まで",
+    },
+    blockers: {
+      type: "string",
+      description: "困っていること。1〜2 句、30 字前後まで。無ければ空文字",
+    },
   },
   required: ["yesterday", "today", "blockers"],
 };
@@ -763,7 +772,8 @@ export function createDailyHandler({
             block("yesterday", d.yesterday),
             block("today", d.today),
             block("blockers", d.blockers),
-            "これはデイリースクラムでこのメンバーが話した内容の記入（音声の文字起こしを含む）です。学校の DS 管理簿の「昨日したこと」「今日すること」「困っていること」の欄にそのまま貼れるよう、それぞれ 1〜3 行の短く分かりやすい文にまとめてください。言い直し・相づち・前置き（「昨日やったことは」など）は除きます。書かれていないことは足しません。困っていることが無ければ空文字にします。",
+            // #324: 管理簿の 1 セルは人が 1 句（10〜20 字）で書いてきた。画面の欄は細かいまま、コピーのときだけこの粒度にする。
+            "これはデイリースクラムでこのメンバーが話した内容の記入です。学校の DS 管理簿の「昨日したこと」「今日すること」「困っていること」の 1 セルに貼るため、それぞれ 1〜2 句、30 字前後までの 1 行に縮めてください（例:「youtube動画自動化」「DMMに連絡」「API の設計、レビュー依頼」）。主な項目を残し、細かい補足・括弧の中身・Issue 番号は省いてかまいません。残す数字・英字・人名・サービス名などの固有名詞は、記入にある表記のまま変えずに使います。書かれていないことは足しません。空の欄は空文字にします。",
           ].join("\n\n"),
         });
         result = {

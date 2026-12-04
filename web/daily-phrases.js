@@ -171,22 +171,55 @@ const html = (s) =>
     /[&<>"]/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
   );
-/** 同じ行の HTML の表。セル内の改行は <br> にして、貼り付け先で 1 セルに収める。 */
-export function toHtmlTable(rows) {
+/**
+ * 管理簿のセルと同じ書式（黒の細い罫線・Arial・下揃え）。スプレッドシートは HTML を貼ると貼り先の書式を
+ * HTML の書式で置き換える（何も書かないと罫線とフォントが消える）ので、管理簿の書式をそのまま書いて渡す。
+ * 色・背景・太字・文字の大きさは書かない（管理簿の既定のまま）。
+ */
+const SHEET_TD =
+  'style="border:1px solid #000000;font-family:Arial;vertical-align:bottom"';
+/**
+ * 管理簿に貼る HTML の表。管理簿の各行は D:F・G:I・J:L が横に結合されているので、昨日・今日・困りごとは
+ * colspan="3" にする。タブ区切りの文字や colspan の無い表を貼ると、スプレッドシートは貼り先の結合を外す。
+ * rows は sheetRows の 10 列（E/F・H/I は空）。12 列（A〜L）の 9 セルにする。
+ */
+export function toSheetHtml(rows) {
+  const td = (c, span) =>
+    `<td ${SHEET_TD}${span ? ' colspan="3"' : ""}>${html(c).replaceAll("\n", "<br>")}</td>`;
   return (
     "<table>" +
     rows
       .map(
         (r) =>
           "<tr>" +
-          r
-            .map((c) => `<td>${html(c).replaceAll("\n", "<br>")}</td>`)
-            .join("") +
+          [
+            td(r[0]),
+            td(r[1]),
+            td(r[2]),
+            td(r[3], 1),
+            td(r[6], 1),
+            td(r[9], 1),
+          ].join("") +
           "</tr>",
       )
       .join("") +
     "</table>"
   );
+}
+
+/**
+ * 管理簿用に短くした文（#324）を、そのまま使ってよいか。数字・英字の語（Issue 番号・固有名詞・製品名など）は
+ * 元の記入にあるものだけを許す（AI が数字や名前を変えたら使わない）。長すぎるもの・空も使わない。
+ */
+export const SHEET_SHORT_MAX = 40;
+export function sheetShortOk(short, original) {
+  const s = sheetCell(short);
+  if (!s || [...s].length > SHEET_SHORT_MAX) return false;
+  const norm = (t) => t.normalize("NFKC").toLowerCase();
+  const src = norm(String(original ?? ""));
+  const tokens =
+    norm(s).match(/[0-9]+(?:[.,:/][0-9]+)*|[a-z][a-z0-9_.+-]*/g) || [];
+  return tokens.every((t) => src.includes(t.replace(/[.+-]+$/, "")));
 }
 
 /** 「次へ」で進む先。欠席の人は飛ばす。端なら同じ位置。 */

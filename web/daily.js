@@ -6,7 +6,9 @@ import {
   sheetRows,
   sheetOrder,
   toTsv,
-  toHtmlTable,
+  toSheetHtml,
+  sheetCell,
+  sheetShortOk,
   stepPhase,
   routeSegments,
   stripFillers,
@@ -112,6 +114,7 @@ const state = {
   tidy: new Map(), // `${date}|${login}` → 発言を整える処理の状態 {running, error, doneLines, lastAt, timer, again}
   justDone: "", // 番を終えたばかりの人（#314、表でその行を省略せずに出す）
   copied: new Map(), // `${date}|${login}` → その画面で管理簿の形にコピーした 1 行（#314、保存しない）
+  sheetShort: new Map(), // `${date}|${login}` → 管理簿用に短くした文 {basis, cells, failed, timer}（#324、保存しない）
   route: "prefix", // 音声の振り分け: prefix（前置き）・focus（選んだ欄）
   loading: true,
   loadError: "",
@@ -895,14 +898,77 @@ function shownEntry(login) {
 const sheetMembers = () =>
   sheetOrder(state.roster, state.sheetMembers, memberName);
 // その人の 1 行。日付は管理簿でその日の 1 行目の人にだけ入るので、全員の並びの中で作ってから取り出す。
-const sheetRowOf = (login) => {
+// short のときは、先に作っておいた管理簿用の短い文（#324）があればそれで出す。
+const sheetRowOf = (login, short = false) => {
   const members = sheetMembers();
   const i = members.findIndex((m) => m.login === login);
   const entries = Object.fromEntries(
     members.map((m) => [m.login, shownEntry(m.login)]),
   );
+  if (short) entries[login] = shortened(login, entries[login]);
   return [sheetRows(state.date, members, entries)[i]];
 };
+
+// ---------- 管理簿用の短い文（#324） ----------
+// 画面の欄は細かいまま残し、コピーのときだけ 1 セルを管理簿の粒度（1〜2 句、30 字前後）にする。
+// クリックの直後にクリップボードへ書けるよう（クリップボードはクリックから時間が空くと書けない）、
+// 番を終えて整えが済んだ人の分を先に作っておく。作れていない・内容が変わった・AI が使えないときは
+// 今までどおり「、」つなぎで出す。
+const SHEET_SHORT_LEN = 30; // これ以下のセルは短くしない（言い換えで数字や名前を変える機会を作らない）
+const SHEET_SHORT_DELAY_MS = 1500; // 欄を直している間は呼ばない
+const shortBasis = (e) =>
+  JSON.stringify(FIELDS.map(([k]) => (e[k] || "").trim()));
+const tooLong = (text) => [...sheetCell(text)].length > SHEET_SHORT_LEN;
+function shortened(login, e) {
+  if (!e || e.absent) return e;
+  const s = state.sheetShort.get(state.date + "|" + login);
+  if (!s?.cells || s.basis !== shortBasis(e)) return e;
+  return { ...e, ...s.cells };
+}
+function prepareSheetShort(login) {
+  // 進行している画面だけが作る（見ているだけの画面から同じ呼び出しを重ねない）。
+  if (!state.features.ai || state.date !== state.today || otherHost()) return;
+  if (login === state.phase || tidyPending(login)) return;
+  const e = shownEntry(login);
+  if (e.absent || !FIELDS.some(([k]) => tooLong(e[k]))) return;
+  const key = state.date + "|" + login;
+  const basis = shortBasis(e);
+  const prev = state.sheetShort.get(key);
+  // 同じ内容なら作り直さない（作った・作っている・失敗したのどれでも）。
+  if (prev?.basis === basis) return;
+  clearTimeout(prev?.timer);
+  const s = { basis };
+  s.timer = setTimeout(
+    () => makeSheetShort(key, login, s, e),
+    SHEET_SHORT_DELAY_MS,
+  );
+  state.sheetShort.set(key, s);
+}
+async function makeSheetShort(key, login, s, e) {
+  if (state.sheetShort.get(key) !== s) return;
+  const r = await api("api/daily/ai", {
+    method: "POST",
+    body: {
+      mode: "sheet",
+      name: memberName(login),
+      ...Object.fromEntries(
+        FIELDS.map(([k]) => [k, tooLong(e[k]) ? e[k] : ""]),
+      ),
+    },
+  });
+  if (state.sheetShort.get(key) !== s) return;
+  if (!r.ok) {
+    s.failed = true;
+    return;
+  }
+  // 長いセルだけ差し替える。数字・英字の語が元に無い、長すぎる、空のときは元の文のまま。
+  s.cells = Object.fromEntries(
+    FIELDS.map(([k]) => {
+      const out = r.data.result?.[k] || "";
+      return [k, tooLong(e[k]) && sheetShortOk(out, e[k]) ? out : e[k]];
+    }),
+  );
+}
 // 番を終えた人の最後の整えが、まだ済んでいない（待っている・走っている）。
 function tidyPending(login) {
   if (!state.features.ai || state.date !== state.today) return false;
@@ -913,6 +979,7 @@ function tidyPending(login) {
   return (state.transcripts.get(key)?.lines.length || 0) > (t?.doneLines || 0);
 }
 function copyButton(login) {
+  prepareSheetShort(login);
   const key = state.date + "|" + login;
   const was = state.copied.get(key);
   const now = toTsv(sheetRowOf(login));
@@ -938,12 +1005,12 @@ function copyButton(login) {
   );
 }
 async function copyRow(login) {
-  const rows = sheetRowOf(login);
-  if (!(await writeSheet(rows)))
+  if (!(await writeSheet(sheetRowOf(login, true))))
     return toast(
       "コピーできませんでした。ブラウザのクリップボードの許可を確かめてください。",
     );
-  state.copied.set(state.date + "|" + login, toTsv(rows));
+  // 「コピー済み」の判定は画面の内容で比べる（短い文が後から届いても「変わりました」にしない）。
+  state.copied.set(state.date + "|" + login, toTsv(sheetRowOf(login)));
   refreshTable();
   toast(
     `${memberName(login)} の行をコピーしました。管理簿のその人の行に貼り付けてください。`,
@@ -3523,6 +3590,10 @@ function forgetDay(date) {
     clearTimeout(state.drafts.get(key).timer);
     state.drafts.delete(key);
   }
+  for (const key of [...state.sheetShort.keys()].filter(mine)) {
+    clearTimeout(state.sheetShort.get(key).timer);
+    state.sheetShort.delete(key);
+  }
   for (const key of [...state.tidy.keys()].filter(mine)) {
     clearTimeout(state.tidy.get(key).timer);
     state.tidy.delete(key);
@@ -3537,7 +3608,13 @@ function forgetDay(date) {
 
 async function copySheet() {
   const members = sheetMembers();
-  const rows = sheetRows(state.date, members, state.day.entries);
+  const entries = Object.fromEntries(
+    members.map((m) => [
+      m.login,
+      shortened(m.login, state.day.entries[m.login]),
+    ]),
+  );
+  const rows = sheetRows(state.date, members, entries);
   if (!(await writeSheet(rows)))
     return toast(
       "コピーできませんでした。ブラウザのクリップボードの許可を確かめてください。",
@@ -3551,6 +3628,7 @@ async function copySheet() {
   );
 }
 // 管理簿へ貼る形（TSV と HTML の表）でクリップボードへ置く。置けたら true。
+// スプレッドシートは HTML の表を優先して貼る。結合と罫線が残るのは HTML のほう（toSheetHtml）。
 async function writeSheet(rows) {
   const tsv = toTsv(rows);
   try {
@@ -3558,7 +3636,7 @@ async function writeSheet(rows) {
       await navigator.clipboard.write([
         new ClipboardItem({
           "text/plain": new Blob([tsv], { type: "text/plain" }),
-          "text/html": new Blob([toHtmlTable(rows)], { type: "text/html" }),
+          "text/html": new Blob([toSheetHtml(rows)], { type: "text/html" }),
         }),
       ]);
     else await navigator.clipboard.writeText(tsv);

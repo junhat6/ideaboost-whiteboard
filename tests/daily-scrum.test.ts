@@ -13,6 +13,8 @@ import {
   sheetRows,
   sheetOrder,
   toTsv,
+  toSheetHtml,
+  sheetShortOk,
   stepPhase,
   isLaterLine,
   laterItems,
@@ -783,6 +785,42 @@ test("管理簿の形: A 日付（1 行目だけ・12/03）・B 氏名・C 出�
     toTsv(rows),
     "12/03\tA\t出席\tx、w\t\t\ty、z 2\t\t\tq\n\tB\t欠席\t\t\t\t\t\t\t\n\tC\t出席\t\t\t\t\t\t\t",
   );
+});
+
+test("管理簿に貼る HTML: 昨日・今日・困りごとは colspan=3（管理簿の D:F・G:I・J:L の結合を外さない）、書式は管理簿と同じ罫線・Arial だけ", () => {
+  const rows = sheetRows("2026-12-03", [{ login: "a", name: "A<b>" }], {
+    a: { yesterday: "x & y", today: "t", blockers: "", absent: false },
+  });
+  const html = toSheetHtml(rows);
+  const cells = [...html.matchAll(/<td([^>]*)>(.*?)<\/td>/g)];
+  assert.deepEqual(
+    cells.map((m) => m[2]),
+    ["12/03", "A&lt;b&gt;", "出席", "x &amp; y", "t", ""],
+  );
+  assert.deepEqual(
+    cells.map((m) => /colspan="3"/.test(m[1])),
+    [false, false, false, true, true, true],
+  );
+  // 貼り先の書式を HTML の書式で置き換えるので、管理簿の罫線・フォントを書き、色・背景・太字は書かない。
+  for (const [, attrs] of cells) {
+    assert.match(
+      attrs,
+      /border:1px solid #000000;font-family:Arial;vertical-align:bottom/,
+    );
+    assert.doesNotMatch(attrs, /color|background|font-weight|font-size/);
+  }
+});
+
+test("管理簿用の短い文（#324）: 元に無い数字・英字の語が出たもの、長すぎるもの、空は使わない", () => {
+  const src =
+    "PR #312 のレビュー対応、Cloudflare の設定を確認、図を 3 枚作る、台本の見直し";
+  assert.equal(sheetShortOk("PR #312 のレビュー対応、図 3 枚", src), true);
+  assert.equal(sheetShortOk("レビュー対応と図作り", src), true); // 省くのはよい
+  assert.equal(sheetShortOk("PR #321 のレビュー対応", src), false); // 数字が変わった
+  assert.equal(sheetShortOk("AWS の設定を確認", src), false); // 固有名詞が変わった
+  assert.equal(sheetShortOk("ｃｌｏｕｄｆｌａｒｅ の設定", src), true); // 全角・大小は同じ語
+  assert.equal(sheetShortOk("", src), false);
+  assert.equal(sheetShortOk("あ".repeat(41), src), false);
 });
 
 test("管理簿の順: secret の並び（名簿の人だけ）を先に、残りの名簿の人を呼び名で後ろに付ける", () => {
