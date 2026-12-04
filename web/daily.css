@@ -217,6 +217,11 @@ kbd {
   font-size: 14px;
   font-weight: 600;
 }
+/* 音声入力に使うマイク（この PC / 教室のマイク、#266）。教室のマイクの接続は選択肢の文字で出す */
+.mic-source {
+  max-width: 17em;
+  font-size: 14px;
+}
 /* 同じ日の画面どうしの中継: だれの画面に合わせているか */
 .live-state {
   display: inline-flex;

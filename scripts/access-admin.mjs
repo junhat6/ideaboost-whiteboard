@@ -7,12 +7,16 @@
 //   node scripts/access-admin.mjs members <file>   メンバー一覧（1 行 1 人: login とメール）から Access のグループを作り直す
 //   node scripts/access-admin.mjs claims    service token で入ったときの JWT の claim の名前と、sub が空かを出す
 //   node scripts/access-admin.mjs switch    本番 Worker をチームモードに切り替える（AUTH_MODE を外す）
+//   node scripts/access-admin.mjs classroom-mic [--rotate]   教室のマイク（#266）の service token とポリシーを足し、apply する
+//   node scripts/access-admin.mjs classroom-mic-install <ssh先>   教室のマイクの設定ファイル（秘密を含む）を教室の PC へ置く
 //
 // 秘密の扱い:
 // - Access を変える API token は、オーナーが macOS のキーチェーン（service `ideaboost-cloudflare-access`）に入れる。
 //   このスクリプトはそれを読むだけで、表示・ファイル・コマンド引数に出さない。
 // - CI 用 service token の Client Secret は、作った応答から直接 GitHub の production environment の secret と
 //   キーチェーン（service `ideaboost-ci-smoke`）へ標準入力で渡す。画面には出さない。
+// - 教室のマイクの service token の Client Secret も、作った応答からキーチェーン（service `ideaboost-classroom-mic`）へ
+//   渡すだけ。教室の PC へは classroom-mic-install が ssh の標準入力で渡し、権限 600 のファイルに置く。
 // - メンバーのメールは Access のグループ（名前 `ideaboost:<メンバーのキー>`）にだけ人が入れる。ここではそれを読み、
 //   Worker の secret `MEMBER_DIRECTORY` へ標準入力で渡す。出力は人数とメールの数だけ。
 import { execFileSync } from "node:child_process";
@@ -57,6 +61,9 @@ const oauthConfiguration = {
 };
 const keychainAccess = "ideaboost-cloudflare-access";
 const keychainCi = "ideaboost-ci-smoke";
+// 教室のマイク（#266、agents/classroom-mic）。できるのはデイリーの中継と音声の一時トークンだけ（worker/index.ts が絞る）。
+const classroomTokenName = "ideaboost-classroom-mic";
+const keychainClassroom = "ideaboost-classroom-mic";
 
 function keychain(service) {
   try {
@@ -195,6 +202,7 @@ async function state(token) {
     memberGroups,
     directory: directoryFromGroups(memberGroups),
     serviceToken: tokens.find((t) => t.name === serviceTokenName),
+    classroomToken: tokens.find((t) => t.name === classroomTokenName),
     policies,
     apps,
   };
@@ -218,6 +226,8 @@ async function status() {
       memberEmails: emails,
       serviceToken: Boolean(s.serviceToken),
       serviceTokenSecretInKeychain: Boolean(keychain(keychainCi)),
+      classroomToken: Boolean(s.classroomToken),
+      classroomTokenSecretInKeychain: Boolean(keychain(`${keychainClassroom}-secret`)),
       apps,
     }),
   );
@@ -273,6 +283,14 @@ async function apply(options = {}) {
         include: [{ service_token: { token_id: serviceToken.id } }],
       })
     : undefined;
+  // 教室のマイク（本番だけ・token を作った後だけ）。作るのは classroom-mic のサブコマンド。
+  const classroom =
+    target.ci && s.classroomToken
+      ? await ensurePolicy(token, s.policies, "ideaboost-classroom-mic", {
+          decision: "non_identity",
+          include: [{ service_token: { token_id: s.classroomToken.id } }],
+        })
+      : undefined;
   // メンバーのグループが 1 つも無ければ、members ポリシーを付けない（誰も入れない＝fail closed）。
   let members;
   if (s.memberGroups.length)
@@ -291,7 +309,7 @@ async function apply(options = {}) {
     allowed_idps: [(s.otp ?? (await state(token)).otp).id],
     auto_redirect_to_identity: true,
     ...(options.oauth === false ? {} : { oauth_configuration: oauthConfiguration }),
-    policies: [ci, members].filter(Boolean).map((p, i) => ({ id: p.id, precedence: i + 1 })),
+    policies: [ci, classroom, members].filter(Boolean).map((p, i) => ({ id: p.id, precedence: i + 1 })),
   };
   const existing = s.apps.find((a) => a.domain === target.host);
   const app = existing
@@ -300,6 +318,7 @@ async function apply(options = {}) {
   // Worker の secret。値は標準入力で wrangler に渡し、画面に出さない。
   const secrets = { ACCESS_TEAM_DOMAIN: s.teamDomain, ACCESS_AUD: app.aud };
   if (serviceToken) secrets.ACCESS_SERVICE_TOKEN_CLIENT_ID = serviceToken.client_id;
+  if (classroom) secrets.ACCESS_CLASSROOM_MIC_CLIENT_ID = s.classroomToken.client_id;
   // dev は vars を wrangler.jsonc が正本にしていて（deploy で消える）、APP_ORIGIN も secret で持つ（runbook 9.3）。
   // 本番の APP_ORIGIN は switch で替える（public-temporary の間は旧ホストのまま）。
   if (!target.ci) secrets.APP_ORIGIN = `https://${target.host}`;
@@ -321,6 +340,51 @@ async function apply(options = {}) {
       workerSecrets: Object.keys(secrets),
     }),
   );
+}
+
+/** 教室のマイクの service token を作り（--rotate で作り直し）、Secret をキーチェーンへ入れてから apply する。 */
+async function classroomMic(options = {}) {
+  const token = accessToken();
+  const s = await state(token);
+  let created = s.classroomToken;
+  if (!created) {
+    created = await api(token, "POST", "access/service_tokens", {
+      name: classroomTokenName,
+      duration: "8760h",
+    });
+    keychainPut(keychainClassroom, "client_id", created.client_id);
+    keychainPut(`${keychainClassroom}-secret`, "client_secret", created.client_secret);
+  } else if (options.rotate || !keychain(`${keychainClassroom}-secret`)) {
+    const rotated = await api(token, "POST", `access/service_tokens/${created.id}/rotate`);
+    keychainPut(keychainClassroom, "client_id", created.client_id);
+    keychainPut(`${keychainClassroom}-secret`, "client_secret", rotated.client_secret);
+  }
+  await apply({ target: "production" });
+}
+
+/** 教室の PC に設定ファイルを置く。秘密は ssh の標準入力で渡し、画面・引数・ログに出さない。 */
+async function classroomMicInstall(destination, source) {
+  if (!/^[a-z0-9_.-]+@[a-z0-9_.-]+$/i.test(destination ?? ""))
+    throw new Error("ssh 先を user@host で渡す");
+  const id = keychain(keychainClassroom);
+  const secret = keychain(`${keychainClassroom}-secret`);
+  if (!id || !secret) throw new Error("キーチェーンに教室のマイクの token が無い（classroom-mic を先に流す）");
+  if (source && !/^[A-Za-z0-9_.:-]+$/.test(source)) throw new Error("source の名前が不正");
+  const lines = [
+    `IDEABOOST_ORIGIN=https://${host}`,
+    `CF_ACCESS_CLIENT_ID=${id}`,
+    `CF_ACCESS_CLIENT_SECRET=${secret}`,
+    ...(source ? [`MIC_SOURCE=${source}`] : []),
+  ];
+  execFileSync(
+    "ssh",
+    [
+      destination,
+      "umask 077 && mkdir -p ~/.config/ideaboost-classroom-mic && cat > ~/.config/ideaboost-classroom-mic/env.new && mv ~/.config/ideaboost-classroom-mic/env.new ~/.config/ideaboost-classroom-mic/env",
+    ],
+    { input: lines.join("\n") + "\n", stdio: ["pipe", "ignore", "inherit"] },
+  );
+  console.log(JSON.stringify({ installed: true, source: source || "(default)" }));
 }
 
 function decodeClaims(jwt) {
@@ -420,6 +484,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     apply: () => apply({ target, rotate: process.argv.includes("--rotate") }),
     claims,
     members: () => syncMemberGroups(process.argv[3]),
+    "classroom-mic": () => classroomMic({ rotate: process.argv.includes("--rotate") }),
+    "classroom-mic-install": () => classroomMicInstall(process.argv[3], process.argv[4]),
     switch: switchToTeam,
   }[command];
   if (!run) {

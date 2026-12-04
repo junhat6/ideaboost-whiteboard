@@ -25,6 +25,11 @@ export interface AuthConfig {
    */
   ACCESS_SERVICE_TOKEN_CLIENT_ID?: string;
   /**
+   * 教室のマイク（#266、agents/classroom-mic）の Access service token の Client ID。一致するときだけ
+   * 主体 `device:classroom-mic` として通す。できるのはデイリーの中継につなぐことと音声の一時トークンだけ（Worker が絞る）。
+   */
+  ACCESS_CLASSROOM_MIC_CLIENT_ID?: string;
+  /**
    * メンバー対応表（runbook 6 章）。secret に JSON で置く: `{"<メンバーのキー>": ["<メール>", …]}`。
    * 1 人が複数のメールでログインしても、同じ主体 `member:<キー>` にそろえる（付箋の作者・要求 ID・レート制限の単位）。
    * 置かれていれば、許可するメールはこの表から決まる（ALLOWED_EMAILS も置かれていれば、両方にある人だけ）。
@@ -60,6 +65,8 @@ export function parseMemberDirectory(raw: string): Map<string, string> | null {
 }
 /** CI の service token の主体。メンバーの ID（Access の sub）と混ざらない固定値。 */
 export const SERVICE_PRINCIPAL = "service:ci-smoke";
+/** 教室のマイクの主体。記録を読めず、デイリーの中継で聞こえた言葉を送ることだけができる。 */
+export const CLASSROOM_MIC_PRINCIPAL = "device:classroom-mic";
 const LOCAL_ORIGIN = /^http:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}$/;
 const keySets = new Map<string, JWTVerifyGetKey>();
 export class AccessError extends Error {
@@ -137,6 +144,14 @@ export async function authenticate(
   // 検証（署名・issuer・audience）は人と同じで、緩めない。
   if (payload.email === undefined && payload.common_name !== undefined) {
     const clientId = env.ACCESS_SERVICE_TOKEN_CLIENT_ID;
+    const micId = env.ACCESS_CLASSROOM_MIC_CLIENT_ID;
+    if (micId && payload.common_name === micId && micId !== clientId)
+      return {
+        id: CLASSROOM_MIC_PRINCIPAL,
+        email: "",
+        service: true as const,
+        device: true as const,
+      };
     if (
       !clientId ||
       typeof payload.common_name !== "string" ||

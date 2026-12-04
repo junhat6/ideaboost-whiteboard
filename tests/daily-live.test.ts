@@ -76,7 +76,12 @@ test("進行役は 1 日に 1 画面。番と字幕は進行役だけが同じ�
   const a = join("member:alice");
   const b = join("member:bob");
   const other = join("member:bob", "2026-12-02");
-  assert.deepEqual(a.last("hello"), { t: "hello", you: "c1", host: null });
+  assert.deepEqual(a.last("hello"), {
+    t: "hello",
+    you: "c1",
+    host: null,
+    mic: null,
+  });
 
   say(a, { t: "claim", phase: "alice" });
   assert.deepEqual(b.last("host"), {
@@ -238,6 +243,120 @@ test("記録の保存は、その日を開いている画面へ知らせる（�
   assert.deepEqual(old.last(), { t: "changed" });
 });
 
+// 教室のマイク（#266）が今後も守る契約: 教室のマイクは人の画面とは別の席で、記録・番・字幕を受け取らない。
+// 進行役が教室のマイクで始めた回の間だけ、その回の印と語彙を受け取り、聞こえた言葉はその回の進行役の画面へだけ届く。
+// 人の画面は教室のマイクを名乗れない。止めたら・切れたら・途絶えたら知らせる。
+test("教室のマイク: 進行役が始めた回の間だけ聞き取らせ、聞こえた言葉はその進行役の画面へだけ届く", () => {
+  const { h, state, join, say, tick } = hub();
+  const host = join("member:alice");
+  const viewer = join("member:bob");
+  const mic = join("device:classroom-mic");
+  assert.deepEqual(mic.last("hello"), { t: "hello", you: "c3", session: null });
+  assert.deepEqual(host.last(), { t: "mic", mic: { state: "idle" } });
+
+  // 自分のマイクで始めた進行役は、教室のマイクを動かさない。
+  say(host, { t: "claim", phase: "alice", tab: "tab00001" });
+  assert.equal(mic.last("listen"), undefined);
+  say(host, { t: "release" });
+  say(host, {
+    t: "claim",
+    phase: "alice",
+    tab: "tab00001",
+    listen: "sess0001",
+    terms: ["アリス", 3, "x".repeat(99)],
+  });
+  assert.deepEqual(mic.last(), {
+    t: "listen",
+    session: "sess0001",
+    terms: ["アリス", "x".repeat(40)],
+  });
+  assert.equal(
+    (viewer.last("host")?.host as { listen?: string }).listen,
+    "sess0001",
+  );
+
+  say(mic, { t: "mic-state", state: "listening", session: "sess0001" });
+  assert.deepEqual(viewer.last(), {
+    t: "mic",
+    mic: { state: "listening", session: "sess0001" },
+  });
+  say(mic, {
+    t: "heard",
+    kind: "partial",
+    text: "昨日は",
+    session: "sess0001",
+  });
+  say(mic, {
+    t: "heard",
+    kind: "commit",
+    text: "昨日は企画",
+    session: "sess0001",
+  });
+  say(mic, { t: "heard", kind: "commit", text: "古い回", session: "sess9999" });
+  const heard = host.inbox.filter((m) => m.t === "heard");
+  assert.deepEqual(heard, [
+    { t: "heard", kind: "partial", text: "昨日は", session: "sess0001" },
+    { t: "heard", kind: "commit", text: "昨日は企画", session: "sess0001" },
+  ]);
+  assert.equal(viewer.last("heard"), undefined, "見ている画面には直接届かない");
+  // 聞こえた言葉はどこにも持たない。
+  assert.ok(!JSON.stringify(mic.attachment).includes("昨日は"));
+  assert.ok(!JSON.stringify(host.attachment).includes("昨日は"));
+
+  // 教室のマイクには記録・番・字幕を流さない。
+  const n = mic.inbox.length;
+  say(host, { t: "phase", phase: "bob" });
+  say(host, { t: "caption", phase: "bob", lines: ["秘密"], partial: "" });
+  h.notify("2026-12-03", { t: "entry", login: "alice", entry: { rev: 2 } });
+  h.notify(null, { t: "changed" });
+  assert.equal(mic.inbox.length, n);
+
+  // 人の画面は教室のマイクを名乗れない。教室のマイクは進行役になれない。
+  const before = host.inbox.length;
+  say(viewer, { t: "heard", kind: "commit", text: "偽", session: "sess0001" });
+  say(viewer, { t: "mic-state", state: "error" });
+  assert.equal(host.inbox.length, before);
+  say(mic, { t: "claim", phase: "carol" });
+  say(mic, { t: "phase", phase: "carol" });
+  assert.equal(viewer.last("phase")?.phase, "bob");
+
+  // 止めたら、すぐ止めるよう伝える。切れたときは止めたとは言わない（つなぎ直しを待つ）。
+  say(host, { t: "release" });
+  assert.deepEqual(mic.last(), { t: "listen", session: null, ended: true });
+  say(host, { t: "claim", tab: "tab00001", listen: "sess0002" });
+  host.closed = true;
+  h.close(host);
+  assert.deepEqual(mic.last(), { t: "listen", session: null });
+
+  // 聞き取り中に生存通知が途絶えたら、いないものとして知らせる。
+  say(mic, { t: "mic-state", state: "listening", session: "sess0002" });
+  tick(HOST_TIMEOUT_MS + 1);
+  state.alarmAt = 0;
+  h.alarm();
+  assert.deepEqual(viewer.last(), { t: "mic", mic: null });
+});
+
+test("教室のマイクはつなぎ直すと古い接続を閉じ、今日の前後だけにつなげる", () => {
+  const { h, join } = hub();
+  const viewer = join("member:bob");
+  const old = join("device:classroom-mic");
+  const again = join("device:classroom-mic");
+  assert.equal(old.closed, true);
+  assert.equal(again.closed, false);
+  h.close(old);
+  assert.deepEqual(viewer.last(), { t: "mic", mic: { state: "idle" } });
+  const at = (date: string) =>
+    h.accept(
+      new Request("https://x/api/daily/live?date=" + date, {
+        headers: {
+          "x-verified-user-id": "device:classroom-mic",
+          Upgrade: "websocket",
+        },
+      }),
+    ).status;
+  assert.equal(at("2026-11-20"), 400);
+});
+
 const env = (extra: object = {}) =>
   ({
     APP_ORIGIN: "https://board.example",
@@ -311,6 +430,57 @@ test("中継には会員だけが同じ origin からつなげる（service toke
     ),
     403,
   );
+  // 教室のマイクは中継と音声の一時トークンだけ。記録・ボードは読めない。
+  const device = createWorker(
+    async () => ({
+      id: "device:classroom-mic",
+      email: "",
+      service: true as const,
+      device: true as const,
+    }),
+    async () => null,
+    async () => null,
+  );
+  assert.equal(await status(upgrade(), device), 200);
+  assert.equal(
+    seen.at(-1)!.headers.get("x-verified-user-id"),
+    "device:classroom-mic",
+  );
+  const token = await device.fetch(
+    new Request("https://board.example/api/daily/voice-token", {
+      method: "POST",
+      headers: { Origin: "https://board.example" },
+      body: "{}",
+    }),
+    env({ DAILY }),
+  );
+  assert.deepEqual(
+    [token.status, ((await token.json()) as { error: string }).error],
+    [404, "voice_not_configured"],
+    "音声の一時トークンの経路までは通る（秘密が無いので 404）",
+  );
+  for (const p of ["/api/daily?date=2026-12-03", "/api/health", "/mcp", "/"])
+    assert.equal(
+      await status(
+        new Request("https://board.example" + p, {
+          headers: { Origin: "https://board.example" },
+        }),
+        device,
+      ),
+      403,
+      p,
+    );
+  assert.equal(
+    await status(
+      new Request("https://board.example/api/daily", {
+        method: "POST",
+        headers: { Origin: "https://board.example" },
+        body: "{}",
+      }),
+      device,
+    ),
+    403,
+  );
   const path = "/b/" + "a".repeat(48);
   const anon = createWorker(
     async () => {
@@ -332,5 +502,5 @@ test("中継には会員だけが同じ origin からつなげる（service toke
     ),
     404,
   );
-  assert.equal(seen.length, 1);
+  assert.equal(seen.length, 2);
 });

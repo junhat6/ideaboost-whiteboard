@@ -658,7 +658,10 @@ async function fakeVoice(page: Page) {
       );
     Object.defineProperty(navigator, "mediaDevices", {
       value: {
-        getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+        getUserMedia: async () => {
+          w.__mics = ((w.__mics as number) || 0) + 1;
+          return { getTracks: () => [{ stop() {} }] };
+        },
       },
     });
     w.AudioContext = class {
@@ -767,7 +770,7 @@ test("音声: 話している途中で次の人へ移っても、確定した発
   await say("committed_transcript", "今日やることは発表資料を作ります");
   await expect
     .poll(() => aiCalls.filter((c) => c.mode === "tidy").map((c) => c.name))
-    .toContain("Alice Example");
+    .toContain("Alice");
   expect(
     aiCalls.find((c) => c.mode === "tidy" && c.name === "Alice Example")!
       .transcript,
@@ -1101,7 +1104,30 @@ function liveHub() {
     const s = seats.get(user)!;
     if (!s.closed) hub.close(s);
   };
-  return { connect, onWrite, drop };
+  // 教室のマイク（agents/classroom-mic）の接続。ブラウザではなく、中継の処理へ直接つなぐ。
+  const device = (date = "2026-12-03") => {
+    let attachment: unknown = null;
+    const inbox: Record<string, unknown>[] = [];
+    const sock = {
+      closed: false,
+      tags: [] as string[],
+      send: (m: string) => void inbox.push(JSON.parse(m)),
+      close: () => void (sock.closed = true),
+      serializeAttachment: (v: unknown) => (attachment = structuredClone(v)),
+      deserializeAttachment: () => structuredClone(attachment),
+    };
+    sockets.push(sock);
+    hub.join(sock, "device:classroom-mic", date);
+    return {
+      say: (m: object) => hub.message(sock, JSON.stringify(m)),
+      last: (t: string) => [...inbox].reverse().find((m) => m.t === t),
+      drop: () => {
+        sock.closed = true;
+        hub.close(sock);
+      },
+    };
+  };
+  return { connect, onWrite, drop, device };
 }
 
 test("中継: 音声入力を始めた画面が進行役になり、同じ日の他の画面に番・字幕・欄とメモの更新が出る", async ({
@@ -1232,6 +1258,123 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
   );
   await viewer.getByRole("button", { name: "音声入力" }).click();
   await expect(viewer.locator("#live-state")).toContainText("この画面が進行役");
+  await other.close();
+});
+
+test("教室のマイク: 進行役の画面で選んで始めると、教室のマイクで聞こえた言葉がその番に入り、切れたら分かる", async ({
+  page,
+  browser,
+}) => {
+  const live = liveHub();
+  const shared = {
+    day: {
+      date: "2026-12-03",
+      entries: {},
+      memos: { general: [], teacher: [] },
+    },
+  };
+  const options = {
+    features: { ai: true, voice: true, github: false },
+    shared,
+    onWrite: live.onWrite,
+    ai: (body: Record<string, unknown>) =>
+      body.mode === "tidy"
+        ? {
+            json: {
+              ok: true,
+              mode: "tidy",
+              result: { yesterday: "企画書の修正", today: "", blockers: "" },
+            },
+          }
+        : undefined,
+  };
+  await fakeVoice(page);
+  server(page, options);
+  await live.connect(page, "member:alice");
+  const other = await browser.newContext({
+    baseURL: test.info().project.use.baseURL,
+  });
+  const viewer = await other.newPage();
+  server(viewer, options);
+  await live.connect(viewer, "member:bob");
+  await page.goto("/daily");
+  await viewer.goto("/daily");
+  const mic = page.locator("#mic-source");
+  await expect(mic.locator('option[value="classroom"]')).toHaveText(
+    "教室のマイク（つながっていません）",
+  );
+  await expect(mic).toHaveValue("local");
+
+  // 教室のマイクがつながると、何も選んでいない画面は教室のマイクを使う。
+  const room = live.device();
+  await expect(mic.locator('option[value="classroom"]')).toHaveText(
+    "教室のマイク（待機中）",
+  );
+  await expect(mic).toHaveValue("classroom");
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#live-state")).toContainText("この画面が進行役");
+  await expect
+    .poll(() => (room.last("listen")?.session as string) ?? "")
+    .toMatch(/^[0-9a-f]{16}$/);
+  const session = room.last("listen")!.session as string;
+  expect(room.last("listen")!.terms).toContain("Alice");
+  await expect(mic).toBeDisabled();
+  room.say({ t: "mic-state", state: "listening", session });
+  await expect(page.locator("#voice-state")).toHaveText(
+    "● 教室のマイクで聞き取り中",
+  );
+
+  // 教室のマイクで聞こえた言葉は、進行役の画面の今の番に入り、見ている画面にも字幕で流れる。
+  room.say({ t: "heard", kind: "partial", text: "昨日は企画書", session });
+  await expect(viewer.locator(".caption-text .partial")).toHaveText(
+    "昨日は企画書",
+  );
+  room.say({
+    t: "heard",
+    kind: "commit",
+    text: "昨日は企画書の修正をしました。",
+    session,
+  });
+  await expect(page.locator("#f-yesterday")).toHaveValue("企画書の修正");
+  await expect(viewer.locator("#f-yesterday")).toHaveValue("企画書の修正");
+  // この PC のマイクは開かない。
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __mics?: number }).__mics,
+    ),
+  ).toBeUndefined();
+
+  // 教室のマイクが切れたら、進行役の画面に出る。戻れば同じ回を続けられる。
+  room.drop();
+  await expect(page.locator("#voice-state")).toHaveText(
+    "教室のマイクとの接続が切れています（戻れば続きから聞き取ります）",
+  );
+  await expect(mic.locator('option[value="classroom"]')).toHaveText(
+    "教室のマイク（つながっていません）",
+  );
+  const back = live.device();
+  expect(back.last("hello")).toMatchObject({ session });
+
+  // 止めると、教室のマイクにすぐ止めるよう伝える。
+  await page.getByRole("button", { name: "音声入力を止める" }).click();
+  expect(back.last("listen")).toEqual({
+    t: "listen",
+    session: null,
+    ended: true,
+  });
+  await expect(mic).toBeEnabled();
+
+  // 「この PC」を選べば、教室のマイクがあってもこの PC のマイクで聞き取る（選択は覚える）。
+  await mic.selectOption("local");
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as { __mics?: number }).__mics),
+    )
+    .toBe(1);
+  await page.reload();
+  await expect(page.locator("#mic-source")).toHaveValue("local");
   await other.close();
 });
 
