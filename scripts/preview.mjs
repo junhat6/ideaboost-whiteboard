@@ -30,6 +30,7 @@ const allowed = new Map([
   ["/daily.js", "daily.js"],
   ["/daily-phrases.js", "daily-phrases.js"],
   ["/daily-pcm-worklet.js", "daily-pcm-worklet.js"],
+  ["/daily-recognizer.js", "daily-recognizer.js"],
   ["/daily.css", "daily.css"],
   ["/daily-sprint.js", "daily-sprint.js"],
   ["/daily-sprint.css", "daily-sprint.css"],

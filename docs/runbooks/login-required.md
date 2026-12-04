@@ -167,6 +167,15 @@ service token で通った要求にも Access は `Cf-Access-Jwt-Assertion` を�
 - `CF_ACCESS_CLIENT_ID`・`CF_ACCESS_CLIENT_SECRET` があればヘッダーに付けて GET する。ログに値を出さない（GitHub の mask に加えて、ヘッダーを console に出さない）
 - `redirect: "error"` などで、Access のログイン画面へのリダイレクトを「成功」と取り違えない
 
+### 4.4 教室のマイクの service token（#266、ADR 028 の追記「教室のマイク」）
+
+教室の Fedora に常駐する `agents/classroom-mic` 用に、CI とは別の service token `ideaboost-classroom-mic` とポリシー `ideaboost-classroom-mic`（Service Auth）を置く。Worker は Client ID を secret `ACCESS_CLASSROOM_MIC_CLIENT_ID` で受け、主体 `device:classroom-mic` には `GET /api/daily/live` と `POST /api/daily/voice-token` だけを許す。漏れたときの影響は、音声の 1 日の回数を使われることと、進行役が教室のマイクで始めた回に偽の言葉を送られること（進行役の画面に字幕として出て、AI が整えた欄を人が直せる）に限られる。記録・ボード・MCP は読めない。中継で受け取るのは回の印と、音声認識の語彙にする呼び名（30 個まで）だけ。
+
+- 作る・そろえる: `node scripts/access-admin.mjs classroom-mic`（token が無ければ作り、Client Secret はキーチェーン `ideaboost-classroom-mic-secret` へ。ポリシーと Worker の secret を apply でそろえる）
+- 教室の PC へ置く: `node scripts/access-admin.mjs classroom-mic-install junhat6@fedora <PipeWire の source 名>`（秘密は ssh の標準入力で渡し、`~/.config/ideaboost-classroom-mic/env` に権限 600 で置く）。その後 `systemctl --user restart ideaboost-classroom-mic`
+- 期限: 1 年（2026-12-04 発行）。更新は `classroom-mic --rotate` の後に `classroom-mic-install` と再起動
+- 漏えいが疑われるとき: `classroom-mic --rotate` で作り直す（古い Secret は使えなくなる）
+
 ## 5. 旧 `/b/<48 桁の16進>/` URL の扱い
 
 メンバーのブックマークや会議資料には旧 URL が残っている。チームモードではアプリはルート（`/`）で動くため、何もしないと旧 URL は 404 になる。

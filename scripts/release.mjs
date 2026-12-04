@@ -92,7 +92,13 @@ async function waitFor(label, fn, { timeoutMin = 60, everySec = 20 } = {}) {
   const until = Date.now() + timeoutMin * 60_000;
   let last = "";
   for (;;) {
-    const result = fn();
+    let result;
+    try {
+      result = fn();
+    } catch (error) {
+      // GitHub API の一時的な失敗（5xx など）で見届けを打ち切らない。待ちの上限までは読み直す。
+      result = { done: false, note: `読み直します（${String(error.message).split("\n")[0].slice(0, 160)}）` };
+    }
     if (result.done) return result.value;
     if (result.note && result.note !== last) log(`${label}: ${result.note}`);
     last = result.note || last;
@@ -127,6 +133,11 @@ async function waitForPrChecks(pr) {
   });
 }
 
+function runJobs(runId) {
+  const out = gh("api", "--paginate", `repos/${REPO}/actions/runs/${runId}/jobs?per_page=5`, "-q", ".jobs[] | {name, status, conclusion}");
+  return out.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
 // main への push で起きる Verify run（CI + 配信）を見届ける。
 async function watchMainRun(sha) {
   const runId = await waitFor(
@@ -143,7 +154,8 @@ async function watchMainRun(sha) {
   );
   log(`main の CI・配信を見届けます: https://github.com/${REPO}/actions/runs/${runId}`);
   const final = await waitFor(`main run ${runId}`, () => {
-    const r = ghJson("run", "view", String(runId), "--json", "status,conclusion,jobs");
+    // jobs は小さいページで読む。1 ページ 100 件の jobs 一覧は、steps が多い run で GitHub が 502 を返し続けた（v1.0.102）。
+    const r = { ...ghJson("run", "view", String(runId), "--json", "status,conclusion"), jobs: runJobs(runId) };
     if (r.status !== "completed") {
       const active = (r.jobs || []).filter((j) => j.status !== "completed").map((j) => j.name);
       return { done: false, note: `実行中 ${active.join(", ") || "-"}` };

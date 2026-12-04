@@ -65,6 +65,15 @@
       <div class="head-actions">
         <span id="live-state" class="live-state" role="status" hidden></span>
         <span id="voice-state" class="voice-state" hidden></span>
+        <select
+          id="mic-source"
+          class="mic-source"
+          aria-label="音声入力に使うマイク"
+          hidden
+        >
+          <option value="local">この PC のマイク</option>
+          <option value="classroom">教室のマイク</option>
+        </select>
         <button
           id="voice-toggle"
           type="button"

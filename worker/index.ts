@@ -458,7 +458,17 @@ export function createWorker(
           }
           // CI の service token は読み取り専用。スモークが読む経路と静的ファイルの GET/HEAD だけ。
           // 漏れても実 Issue・付箋・MCP には書けない（runbook 4.3）。
-          if ("service" in user && user.service) {
+          // 教室のマイク（#266）: デイリーの中継につなぐことと、音声の一時トークン（1 日の回数の枠を共有）だけ。
+          // 記録・ボード・MCP は読めない。中継でも記録・字幕は届かない（worker/daily-live.ts のタグを分けている）。
+          if ("device" in user && user.device) {
+            if (!(
+              (url.pathname === "/api/daily/live" &&
+                request.method === "GET") ||
+              (url.pathname === "/api/daily/voice-token" &&
+                request.method === "POST")
+            ))
+              throw new AccessError(403, "device_not_allowed");
+          } else if ("service" in user && user.service) {
             const readable =
               ["/api/health", "/api/current-sprint", "/api/burndown"].includes(
                 url.pathname,
@@ -950,7 +960,7 @@ export function createWorker(
           );
         }
         if (dailyPath === "/api/daily/live") {
-          // 同じ日の画面どうしの中継（ADR 028 改訂 3）。ログイン済みの会員だけ（service token は上で 403、公開モードは 404）。
+          // 同じ日の画面どうしの中継（ADR 028 改訂 3）。ログイン済みの会員と教室のマイク（device）だけ（CI の service token は上で 403、公開モードは 404）。
           // WebSocket は CORS の対象外なので、他サイトのページからの接続（CSWSH）を Origin で閉じる。
           const params = new URL(request.url).searchParams;
           if (
