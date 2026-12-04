@@ -9871,6 +9871,78 @@ async function loadReviewEntered(sprint) {
     };
   return value;
 }
+// レビュー用まとめの PR（#326）。PBI と子タスクを閉じる PR を、詳細の関連 PR と同じ読み取り
+// （/api/issues/N/pull-requests。Issue ごとに公開範囲と Project の範囲を確かめ、固定 repo の公開 PR だけ返す）で読む。
+// 同時に読むのは 3 件までにし、PBI ごとに届いた順で表へ描く。成功は 5 分だけ使い回す（開き直しで読み直さない）。
+// 公開モード（public-temporary）は匿名全体で読み取りの上限を分け合うので、Issue ごとの読み取りを重ねず読まない。
+const REVIEW_PR_PARALLEL = 3,
+  REVIEW_PR_PAGES = 5,
+  REVIEW_PR_TTL = 5 * 60000;
+let reviewPrCache = { adapter: null, items: new Map() };
+async function reviewIssuePrs(source, number) {
+  if (reviewPrCache.adapter !== source)
+    reviewPrCache = { adapter: source, items: new Map() };
+  const hit = reviewPrCache.items.get(number);
+  if (hit && Date.now() < hit.until) return hit.prs;
+  const prs = [];
+  let after = null;
+  for (let page = 0; page < REVIEW_PR_PAGES; page++) {
+    const data = await source.loadPullRequests(number, after);
+    if (!Array.isArray(data?.prs)) throw Error("invalid_pr_response");
+    prs.push(...data.prs);
+    after = data.nextCursor || null;
+    if (!after) {
+      reviewPrCache.items.set(number, {
+        until: Date.now() + REVIEW_PR_TTL,
+        prs,
+      });
+      return prs;
+    }
+  }
+  // 読み切れない量は一部だけで断定せず、読めなかった扱いにする。
+  throw Error("too_many_prs");
+}
+async function loadReviewPrs(model) {
+  const source = adapter,
+    root = $("#sprint-review-body");
+  const live = () =>
+    source === adapter &&
+    model === reviewModel &&
+    $("#sprint-review-dialog").open;
+  if (!source?.loadPullRequests)
+    model.prsSkip = "サンプル表示では PR を読みません。";
+  else if (document.documentElement.dataset.accessMode === "public-temporary")
+    model.prsSkip =
+      "公開モードでは PR を読みません（匿名の全員で読み取りの上限を分け合うため）。";
+  if (model.prsSkip) {
+    reviewModule.renderPrs(root, model);
+    return;
+  }
+  const queue = model.pbis.slice();
+  const worker = async () => {
+    for (let p = queue.shift(); p; p = queue.shift()) {
+      try {
+        const lists = [];
+        for (const number of p.prIssues) {
+          if (!live()) return;
+          lists.push(await reviewIssuePrs(source, number));
+        }
+        p.prs = reviewModule.prSummary(lists);
+      } catch (error) {
+        if (source !== adapter) return;
+        // 公開範囲の失効は要求したまとめではなく接続のもの（詳細の関連 PR と同じ）。
+        if (error.code === "scope_not_public") {
+          stopPrivateScope(error.message);
+          return;
+        }
+        p.prs = { error: true };
+      }
+      if (!live()) return;
+      reviewModule.renderPrs(root, model);
+    }
+  };
+  await Promise.all(Array.from({ length: REVIEW_PR_PARALLEL }, worker));
+}
 async function openSprintReview() {
   if (document.querySelector("dialog[open]") || dragged) return;
   const button = $("#sprint-review");
@@ -9937,6 +10009,8 @@ async function openSprintReview() {
   $("#sprint-review-copy-reflection").disabled = !lanes;
   $("#sprint-review-dialog").showModal();
   button.setAttribute("aria-expanded", "true");
+  // PR（#326）は開いた後に読む（閉じたまとめのために読み続けない）。
+  void loadReviewPrs(reviewModel);
   sprintCarry.message = "";
   sprintCarry.error = false;
   renderSprintCarry();
@@ -9965,6 +10039,7 @@ async function openSprintReview() {
 function clearSprintReview() {
   reviewModel = null;
   reviewEntered = { adapter: null, sprint: "", until: 0, value: null };
+  reviewPrCache = { adapter: null, items: new Map() };
   reviewNext = { model: null, promise: null, value: null };
   reviewNotesKey = "";
   reviewSavedKey = "";

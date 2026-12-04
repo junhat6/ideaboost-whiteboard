@@ -155,6 +155,16 @@ export function reviewModel({
         goalSections ? goalSections(lane.body || "") : undefined,
       ),
       hours: hours ? hours.lane(lane) || null : null,
+      // その PBI と子タスクを閉じる PR（#326）を読む Issue。見送りの子も含める（PR は付いていれば閉じた事実）。
+      prIssues: [
+        ...new Set(
+          [lane, ...tasks.filter((t) => t.lane === lane.id)]
+            .map((t) => t.number)
+            .filter((n) => Number.isSafeInteger(n) && n > 0),
+        ),
+      ],
+      // undefined: まだ読んでいない / {error: true}: 読めなかった / {merged, open, draft}: 読めた。
+      prs: undefined,
       taskTotal: children.length,
       taskDone: children.filter(complete).length,
       remaining: children
@@ -541,6 +551,82 @@ const cell = (s) =>
   String(s ?? "")
     .replace(/\s*\n\s*/g, " ")
     .replace(/\|/g, "\\|");
+// その PBI と子タスクを閉じる PR（#326）。デモの準備で「この Sprint で何をマージしたか」を見返すため、
+// マージ済みは「#番号 題」で並べ、オープン / ドラフトは件数だけ添える。未マージで閉じた PR は数えない。
+const PR_URL =
+  /^https:\/\/github\.com\/engineer-first\/idea-boost\/pull\/([1-9]\d{0,8})$/;
+export const PRS_LABEL = "マージした PR";
+export const PRS_ERROR = "PR を読めませんでした";
+/**
+ * PBI と子タスクごとに読んだ PR を 1 つにまとめる（同じ PR は 1 回）。
+ * @param {{number: number, title: string, url: string, state: string, isDraft?: boolean}[][]} lists
+ * @returns {{merged: {number: number, title: string, url: string}[], open: number, draft: number}}
+ */
+export function prSummary(lists) {
+  const seen = new Map();
+  for (const list of lists)
+    for (const p of list || []) {
+      const match = typeof p?.url === "string" && p.url.match(PR_URL);
+      if (
+        !match ||
+        Number(match[1]) !== p.number ||
+        typeof p.title !== "string" ||
+        !["OPEN", "CLOSED", "MERGED"].includes(p.state)
+      )
+        continue;
+      seen.set(p.number, p);
+    }
+  const all = [...seen.values()].sort((a, b) => a.number - b.number);
+  return {
+    merged: all
+      .filter((p) => p.state === "MERGED")
+      .map((p) => ({ number: p.number, title: p.title, url: p.url })),
+    open: all.filter((p) => p.state === "OPEN" && !p.isDraft).length,
+    draft: all.filter((p) => p.state === "OPEN" && p.isDraft).length,
+  };
+}
+// オープン / ドラフトの件数（無ければ空）。
+export const prCountText = (s) =>
+  [s.open ? `オープン ${s.open}件` : "", s.draft ? `ドラフト ${s.draft}件` : ""]
+    .filter(Boolean)
+    .join("・");
+const hasPrs = (s) => !!s && (s.error || s.merged.length || s.open || s.draft);
+// まだ読んでいない PBI（読み込み中）。読まない構成（m.prsSkip）では数えない。
+const prsPending = (m) =>
+  m.prsSkip ? 0 : m.pbis.filter((p) => p.prs === undefined).length;
+const PRS_PENDING = (n) => `PR を読み込み中の PBI ${n}件は含めていません`;
+const mdTitle = (s) => cell(s).replace(/[[\]]/g, "\\$&");
+// Markdown: PR のある PBI だけ「- #1 題: [#45 題](url)、…（オープン 1件）」。
+function prMarkdown(m) {
+  if (m.prsSkip) return [];
+  const rows = m.pbis
+    .filter((p) => hasPrs(p.prs))
+    .map((p) => {
+      const head = `- ${ref(p.number)} ${cell(p.title)}: `;
+      if (p.prs.error) return head + PRS_ERROR;
+      const counts = prCountText(p.prs);
+      return (
+        head +
+        (p.prs.merged.length
+          ? p.prs.merged
+              .map((r) => `[#${r.number} ${mdTitle(r.title)}](${r.url})`)
+              .join("、")
+          : "マージ済みなし") +
+        (counts ? `（${counts}）` : "")
+      );
+    });
+  const pending = prsPending(m);
+  if (!rows.length && !pending) return [];
+  return [
+    "",
+    `#### ${PRS_LABEL}`,
+    "",
+    ...rows,
+    ...(pending
+      ? [`${rows.length ? "\n" : ""}（${PRS_PENDING(pending)}）`]
+      : []),
+  ];
+}
 const SPRINT_GOAL_LABEL = "Sprint の目標";
 const SPRINT_GOAL_UNSET = "この Sprint の milestone に目標が書かれていません";
 const hasSprintGoal = (m) => typeof m.sprintGoal === "string";
@@ -603,6 +689,7 @@ export function reviewMarkdown(
     out.push(
       `| ${ref(p.number)} | ${cell(p.title)} | ${cell(peopleText(p))} | ${spText(p)} | ${statusText(p)} | ${p.taskDone}/${p.taskTotal} |${m.hoursAvailable ? ` ${laneHoursText(p.hours)} |` : ""}`,
     );
+  out.push(...prMarkdown(m));
   out.push("", "### デモゴールと受け入れ基準", "");
   for (const p of m.pbis) {
     out.push(`#### ${ref(p.number)} ${p.title}（${spHeading(p)}）`, "");
@@ -689,6 +776,31 @@ const escHtml = (s) =>
   );
 const lines = (s) => escHtml(s).replace(/\n/g, "<br>");
 
+// スライド用 HTML の PR（#326）。Markdown と同じ PBI・同じ文言。
+function prHtml(m) {
+  if (m.prsSkip) return "";
+  const items = m.pbis
+    .filter((p) => hasPrs(p.prs))
+    .map((p) => {
+      const head = escHtml(`${ref(p.number)} ${p.title}`);
+      if (p.prs.error) return `<li>${head}: ${escHtml(PRS_ERROR)}</li>`;
+      const counts = prCountText(p.prs);
+      return `<li>${head}: ${
+        p.prs.merged.length
+          ? p.prs.merged
+              .map(
+                (r) =>
+                  `<a href="${escHtml(r.url)}">${escHtml(`#${r.number} ${r.title}`)}</a>`,
+              )
+              .join("、")
+          : "マージ済みなし"
+      }${counts ? escHtml(`（${counts}）`) : ""}</li>`;
+    });
+  const pending = prsPending(m);
+  if (!items.length && !pending) return "";
+  return `<h4>${PRS_LABEL}</h4>${items.length ? `<ul>${items.join("")}</ul>` : ""}${pending ? `<p>（${escHtml(PRS_PENDING(pending))}）</p>` : ""}`;
+}
+
 /** スライドに貼ると表になる HTML（クリップボード用。画面には挿入しない）。 */
 export function reviewHtml(
   m,
@@ -769,7 +881,7 @@ export function reviewHtml(
     .map((h) => `<th>${escHtml(h)}</th>`)
     .join(
       "",
-    )}</tr></thead><tbody>${rows}</tbody></table><h3>デモゴールと受け入れ基準</h3>${goals}<h3>残ったタスク</h3>${left}${people}${reflected}`;
+    )}</tr></thead><tbody>${rows}</tbody></table>${prHtml(m)}<h3>デモゴールと受け入れ基準</h3>${goals}<h3>残ったタスク</h3>${left}${people}${reflected}`;
 }
 
 const el = (tag, props = {}, ...children) => {
@@ -909,6 +1021,54 @@ export function renderAdded(root, m) {
       : "#review-reflection-heading",
   );
 }
+/**
+ * PBI 一覧の各行に PR（#326）を描く。読み込み中は「PR…」、読めなければ「PR を読めませんでした」（0 件と区別する）。
+ * PR の無い PBI は何も出さない。読まない構成（公開モード・サンプル表示）は表の下に 1 行で理由を出す。
+ */
+export function renderPrs(root, m) {
+  const note = root.querySelector("#review-prs-note");
+  if (note) {
+    note.hidden = !m.prsSkip;
+    note.textContent = m.prsSkip || "";
+  }
+  for (const p of m.pbis) {
+    const box = root.querySelector(`[data-review-prs="${CSS.escape(p.id)}"]`);
+    if (!box) continue;
+    const s = p.prs;
+    box.className = "review-prs";
+    if (m.prsSkip || (s && !hasPrs(s))) {
+      box.replaceChildren();
+      continue;
+    }
+    if (s === undefined) {
+      box.classList.add("review-unset");
+      box.replaceChildren("PR…");
+      continue;
+    }
+    if (s.error) {
+      box.classList.add("review-unset");
+      box.replaceChildren(PRS_ERROR);
+      continue;
+    }
+    const counts = prCountText(s);
+    box.replaceChildren(
+      ...s.merged.map((r) =>
+        el(
+          "a",
+          {
+            class: "review-pr",
+            href: r.url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            title: `マージ済み · #${r.number} ${r.title}`,
+          },
+          `#${r.number} ${r.title}`,
+        ),
+      ),
+      ...(counts ? [el("span", { class: "review-pr-counts" }, counts)] : []),
+    );
+  }
+}
 export function renderReview(root, m, notes) {
   const stat = (label, value, hint = "") =>
     el(
@@ -968,7 +1128,13 @@ export function renderReview(root, m, notes) {
           "tr",
           { "data-review-pbi": p.id },
           el("td", {}, link(p.url, ref(p.number))),
-          el("td", {}, p.title),
+          el(
+            "td",
+            {},
+            p.title,
+            // PR（#326）は後から届くので renderPrs が埋める。PR の無い PBI は空のまま。
+            el("div", { class: "review-prs", "data-review-prs": p.id }),
+          ),
           el(
             "td",
             {
@@ -1104,6 +1270,7 @@ export function renderReview(root, m, notes) {
       : []),
     el("h3", {}, "PBI 一覧"),
     table,
+    el("p", { id: "review-prs-note", class: "review-cut-text", hidden: true }),
     // 平均に収まる線（#221）。ベロシティが届いてから renderCut が埋める。
     el("p", { id: "review-cut", class: "review-cut-text", hidden: true }),
     el("h3", {}, "デモゴールと受け入れ基準"),
@@ -1154,6 +1321,7 @@ export function renderReview(root, m, notes) {
     el("div", { id: "review-carried", class: "review-carried", hidden: true }),
     reflection,
   );
+  renderPrs(root, m);
 }
 
 // レビュー中の Sprint 自身（期日当日や、終わった Sprint を選んで開いたとき）は「前回」にしない。
@@ -1937,6 +2105,15 @@ export const PBI_TABLE_IMAGE_WIDTH = 1200;
 const pbiTablePalette = { done: "#1f7a4d", canceled: "#7b8290" };
 // 画像の「状態」は発表で読み上げる 3 択（完了・未完・見送り）。見送りは計画にも合計にも数えない。
 const doneText = (p) => (p.done ? "完了" : p.canceled ? "見送り" : "未完");
+// 画像の PR はマージ済みの件数だけ。読めなかった PBI は「PR 不明」で 0 件と区別し、PR の無い PBI は何も出さない。
+const prImageText = (s) =>
+  !s
+    ? ""
+    : s.error
+      ? "PR 不明"
+      : s.merged.length
+        ? `PR ${s.merged.length}件`
+        : "";
 
 /**
  * @param {ReturnType<typeof reviewModel>} m
@@ -2000,6 +2177,9 @@ export function pbiTableImageSvg(m, cut = null) {
     const y = top + headHeight + rowHeight * r,
       base = y + 31;
     const state = doneText(p);
+    // PR（#326）は件数だけを題の欄の右端に置き、表の幅を増やさない。読めなかった PBI は 0 件と区別する。
+    const prs = prImageText(p.prs),
+      prWidth = prs ? [...prs].reduce((w, ch) => w + glyph(ch, 14), 0) + 12 : 0;
     out.push(
       `<g data-pbi-row="${r}" data-number="${p.number ?? ""}" data-sp="${xml(spText(p))}" data-state="${state}">`,
       `<rect x="${pad}" y="${y}" width="${W - pad * 2}" height="${rowHeight}" fill="${r % 2 ? boardPalette.lane : boardPalette.background}"/>`,
@@ -2010,9 +2190,20 @@ export function pbiTableImageSvg(m, cut = null) {
         18,
         500,
         p.canceled ? pbiTablePalette.canceled : boardPalette.ink,
-        fit(p.title, titleWidth - 28, 18).line,
+        fit(p.title, titleWidth - 28 - prWidth, 18).line,
         ' data-pbi-title=""',
       ),
+      prs
+        ? text(
+            x.title + titleWidth - 14,
+            base,
+            14,
+            600,
+            boardPalette.muted,
+            prs,
+            ` text-anchor="end" data-pbi-prs="${xml(prs)}"`,
+          )
+        : "",
       text(
         x.sp + spWidth / 2,
         base,

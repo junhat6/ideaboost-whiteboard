@@ -1865,3 +1865,121 @@ test("notes written while the shared store is unreadable are kept as a conflict 
   await expect(reason).toHaveValue("仕様の確認待ち");
   expect(f.reviewNotes.writes).toHaveLength(0);
 });
+
+// PBI と子タスクを閉じる PR（#326）: 表示中の PBI と子タスクだけを 3 件ずつ読み、マージ済みを題の下に並べ、
+// オープン / ドラフトは件数だけ。読めなかった PBI は 0 件と区別し、Markdown にリンク、画像には件数だけ載せる。
+test("review PBI list shows PRs closing the PBI or its tasks, keeps read failures apart and never widens the image", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = await setup(page);
+  const pr = (number: number, state: string, isDraft = false) => ({
+    number,
+    title: `デモの変更 ${number}`,
+    url: `https://github.com/engineer-first/idea-boost/pull/${number}`,
+    state,
+    isDraft,
+  });
+  const asked: number[] = [];
+  let active = 0,
+    peak = 0;
+  await page.route("**/api/issues/*/pull-requests*", async (r) => {
+    const number = Number(
+      r
+        .request()
+        .url()
+        .match(/issues\/(\d+)\//)![1],
+    );
+    asked.push(number);
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise((done) => setTimeout(done, 5));
+    active--;
+    // #1 の子タスク #100 にマージ済みとドラフト、#2 は PBI 自身の読み取りが失敗する。
+    if (number === 100)
+      return r.fulfill({
+        json: {
+          prs: [pr(900, "MERGED"), pr(901, "OPEN", true), pr(902, "CLOSED")],
+          nextCursor: null,
+        },
+      });
+    if (number === 2)
+      return r.fulfill({
+        status: 502,
+        json: { error: "github_request_failed" },
+      });
+    return r.fulfill({ json: { prs: [], nextCursor: null } });
+  });
+  await page.reload();
+  await expect(page.locator(".pbi-title")).toHaveCount(6);
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob: Blob) => {
+      if (blob.type.startsWith("image/svg"))
+        (window as any).pbiSvg = blob.text();
+      return create(blob);
+    };
+  });
+  const before = f.posts();
+  await openReview(page);
+  const dialog = page.locator("#sprint-review-dialog");
+  const first = dialog.locator('[data-review-prs="p0"]');
+  await expect(first.locator("a")).toHaveText(["#900 デモの変更 900"]);
+  await expect(first.locator("a")).toHaveAttribute("target", "_blank");
+  await expect(first).toContainText("ドラフト 1件");
+  await expect(first).not.toContainText("902");
+  await expect(dialog.locator('[data-review-prs="p1"]')).toHaveText(
+    "PR を読めませんでした",
+  );
+  // 全 PBI を読み終えるまで待つ（PR の無い PBI は空のまま）。
+  await expect(dialog.locator(".review-prs", { hasText: "PR…" })).toHaveCount(
+    0,
+  );
+  await expect(dialog.locator('[data-review-prs="p2"]')).toBeEmpty();
+  // 表示中の 6 PBI とその子タスクだけを読み、同時に 3 件までしか読まない。7 件目の PBI（#7）は読まない。
+  expect(asked).not.toContain(7);
+  expect(asked).toContain(100);
+  expect(peak).toBeLessThanOrEqual(3);
+  await dialog.locator("#sprint-review-copy").click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "コピーしました",
+  );
+  const text = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return (await item.getType("text/plain")).text();
+  });
+  expect(text).toContain(
+    "#### マージした PR\n\n- #1 チームのアイデアを共有して育てる 1: [#900 デモの変更 900](https://github.com/engineer-first/idea-boost/pull/900)（ドラフト 1件）\n- #2 ",
+  );
+  expect(text).toContain(": PR を読めませんでした");
+  expect(text).not.toContain("読み込み中");
+  // 開き直しても 5 分の間は読めた Issue を読み直さない（読めなかった #2 だけ読み直す）。
+  const reads = asked.length;
+  await page.keyboard.press("Escape");
+  await openReview(page);
+  await expect(first.locator("a")).toHaveCount(1);
+  await expect(dialog.locator(".review-prs", { hasText: "PR…" })).toHaveCount(
+    0,
+  );
+  expect(asked.slice(reads)).toEqual([2]);
+  await dialog.getByRole("button", { name: "PBI 一覧を画像でコピー" }).click();
+  await expect(dialog.locator("#sprint-review-status")).toContainText(
+    "PBI 一覧を画像でコピーしました",
+  );
+  const image = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await item.getType("image/png"));
+    return {
+      width: bitmap.width,
+      svg: (await (window as any).pbiSvg) as string,
+    };
+  });
+  expect(image.width).toBe(2400);
+  expect(image.svg).toContain('data-pbi-prs="PR 1件"');
+  expect(image.svg).toContain('data-pbi-prs="PR 不明"');
+  await page.screenshot({
+    path: `.wrangler/review-prs-${page.viewportSize()!.width}.png`,
+  });
+  expect(f.posts()).toBe(before);
+});
