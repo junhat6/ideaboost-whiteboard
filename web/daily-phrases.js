@@ -236,19 +236,27 @@ export function laterItems(members, entries) {
         const text = raw.replace(/^\s*(?:[-*・●○]|\d+[.)．])\s*/, "").trim();
         if (!text || seen.has(text) || !isLaterLine(text)) continue;
         seen.add(text);
-        const lower = text.toLowerCase();
-        const withWho = members
-          .filter(
-            (o) =>
-              o.login !== m.login &&
-              (o.names || []).some(
-                (n) => n.length >= 2 && lower.includes(n.toLowerCase()),
-              ),
-          )
-          .map((o) => o.login);
+        const withWho = mentioned(text, members).filter((l) => l !== m.login);
         out.push({ login: m.login, field, text, with: withWho });
       }
     }
   }
   return out;
+}
+
+/**
+ * 文に名前（callNames の呼び名、2 文字以上）が出てくるメンバーの login を、members の順で返す。
+ * あとで話すの「関係する人」と、前回の講評（#316）で誰に向けた話かを見るのに使う。
+ * @param {string} text
+ * @param {{login: string, names?: string[]}[]} members
+ */
+export function mentioned(text, members) {
+  const lower = String(text || "").toLowerCase();
+  return members
+    .filter((o) =>
+      (o.names || []).some(
+        (n) => n.length >= 2 && lower.includes(n.toLowerCase()),
+      ),
+    )
+    .map((o) => o.login);
 }

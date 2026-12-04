@@ -10,6 +10,7 @@ import {
   routeSegments,
   stripFillers,
   laterItems,
+  mentioned,
 } from "./daily-phrases.js";
 import {
   planLines,
@@ -88,6 +89,7 @@ const state = {
   day: null,
   previous: null,
   promises: {}, // login → 期限が来た約束（#285、/api/daily が返す）
+  lastTeacher: null, // 前回の講評 {date, memos: [{id, text}]}（#316、/api/daily が返す）
   carry: {}, // login → 前回の「今日やること」の続いている回数と、その後出てこない項目（#288、/api/daily が返す）
   dates: [],
   features: { ai: false, voice: false, github: false },
@@ -160,6 +162,7 @@ async function load(date) {
     previous: r.data.previous,
     promises: r.data.promises || {},
     carry: r.data.carry || {},
+    lastTeacher: r.data.lastTeacher || null,
     dates: r.data.dates,
     duties: r.data.duties || {},
     // 既定の別名（secret）。呼び名の照合にだけ使い、「並び・呼び名」の保存には入れない。
@@ -727,6 +730,7 @@ function memberStage(login) {
     { class: "stage-inner" },
     head,
     promiseBox(login),
+    teacherNote(login),
     dutiesBlock(login),
     transcriptBox(login),
     entryProblem(d),
@@ -1560,6 +1564,7 @@ function memoStage(phase) {
     { class: "stage-inner memo-stage" },
     stageHead(MEMO_TITLES[phase]),
     phase === "general" ? focusBox() : null,
+    phase === "general" ? teacherBox() : null,
     phase === "teacher" ? laterBox() : null,
     list,
     el(
@@ -1588,23 +1593,100 @@ function laterList() {
     const d = state.drafts.get(state.date + "|" + login);
     entries[login] = { ...(e || {}), ...(d ? d.fields : {}) };
   }
-  return laterItems(
-    state.roster.map((login) => ({
+  return laterItems(callMembers(), entries);
+}
+// 名簿の人と、呼ばれうる名前（呼び名・別名・既定の別名・login の読み）。発表の順。
+function callMembers() {
+  return state.roster.map((login) => ({
+    login,
+    names: callNames({
+      name: memberName(login),
+      aliases: [
+        state.settings.members?.[login]?.aliases,
+        state.defaultAliases?.[login],
+      ]
+        .filter(Boolean)
+        .join("、"),
       login,
-      names: [
-        ...callNames({
-          name: memberName(login),
-          aliases: [
-            state.settings.members?.[login]?.aliases,
-            state.defaultAliases?.[login],
-          ]
-            .filter(Boolean)
-            .join("、"),
-          login,
-        }),
-      ],
-    })),
-    entries,
+    }),
+  }));
+}
+
+// 前回の講評（#316）: 前の記録の日の講評のメモを、次のデイリーの全体の連絡の番（全部）と、名前が出てくる人の番
+// （その人の分だけ）に出す。講評で言われたことに次の日どう応えたかを、進行の中でつなぐため。人の入力は増やさず、
+// AI も呼ばない。サーバーが持ち越しと同じ日の読みから返す lastTeacher を映すだけ。
+function teacherMemos() {
+  const last = state.lastTeacher;
+  if (!last?.memos?.length || last.date >= state.date) return [];
+  const members = callMembers();
+  return last.memos.map((m) => ({ ...m, who: mentioned(m.text, members) }));
+}
+function teacherBox() {
+  const memos = teacherMemos();
+  if (!memos.length) return null;
+  return el(
+    "section",
+    { class: "teacher-last", "aria-labelledby": "teacher-last-title" },
+    el(
+      "h2",
+      { id: "teacher-last-title" },
+      `前回の講評（${shortDate(state.lastTeacher.date)}）`,
+    ),
+    el(
+      "ul",
+      { class: "teacher-last-items" },
+      ...memos.map((m) =>
+        el(
+          "li",
+          { class: "teacher-last-item" },
+          el("p", { class: "teacher-last-text" }, m.text),
+          m.who.length
+            ? el(
+                "span",
+                { class: "teacher-last-who" },
+                ...m.who.map((login) =>
+                  el(
+                    "button",
+                    {
+                      type: "button",
+                      class: "link",
+                      onclick: () => selectPhase(login),
+                    },
+                    memberName(login),
+                  ),
+                ),
+              )
+            : null,
+        ),
+      ),
+    ),
+  );
+}
+function teacherNote(login) {
+  const memos = teacherMemos().filter((m) => m.who.includes(login));
+  if (!memos.length) return null;
+  return el(
+    "section",
+    {
+      class: "teacher-last teacher-note",
+      "aria-labelledby": "teacher-note-title",
+    },
+    el(
+      "h2",
+      { id: "teacher-note-title" },
+      `前回の講評で（${shortDate(state.lastTeacher.date)}）`,
+    ),
+    el(
+      "ul",
+      { class: "teacher-last-items" },
+      ...memos.map((m) =>
+        el(
+          "li",
+          { class: "teacher-last-item" },
+          el("p", { class: "teacher-last-text" }, m.text),
+        ),
+      ),
+    ),
   );
 }
 function laterBox() {

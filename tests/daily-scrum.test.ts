@@ -15,6 +15,7 @@ import {
   stepPhase,
   isLaterLine,
   laterItems,
+  mentioned,
 } from "../web/daily-phrases.js";
 
 class MemoryLedger implements Ledger {
@@ -927,6 +928,38 @@ test("保存期間を過ぎた日は消える前でも読ませず、前日の�
   const old = await (await s.fetch(get("2026-12-01"))).json();
   assert.deepEqual(old.day.entries, {});
   assert.equal(ledger.rows.has("day:2026-12-01"), true);
+});
+
+test("前回の講評: 基準日より前で講評のメモがある最後の日を返し、空の本文は除く。無ければ null", async () => {
+  const s = store();
+  const memo = (date: string, phase: string, text: string) =>
+    s.fetch(post({ requestId: id(), op: "memo-add", date, phase, text }));
+  assert.equal(
+    (await (await s.fetch(get("2026-12-03"))).json()).lastTeacher,
+    null,
+  );
+  await memo("2026-11-30", "teacher", "古い講評");
+  await memo("2026-12-01", "teacher", "alice は資料を今週中に");
+  await memo("2026-12-01", "teacher", "全体: 発表を短く");
+  // 講評の無い日（連絡だけ）は飛ばし、基準日の当日の講評は「前回」に含めない。
+  await memo("2026-12-02", "general", "連絡だけ");
+  await memo("2026-12-03", "teacher", "今日の講評");
+  const r = await (await s.fetch(get("2026-12-03"))).json();
+  assert.equal(r.lastTeacher.date, "2026-12-01");
+  assert.deepEqual(
+    r.lastTeacher.memos.map((m: { text: string }) => m.text),
+    ["alice は資料を今週中に", "全体: 発表を短く"],
+  );
+  const members = [
+    { login: "alice", names: callNames({ name: "山田 花子", login: "alice" }) },
+    { login: "bob", names: callNames({ name: "佐藤", login: "bob" }) },
+  ];
+  assert.deepEqual(mentioned("花子さんは資料を今週中に", members), ["alice"]);
+  assert.deepEqual(mentioned("佐藤さんと山田さんで相談", members), [
+    "alice",
+    "bob",
+  ]);
+  assert.deepEqual(mentioned("全体: 発表を短く", members), []);
 });
 
 test("第一責任は人ごとに 3 つまで、日をまたいで残り、rev で競合を検出する", async () => {
