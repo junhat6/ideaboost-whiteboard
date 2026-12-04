@@ -88,6 +88,7 @@ Cloudflare OAuthとGitHub sudo本人確認は完了。指定アカウントだ�
   - `npx wrangler secret put ELEVENLABS_API_KEY --name ideaboost-whiteboard`（ElevenLabs の API キー。権限は Speech to Text だけにしてよい）
 - secret は置いた直後から効く（deploy は要らない）。外すときは `npx wrangler secret delete <名前> --name ideaboost-whiteboard`。外すと画面のボタンが消え、API は 404。
 - 音声で呼ぶ既定の別名は secret `DAILY_MEMBER_ALIASES`（JSON。`{"login": "別名、別名"}`、各 120 字まで）。実名を含むのでリポジトリ・Issue に書かない。画面の「並び・呼び名」で保存した別名が優先する。
+- 「管理簿の形でコピー」の行の順と氏名は secret `DAILY_SHEET_MEMBERS`（JSON。`[{"login": "...", "name": "氏名"}, …]` を学校の DS 管理簿の行の順に。氏名は管理簿のプルダウンの値と同じ字で、各 40 字まで）。実名なのでリポジトリ・Issue・ログに書かない。無い人は呼び名で後ろに付き、コピーの知らせにその人数が出る。
 - 1 日の上限: AI 300 回・デイリーの見積り 4,000 neurons・音声のトークン 40 回（チーム全体、DO で数える）。音声は 1 回 30 分で自動で止まる。
 - 記録の保存期間は 180 日。確認は読み取りだけで行う: チームモードで `/daily` を開き、自分の行に試しの文を書いて消す（実 Issue には書かない）。
 - 本番の動作確認（service token、記録は読まない・GitHub へは書かない）:

@@ -95,22 +95,65 @@ export function stripFillers(text) {
   );
 }
 
-/** 日付を管理簿の形（2026/12/03）にする。 */
-export const sheetDate = (date) => date.replaceAll("-", "/");
+/** 日付を管理簿の形（12/03）にする。年は書かない（シートの見出しで分かる）。 */
+export const sheetDate = (date) => date.slice(5).replace("-", "/");
 
-/** 管理簿の 1 日分の行。日付・氏名・出欠・昨日したこと・今日すること・困っていること。 */
+/**
+ * 1 つのセルに収める 1 行の文。記入は 1 項目 1 行なので、行頭の「・」などと行末の句読点を落とし、「、」でつなぐ。
+ * 管理簿はセル内の改行で行が高くなるので、改行もタブも残さない。
+ */
+export function sheetCell(text) {
+  return String(text ?? "")
+    .split(/\r?\n/)
+    .map((l) =>
+      l
+        .replace(/\t/g, " ")
+        .replace(/^\s*(?:[・•●○*‐－]|-(?=\s)|\d+[)．）]|\d+\.(?=\s))\s*/, "")
+        .replace(/[、,。．.\s]+$/, "")
+        .trim(),
+    )
+    .filter(Boolean)
+    .join("、");
+}
+
+/**
+ * 管理簿（学校の DS 管理簿）の 1 日分の行。列は A 日付・B 氏名・C 出欠・D 昨日したこと・E/F 空・G 今日すること・
+ * H/I 空・J 困っていること。日付はその日の 1 行目だけに入れる。欠席の人は氏名と出欠だけ。
+ * members は管理簿の行の順に並べて渡す（発表の順ではない）。
+ */
 export function sheetRows(date, members, entries) {
-  return members.map(({ login, name }) => {
+  return members.map(({ login, name }, i) => {
     const e = entries[login];
+    const absent = !!e?.absent;
+    const cell = (k) => (absent ? "" : sheetCell(e?.[k]));
     return [
-      sheetDate(date),
+      i === 0 ? sheetDate(date) : "",
       name,
-      e?.absent ? "欠席" : "出席",
-      e?.absent ? "" : (e?.yesterday ?? ""),
-      e?.absent ? "" : (e?.today ?? ""),
-      e?.absent ? "" : (e?.blockers ?? ""),
+      absent ? "欠席" : "出席",
+      cell("yesterday"),
+      "",
+      "",
+      cell("today"),
+      "",
+      "",
+      cell("blockers"),
     ];
   });
+}
+
+/**
+ * 管理簿の行の順。secret の並び（氏名つき）を先に、残りの名簿の人を呼び名で後ろに付ける。
+ * sheetMembers は [{login, name}]（Worker が名簿の人だけに絞ったもの）。
+ */
+export function sheetOrder(roster, sheetMembers, nameOf) {
+  const listed = (sheetMembers || []).filter((m) => roster.includes(m.login));
+  const seen = new Set(listed.map((m) => m.login));
+  return [
+    ...listed.map((m) => ({ login: m.login, name: m.name, full: true })),
+    ...roster
+      .filter((l) => !seen.has(l))
+      .map((login) => ({ login, name: nameOf(login), full: false })),
+  ];
 }
 
 /** スプレッドシートに貼れる TSV。改行・タブ・引用符を含むセルは引用符で囲む。 */
