@@ -1077,6 +1077,53 @@ kbd {
   font-size: 12px;
 }
 
+/* 前回の講評（#316）: 全体の連絡の番に全部、メンバーの番にはその人の名前が出てくるメモだけ */
+.teacher-last {
+  margin-top: 12px;
+  padding: 12px 18px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  border-radius: 10px;
+  background: var(--soft);
+}
+.teacher-note {
+  margin: 0 0 12px;
+}
+.teacher-last h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.teacher-last-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.teacher-last-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+.teacher-last-text {
+  flex: 1 1 24em;
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.teacher-last-who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
 /* 今日気にかけること（#308）: 全体の連絡の番に、期限が来た約束と長く続いている項目をまとめて出す */
 .focus-box {
   padding: 14px 18px;

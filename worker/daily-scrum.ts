@@ -307,6 +307,17 @@ function untouchedSince(backup: ClearBackup, day: DailyDay) {
     Object.keys(day.entries).every((l) => day.entries[l].rev === backup.revs[l])
   );
 }
+/** 前回の講評（#316）: 新しい順の日から、講評のメモがある最初の日の本文を積んだ順で返す。無ければ null。 */
+export function lastTeacher(days: DailyDay[]) {
+  const day = days.find((d) => d.memos?.teacher?.some((m) => m.text.trim()));
+  if (!day) return null;
+  return {
+    date: day.date,
+    memos: day.memos.teacher
+      .filter((m) => m.text.trim())
+      .map((m) => ({ id: m.id, text: m.text })),
+  };
+}
 const emptyDay = (date: string): DailyDay => ({
   date,
   entries: {},
@@ -483,7 +494,7 @@ export class DailyScrumStore {
     const expired = date < addDays(jstDate(this.now()), -RETENTION_DAYS);
     const day = expired ? emptyDay(date) : await this.day(date);
     const history = expired
-      ? { promises: {}, carry: {} }
+      ? { promises: {}, carry: {}, lastTeacher: null }
       : await this.history(date, day, live, roster);
     return json({
       ok: true,
@@ -494,6 +505,7 @@ export class DailyScrumStore {
       day,
       promises: history.promises,
       carry: history.carry,
+      lastTeacher: history.lastTeacher,
       previous: prev
         ? {
             date: prev.date,
@@ -509,10 +521,12 @@ export class DailyScrumStore {
   }
 
   /**
-   * 基準日より前の記録の日を新しい順に、最大 PLANS_LOOKBACK 日読み、2 つを返す（読み取り専用、新しい保存先は作らない）。
+   * 基準日より前の記録の日を新しい順に、最大 PLANS_LOOKBACK 日読み、3 つを返す（読み取り専用、新しい保存先は作らない）。
    * - promises: ツッコミで出た約束（#285）。期限が基準日以前で、まだ「昨日やったこと」に出てこないもの。
    * - carry: その人の番に出す持ち越し（#288）。基準日より前に最後に言った「今日やること」の各項目が何回続いているかと、
    *   その 1 つ前の記入で言ったのに出てこなくなった項目。みんなのやること（view=plans）と同じ carryover で数える。
+   * - lastTeacher: 前回の講評（#316）。基準日より前で講評のメモがある最後の日の、メモの本文（積んだ順）。
+   *   持ち越しと同じ日の読みから作り、読み取りは増やさない。
    */
   private async history(
     date: string,
@@ -532,6 +546,7 @@ export class DailyScrumStore {
           .filter((p) => p.date)
           .map(({ login, ...rest }) => [login, rest]),
       ),
+      lastTeacher: lastTeacher(older),
     };
   }
 
