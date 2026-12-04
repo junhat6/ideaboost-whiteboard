@@ -708,6 +708,91 @@ test("発言を整える（tidy）: 番の文字起こしが要り、今の欄�
   assert.equal(injected.split("</transcript>").length, 2);
 });
 
+test("全体の連絡・講評（memo）: 番の文字起こしから項目を取り出し、人のメモと人が消した項目を渡して、1 項目 1 行で返す", async () => {
+  const runs = [];
+  const h = harness({
+    env: {
+      MEETINGS_AI_ENABLED: "true",
+      AI: {
+        run: async (_m, input) => {
+          runs.push(input);
+          return {
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content:
+                    '{"items":["・12/10 は休講","発表の\\n締切は金曜","12/10 は休講",""]}',
+                },
+              },
+            ],
+          };
+        },
+      },
+      MEETINGS_BUDGET: {
+        getByName: () => ({
+          reserve: async () => ({ ok: true }),
+          settle: async () => {},
+        }),
+      },
+    },
+  });
+  const bad = await h.run(
+    "/api/daily/ai",
+    post({ mode: "memo", phase: "alice", transcript: "x" }),
+  );
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.json()).error, "invalid_phase");
+  const empty = await h.run(
+    "/api/daily/ai",
+    post({ mode: "memo", phase: "general", transcript: " " }),
+  );
+  assert.equal((await empty.json()).error, "transcript_required");
+  assert.equal(runs.length, 0);
+  const r = await (
+    await h.run(
+      "/api/daily/ai",
+      post({
+        mode: "memo",
+        phase: "general",
+        transcript: "じゃあ始めます\nえー、12/10 は休講です",
+        current: "手で書いた連絡",
+        dropped: "消された項目",
+      }),
+    )
+  ).json();
+  // 項目の中の改行と「・」は外し、空と重複は捨てる。
+  assert.deepEqual(r.result, { items: ["12/10 は休講", "発表の 締切は金曜"] });
+  assert.equal(
+    runs[0].response_format.json_schema.properties.items.type,
+    "array",
+  );
+  const general = runs[0].messages[1].content;
+  for (const part of [
+    "<transcript>",
+    "<current>",
+    "<dropped>",
+    "全体の連絡・共有事項",
+    "締切や日付",
+    "誰が何をするか",
+    "言いよどみ",
+    "進行の会話",
+    "推測で埋めず",
+    "聞こえたとおり",
+  ])
+    assert.ok(general.includes(part), part);
+  assert.match(runs[0].messages[0].content, /<dropped>/);
+  await h.run(
+    "/api/daily/ai",
+    post({ mode: "memo", phase: "teacher", transcript: "次までに直して" }),
+  );
+  const teacher = runs.at(-1).messages[1].content;
+  for (const part of ["先生からの講評", "指摘と助言", "意味を変えず"])
+    assert.ok(teacher.includes(part), part);
+  // 人のメモが無ければ <current> の枠は送らない（決まりの文の中の言及だけ）。
+  assert.ok(!teacher.includes("<current>\n"));
+});
+
 test("温め（warm）: 発言を含まない短い呼び出しを 1 回だけ、回数と予算の枠を通して行う", async () => {
   const runs = [];
   const quota = [];

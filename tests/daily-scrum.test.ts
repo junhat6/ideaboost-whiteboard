@@ -13,6 +13,8 @@ import {
   sheetRows,
   sheetOrder,
   toTsv,
+  toSheetHtml,
+  sheetShortOk,
   stepPhase,
   isLaterLine,
   laterItems,
@@ -406,6 +408,84 @@ test("全体連絡・講評のメモは積み重ね、rev で直す・消す。�
   );
 });
 
+test("AI の項目（memo-ai）は印の付いたメモだけを置き換え、人のメモ・人が直した項目は残し、人が消した項目を覚える", async () => {
+  const s = store();
+  const send = async (body: object) => {
+    const r = await s.fetch(
+      post({ requestId: id(), date: "2026-12-03", phase: "teacher", ...body }),
+    );
+    return { status: r.status, body: await r.json() };
+  };
+  const human = (await send({ op: "memo-add", text: "手で書いた講評" })).body
+    .memo;
+  const first = await send({
+    op: "memo-ai",
+    base: [],
+    texts: ["発表は 3 分に収める", "図を 1 枚に減らす"],
+  });
+  assert.equal(first.status, 200);
+  const [a, b] = first.body.memos.slice(1);
+  assert.deepEqual(
+    first.body.memos.map((m: { text: string; ai?: boolean }) => [
+      m.text,
+      !!m.ai,
+    ]),
+    [
+      ["手で書いた講評", false],
+      ["発表は 3 分に収める", true],
+      ["図を 1 枚に減らす", true],
+    ],
+  );
+  // 置き換えは base（今の AI の項目の id:rev）が合うときだけ。同じ本文の項目は id をそのまま使う。
+  const second = await send({
+    op: "memo-ai",
+    base: [`${a.id}:${a.rev}`, `${b.id}:${b.rev}`],
+    texts: ["発表は 3 分に収める", "次回までにデモを録画する"],
+  });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.memos[0].id, human.id);
+  assert.equal(second.body.memos[1].id, a.id);
+  assert.notEqual(second.body.memos[2].id, b.id);
+  // 古い base（人が直した・別の置き換えの後）は競合。人のメモは消えない。
+  const stale = await send({
+    op: "memo-ai",
+    base: [`${a.id}:${a.rev}`, `${b.id}:${b.rev}`],
+    texts: [],
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error, "daily_conflict");
+  // 人が直した AI の項目は人のメモになり、次の置き換えの対象から外れる。
+  const c = second.body.memos[2];
+  const edited = await send({
+    op: "memo-edit",
+    id: a.id,
+    rev: a.rev,
+    text: "発表は 3 分以内",
+  });
+  assert.equal(edited.body.memo.ai, undefined);
+  // 人が消した AI の項目は、その日の dropped に残る（次の取り出しで作り直させない）。
+  await send({ op: "memo-remove", id: c.id, rev: c.rev });
+  const day = (await (await s.fetch(get("2026-12-03"))).json()).day;
+  assert.deepEqual(day.dropped, { teacher: ["次回までにデモを録画する"] });
+  assert.deepEqual(
+    day.memos.teacher.map((m: { text: string }) => m.text),
+    ["手で書いた講評", "発表は 3 分以内"],
+  );
+  const after = await send({ op: "memo-ai", base: [], texts: ["新しい指摘"] });
+  assert.equal(after.status, 200);
+  assert.equal(after.body.memos.length, 3);
+  // 形の誤り: 項目が多すぎる・base が壊れている。
+  assert.equal(
+    (await send({ op: "memo-ai", base: [], texts: Array(21).fill("x") }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (await send({ op: "memo-ai", base: ["bad"], texts: [] })).status,
+    400,
+  );
+});
+
 test("並び・呼び名は名簿の人だけ、rev で競合を検出する", async () => {
   const s = store();
   const ok = await (
@@ -705,6 +785,42 @@ test("管理簿の形: A 日付（1 行目だけ・12/03）・B 氏名・C 出�
     toTsv(rows),
     "12/03\tA\t出席\tx、w\t\t\ty、z 2\t\t\tq\n\tB\t欠席\t\t\t\t\t\t\t\n\tC\t出席\t\t\t\t\t\t\t",
   );
+});
+
+test("管理簿に貼る HTML: 昨日・今日・困りごとは colspan=3（管理簿の D:F・G:I・J:L の結合を外さない）、書式は管理簿と同じ罫線・Arial だけ", () => {
+  const rows = sheetRows("2026-12-03", [{ login: "a", name: "A<b>" }], {
+    a: { yesterday: "x & y", today: "t", blockers: "", absent: false },
+  });
+  const html = toSheetHtml(rows);
+  const cells = [...html.matchAll(/<td([^>]*)>(.*?)<\/td>/g)];
+  assert.deepEqual(
+    cells.map((m) => m[2]),
+    ["12/03", "A&lt;b&gt;", "出席", "x &amp; y", "t", ""],
+  );
+  assert.deepEqual(
+    cells.map((m) => /colspan="3"/.test(m[1])),
+    [false, false, false, true, true, true],
+  );
+  // 貼り先の書式を HTML の書式で置き換えるので、管理簿の罫線・フォントを書き、色・背景・太字は書かない。
+  for (const [, attrs] of cells) {
+    assert.match(
+      attrs,
+      /border:1px solid #000000;font-family:Arial;vertical-align:bottom/,
+    );
+    assert.doesNotMatch(attrs, /color|background|font-weight|font-size/);
+  }
+});
+
+test("管理簿用の短い文（#324）: 元に無い数字・英字の語が出たもの、長すぎるもの、空は使わない", () => {
+  const src =
+    "PR #312 のレビュー対応、Cloudflare の設定を確認、図を 3 枚作る、台本の見直し";
+  assert.equal(sheetShortOk("PR #312 のレビュー対応、図 3 枚", src), true);
+  assert.equal(sheetShortOk("レビュー対応と図作り", src), true); // 省くのはよい
+  assert.equal(sheetShortOk("PR #321 のレビュー対応", src), false); // 数字が変わった
+  assert.equal(sheetShortOk("AWS の設定を確認", src), false); // 固有名詞が変わった
+  assert.equal(sheetShortOk("ｃｌｏｕｄｆｌａｒｅ の設定", src), true); // 全角・大小は同じ語
+  assert.equal(sheetShortOk("", src), false);
+  assert.equal(sheetShortOk("あ".repeat(41), src), false);
 });
 
 test("管理簿の順: secret の並び（名簿の人だけ）を先に、残りの名簿の人を呼び名で後ろに付ける", () => {
