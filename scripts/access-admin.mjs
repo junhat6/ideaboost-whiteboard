@@ -364,7 +364,7 @@ async function classroomMic(options = {}) {
 
 /** 教室の PC に設定ファイルを置く。秘密は ssh の標準入力で渡し、画面・引数・ログに出さない。 */
 async function classroomMicInstall(destination, source) {
-  if (!/^[a-z0-9_.-]+@[a-z0-9_.-]+$/i.test(destination ?? ""))
+  if (!/^[a-z0-9][a-z0-9_.-]*@[a-z0-9][a-z0-9_.-]*$/i.test(destination ?? ""))
     throw new Error("ssh 先を user@host で渡す");
   const id = keychain(keychainClassroom);
   const secret = keychain(`${keychainClassroom}-secret`);

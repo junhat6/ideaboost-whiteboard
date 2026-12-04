@@ -2527,7 +2527,13 @@ async function startVoice() {
     toast(message(r.data.error || "voice_unavailable"));
     return;
   }
-  Object.assign(voice, { active: true, stream, remote: false, session: "" });
+  Object.assign(voice, {
+    active: true,
+    stream,
+    remote: false,
+    session: "",
+    startedAt: Date.now(),
+  });
   // この画面が進行役になる（だれかが先に名乗っていたら denied で止まる）。
   claimHost();
   voice.rec = startRecognizer({
@@ -2560,6 +2566,7 @@ function voiceKeyterms() {
   return terms;
 }
 function voiceStarted(text) {
+  voice.startedAt = Date.now();
   const button = $("#voice-toggle");
   button.disabled = false;
   button.setAttribute("aria-pressed", "true");
@@ -2606,7 +2613,8 @@ function micChoice() {
 function renderMicChoice() {
   const select = $("#mic-source");
   if (!select) return;
-  select.hidden = !state.features.voice;
+  // 音声入力の間は選べないので隠す（使っているマイクと状態は横の文字で出す。ヘッダーを折り返させない）。
+  select.hidden = !state.features.voice || voice.active;
   const choice = micChoice();
   const room = select.querySelector('option[value="classroom"]');
   room.textContent = !live.mic
@@ -2638,7 +2646,12 @@ function startClassroomVoice() {
   const session = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
     b.toString(16).padStart(2, "0"),
   ).join("");
-  Object.assign(voice, { active: true, remote: true, session });
+  Object.assign(voice, {
+    active: true,
+    remote: true,
+    session,
+    startedAt: Date.now(),
+  });
   claimHost();
   // 教室のマイクが聞き取りを始めたら（mic-state の listening）始まった表示にする。
   voiceStarted("教室のマイクに始めるよう伝えています…");
@@ -2651,8 +2664,8 @@ function startClassroomVoice() {
     )
       voiceState(
         live.mic
-          ? "教室のマイクから返事がありません"
-          : "教室のマイクとの接続が切れています（戻れば続きから聞き取ります）",
+          ? "● 教室のマイクから返事がありません"
+          : "● 教室のマイクが切れています",
       );
   }, 5000);
   voice.remoteSince = Date.now();
@@ -2663,15 +2676,18 @@ function onMicState(mic) {
   live.mic = mic || null;
   if (voice.active && voice.remote) {
     if (!mic) {
-      voiceState(
-        "教室のマイクとの接続が切れています（戻れば続きから聞き取ります）",
-      );
-      if (had) toast("教室のマイクとの接続が切れました。");
+      voiceState("● 教室のマイクが切れています");
+      if (had)
+        toast("教室のマイクとの接続が切れました。戻れば続きから聞き取ります。");
     } else if (mic.session === voice.session) {
       if (mic.state === "listening") voiceState("● 教室のマイクで聞き取り中");
       else if (mic.state === "error") stopVoice(micErrorMessage(mic.error));
       else if (mic.error === "time_limit")
         stopVoice("30 分たったので音声入力を止めました。");
+      else if (mic.error === "host_gone")
+        stopVoice(
+          "この画面とのつながりが途切れたので、教室のマイクを止めました。続けるときは「音声入力」を押してください。",
+        );
     }
   }
   renderMicChoice();
@@ -2884,7 +2900,7 @@ function connectLive() {
     if (!live.you) live.misses++;
     Object.assign(live, { ws: null, you: "", host: null, mic: null });
     live.remote.clear();
-    if (voice.remote) voiceState("中継が切れています（つなぎ直しています）");
+    if (voice.remote) voiceState("● 中継が切れています");
     renderMicChoice();
     if (had) render();
     else renderLive();
@@ -2923,6 +2939,7 @@ function onLive(ws, raw) {
     return;
   }
   if (m.t === "hello") {
+    live.claimed = false;
     live.you = m.you;
     live.retry = 0;
     live.misses = 0;
@@ -2935,6 +2952,7 @@ function onLive(ws, raw) {
   else if (m.t === "heard") {
     // 教室のマイクで聞こえた言葉（この画面が聞き取らせている回の分だけ）。
     if (!voice.active || !voice.remote || m.session !== voice.session) return;
+    liveBeat();
     if (live.mic?.state !== "listening")
       voiceState("● 教室のマイクで聞き取り中");
     if (m.kind === "partial") heardPartial(String(m.text || ""));
@@ -2967,7 +2985,10 @@ function setHost(h) {
   const had = live.host;
   live.host = h || null;
   if (!h) live.remote.clear();
-  if (voice.active && live.you && !isHost()) {
+  if (voice.active && Date.now() - voice.startedAt > VOICE_MAX_MS) {
+    // スリープなどで timer が止まっていた: 30 分を過ぎた回を名乗り直して再開しない。
+    stopVoice("30 分たったので音声入力を止めました。");
+  } else if (voice.active && live.you && !isHost()) {
     // 音声入力中なのに進行役でない（つなぎ直した・時間切れで外れた）: 名乗り直す。
     // 同じタブの古い席なら DO が通し、別の画面が進行役になっていれば denied で止まる。
     claimHost();
@@ -2986,6 +3007,7 @@ function claimHost() {
   live.follow = true;
   live.back = null;
   live.beatAt = Date.now();
+  live.claimed = true;
   sendLive({
     t: "claim",
     phase: state.phase,
@@ -2997,10 +3019,14 @@ function claimHost() {
   });
 }
 function releaseHost() {
-  if (isHost()) sendLive({ t: "release" });
+  // 名乗った直後（host の知らせが届く前）に止めても、必ず降りる（教室のマイクを始めさせない）。
+  if (isHost() || live.claimed) sendLive({ t: "release" });
+  live.claimed = false;
 }
 /** 進行役の生存通知。音声の処理から呼ぶ（裏のタブで timer が間引かれても途切れない）。 */
 function liveBeat() {
+  if (voice.active && Date.now() - voice.startedAt > VOICE_MAX_MS)
+    return stopVoice("30 分たったので音声入力を止めました。");
   if (!isHost() || Date.now() - live.beatAt < LIVE_BEAT_MS) return;
   live.beatAt = Date.now();
   sendLive({ t: "beat" });

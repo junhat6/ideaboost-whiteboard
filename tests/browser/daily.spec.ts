@@ -770,7 +770,7 @@ test("音声: 話している途中で次の人へ移っても、確定した発
   await say("committed_transcript", "今日やることは発表資料を作ります");
   await expect
     .poll(() => aiCalls.filter((c) => c.mode === "tidy").map((c) => c.name))
-    .toContain("Alice");
+    .toContain("Alice Example");
   expect(
     aiCalls.find((c) => c.mode === "tidy" && c.name === "Alice Example")!
       .transcript,
@@ -1319,7 +1319,7 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
     .toMatch(/^[0-9a-f]{16}$/);
   const session = room.last("listen")!.session as string;
   expect(room.last("listen")!.terms).toContain("Alice");
-  await expect(mic).toBeDisabled();
+  await expect(mic).toBeHidden();
   room.say({ t: "mic-state", state: "listening", session });
   await expect(page.locator("#voice-state")).toHaveText(
     "● 教室のマイクで聞き取り中",
@@ -1348,10 +1348,10 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
   // 教室のマイクが切れたら、進行役の画面に出る。戻れば同じ回を続けられる。
   room.drop();
   await expect(page.locator("#voice-state")).toHaveText(
-    "教室のマイクとの接続が切れています（戻れば続きから聞き取ります）",
+    "● 教室のマイクが切れています",
   );
-  await expect(mic.locator('option[value="classroom"]')).toHaveText(
-    "教室のマイク（つながっていません）",
+  await expect(page.locator("#toast")).toContainText(
+    "教室のマイクとの接続が切れました。戻れば続きから聞き取ります。",
   );
   const back = live.device();
   expect(back.last("hello")).toMatchObject({ session });
@@ -1363,7 +1363,7 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
     session: null,
     ended: true,
   });
-  await expect(mic).toBeEnabled();
+  await expect(mic).toBeVisible();
 
   // 「この PC」を選べば、教室のマイクがあってもこの PC のマイクで聞き取る（選択は覚える）。
   await mic.selectOption("local");

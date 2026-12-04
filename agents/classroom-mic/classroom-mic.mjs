@@ -183,6 +183,10 @@ function connect() {
     if (live !== ws) return;
     live = null;
     log(`disconnected ${e.code}`);
+    // 中継が切れている間は言葉を届けられない。進行役の画面が切れたときと同じく、待ってから止める。
+    controller.listen({ session: null });
+    // 別の常駐プログラムに置き換えられた（同じ token で 2 つ動いている）ときは、取り合わないよう長く待つ。
+    if (e.reason === "replaced") retry = Math.max(retry, 7);
     schedule();
   };
 }

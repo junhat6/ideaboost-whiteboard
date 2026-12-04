@@ -130,6 +130,19 @@ test("教室のマイク: 進行役が切れたら少し待って止め、戻れ
   r.c.listen({ session: null });
   r.tick(GRACE_MS);
   assert.equal(r.captures[0].stopped, true);
+  assert.deepEqual(r.sent.at(-1), {
+    t: "mic-state",
+    state: "idle",
+    session: "sess0001",
+    error: "host_gone",
+  });
+  r.c.listen({ session: "sess0001" });
+  await r.flush();
+  assert.equal(
+    r.tokens(),
+    1,
+    "待っても戻らなかった回は、同じ印が来ても再開しない",
+  );
 
   r.c.listen({ session: "sess0002" });
   await r.flush();

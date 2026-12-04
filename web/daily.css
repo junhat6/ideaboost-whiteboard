@@ -213,6 +213,7 @@ kbd {
   font-weight: 600;
 }
 .voice-state {
+  white-space: nowrap;
   color: var(--status-red);
   font-size: 14px;
   font-weight: 600;

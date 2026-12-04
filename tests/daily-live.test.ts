@@ -299,6 +299,16 @@ test("教室のマイク: 進行役が始めた回の間だけ聞き取らせ、
     { t: "heard", kind: "commit", text: "昨日は企画", session: "sess0001" },
   ]);
   assert.equal(viewer.last("heard"), undefined, "見ている画面には直接届かない");
+  // 言葉を受け取っている進行役は、自分の生存通知が間引かれても外れない。
+  tick(HOST_TIMEOUT_MS - 1000);
+  say(mic, { t: "heard", kind: "partial", text: "…", session: "sess0001" });
+  tick(HOST_TIMEOUT_MS - 1000);
+  state.alarmAt = 0;
+  h.alarm();
+  assert.equal(
+    (viewer.last("host")?.host as { listen?: string } | null)?.listen,
+    "sess0001",
+  );
   // 聞こえた言葉はどこにも持たない。
   assert.ok(!JSON.stringify(mic.attachment).includes("昨日は"));
   assert.ok(!JSON.stringify(host.attachment).includes("昨日は"));
@@ -334,6 +344,7 @@ test("教室のマイク: 進行役が始めた回の間だけ聞き取らせ、
   state.alarmAt = 0;
   h.alarm();
   assert.deepEqual(viewer.last(), { t: "mic", mic: null });
+  assert.equal(mic.closed, true, "途絶えた接続は閉じて、つなぎ直させる");
 });
 
 test("教室のマイクはつなぎ直すと古い接続を閉じ、今日の前後だけにつなげる", () => {

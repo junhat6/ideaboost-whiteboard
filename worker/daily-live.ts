@@ -299,8 +299,13 @@ export class DailyLiveHub {
         if (!session || this.flooded(ws, now)) return;
         if (m.kind !== "partial" && m.kind !== "commit") return;
         const host = this.liveHost(seat.date);
-        if (!host || seatOf(host)?.listen !== session) return;
+        const hostSeat = host && seatOf(host);
+        if (!host || hostSeat?.listen !== session) return;
         seat.beat = now;
+        ws.serializeAttachment(seat);
+        // 言葉を受け取っている進行役は生きている（裏のタブで timer が間引かれても外さない）。
+        hostSeat.beat = now;
+        host.serializeAttachment(hostSeat);
         this.send(host, {
           t: "heard",
           kind: m.kind,
@@ -346,6 +351,12 @@ export class DailyLiveHub {
           Object.assign(seat, { mic: false, micState: undefined });
           ws.serializeAttachment(seat);
           mics.add(seat.date);
+          // 閉じて、教室の PC につなぎ直させる（席を外しただけだと、生きている接続がその日は戻れない）。
+          try {
+            ws.close(4000, "stale");
+          } catch {
+            /* 閉じ済み */
+          }
         } else {
           const at = seat.beat + HOST_TIMEOUT_MS + 1000;
           next = next ? Math.min(next, at) : at;
@@ -374,7 +385,7 @@ export class DailyLiveHub {
     if (date) this.broadcast(date, { ...payload, date });
     else
       for (const ws of this.state.getWebSockets())
-        if (!seatOf(ws)?.mic) this.send(ws, payload);
+        if (!seatOf(ws)?.user.startsWith(DEVICE)) this.send(ws, payload);
   }
 
   // 送信の回数はメモリーだけで数える（休んだら数え直してよい。attachment に毎回書かない）。

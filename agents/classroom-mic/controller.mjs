@@ -135,7 +135,14 @@ export function createController(deps) {
       }
       if (!cur) return;
       if (ended) return stop("idle");
-      if (!cur.grace) cur.grace = later(() => stop("idle"), GRACE_MS);
+      if (!cur.grace) {
+        const session = cur.session;
+        // 待っても戻らなかった回は終わりにする（後で同じ印が届いても、人が押し直すまで再開しない）。
+        cur.grace = later(() => {
+          done.add(session);
+          stop("idle", "host_gone");
+        }, GRACE_MS);
+      }
     },
     /** 中継につなぎ直したとき。聞き取り中なら、その状態を伝え直す。 */
     reconnected() {
