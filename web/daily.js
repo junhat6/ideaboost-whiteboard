@@ -4,6 +4,7 @@
 import {
   callNames,
   sheetRows,
+  sheetOrder,
   toTsv,
   toHtmlTable,
   stepPhase,
@@ -167,6 +168,8 @@ async function load(date) {
     duties: r.data.duties || {},
     // 既定の別名（secret）。呼び名の照合にだけ使い、「並び・呼び名」の保存には入れない。
     defaultAliases: r.data.defaultAliases || {},
+    // 管理簿の行の順と氏名（secret）。コピーにだけ使い、画面には出さない。
+    sheetMembers: Array.isArray(r.data.sheetMembers) ? r.data.sheetMembers : [],
     features: r.data.features || state.features,
   });
   const phases = phaseKeys();
@@ -877,10 +880,18 @@ function shownEntry(login) {
     ...Object.fromEntries(FIELDS.map(([k]) => [k, f[k] || ""])),
   };
 }
-const sheetRowOf = (login) =>
-  sheetRows(state.date, [{ login, name: memberName(login) }], {
-    [login]: shownEntry(login),
-  });
+// 管理簿の行の順（secret の氏名つき）。氏名が無い人は呼び名で後ろに付ける。
+const sheetMembers = () =>
+  sheetOrder(state.roster, state.sheetMembers, memberName);
+// その人の 1 行。日付は管理簿でその日の 1 行目の人にだけ入るので、全員の並びの中で作ってから取り出す。
+const sheetRowOf = (login) => {
+  const members = sheetMembers();
+  const i = members.findIndex((m) => m.login === login);
+  const entries = Object.fromEntries(
+    members.map((m) => [m.login, shownEntry(m.login)]),
+  );
+  return [sheetRows(state.date, members, entries)[i]];
+};
 // 番を終えた人の最後の整えが、まだ済んでいない（待っている・走っている）。
 function tidyPending(login) {
   if (!state.features.ai || state.date !== state.today) return false;
@@ -908,7 +919,7 @@ function copyButton(login) {
       title:
         was && was !== now
           ? "コピーした後に内容が変わりました"
-          : "管理簿の形（日付・名前・出欠・昨日・今日・困りごと）で 1 行コピーします",
+          : "管理簿の形（A 列の日付から J 列の困っていることまで）で 1 行コピーします",
       onclick: () => copyRow(login),
     },
     label,
@@ -3210,17 +3221,18 @@ function forgetDay(date) {
 }
 
 async function copySheet() {
-  const members = state.roster.map((login) => ({
-    login,
-    name: memberName(login),
-  }));
+  const members = sheetMembers();
   const rows = sheetRows(state.date, members, state.day.entries);
   if (!(await writeSheet(rows)))
     return toast(
       "コピーできませんでした。ブラウザのクリップボードの許可を確かめてください。",
     );
+  const nicknamed = members.filter((m) => !m.full).length;
   toast(
-    `${rows.length} 人分をコピーしました。管理簿の「日付」の列に貼り付けてください。`,
+    `${rows.length} 人分をコピーしました。管理簿のその日の 1 行目の A 列（日付）に貼り付けてください。` +
+      (nicknamed
+        ? ` ${nicknamed} 人は氏名が未設定のため呼び名で入れました。`
+        : ""),
   );
 }
 // 管理簿へ貼る形（TSV と HTML の表）でクリップボードへ置く。置けたら true。

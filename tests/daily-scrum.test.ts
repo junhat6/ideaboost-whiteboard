@@ -11,6 +11,7 @@ import { createWorker, dailyRoster } from "../worker/index.ts";
 import {
   callNames,
   sheetRows,
+  sheetOrder,
   toTsv,
   stepPhase,
   isLaterLine,
@@ -682,7 +683,7 @@ test("補助の経路は名簿と、上限の確かめ（失敗なら閉じる�
 });
 
 // ---- 画面の決まり ----
-test("管理簿の形: 日付・氏名・出欠・昨日・今日・困りごと。欠席は中身を空にし、改行は引用する", () => {
+test("管理簿の形: A 日付（1 行目だけ・12/03）・B 氏名・C 出欠・D 昨日・G 今日・J 困りごと。欠席は氏名と出欠だけ、セルは 1 行", () => {
   const rows = sheetRows(
     "2026-12-03",
     [
@@ -691,14 +692,73 @@ test("管理簿の形: 日付・氏名・出欠・昨日・今日・困りごと
       { login: "c", name: "C" },
     ],
     {
-      a: { yesterday: "x", today: "y\nz", blockers: "", absent: false },
+      a: {
+        yesterday: "・x。\n\n- w",
+        today: "y\nz\t2",
+        blockers: "q",
+        absent: false,
+      },
       b: { yesterday: "x", today: "y", blockers: "", absent: true },
     },
   );
   assert.equal(
     toTsv(rows),
-    '2026/12/03\tA\t出席\tx\t"y\nz"\t\n2026/12/03\tB\t欠席\t\t\t\n2026/12/03\tC\t出席\t\t\t',
+    "12/03\tA\t出席\tx、w\t\t\ty、z 2\t\t\tq\n\tB\t欠席\t\t\t\t\t\t\t\n\tC\t出席\t\t\t\t\t\t\t",
   );
+});
+
+test("管理簿の順: secret の並び（名簿の人だけ）を先に、残りの名簿の人を呼び名で後ろに付ける", () => {
+  assert.deepEqual(
+    sheetOrder(
+      ["a", "b", "c"],
+      [
+        { login: "c", name: "C 氏名" },
+        { login: "x", name: "名簿に無い" },
+        { login: "a", name: "A 氏名" },
+      ],
+      (l) => l + "さん",
+    ),
+    [
+      { login: "c", name: "C 氏名", full: true },
+      { login: "a", name: "A 氏名", full: true },
+      { login: "b", name: "bさん", full: false },
+    ],
+  );
+});
+
+test("管理簿の順と氏名（secret）は日の記録を読むときだけ sheetMembers として名簿の人の分を返す", async () => {
+  const DAILY = {
+    getByName: () => ({
+      fetch: async () =>
+        Response.json({
+          ok: true,
+          day: {},
+          settings: { rev: 1, order: [], members: {} },
+        }),
+      reserve: async () => true,
+    }),
+  };
+  const read = async (value?: string, query = "") =>
+    await (
+      await team().fetch(
+        new Request("https://board.example/api/daily" + query),
+        teamEnv({ DAILY, DAILY_SHEET_MEMBERS: value }),
+      )
+    ).json();
+  const value = JSON.stringify([
+    { login: "Bob", name: " ボブ 氏名 " },
+    { login: "mallory", name: "名簿に無い" },
+    { login: "bob", name: "重複" },
+    { login: "alice", name: "x".repeat(41) },
+    { login: "alice", name: "アリス 氏名" },
+  ]);
+  assert.deepEqual((await read(value)).sheetMembers, [
+    { login: "bob", name: "ボブ 氏名" },
+    { login: "alice", name: "アリス 氏名" },
+  ]);
+  assert.equal((await read(value, "?view=plans")).sheetMembers, undefined);
+  for (const bad of [undefined, "[", "{}", JSON.stringify([1, { login: 1 }])])
+    assert.deepEqual((await read(bad)).sheetMembers, []);
 });
 
 test("あとで話す: 今日やること・困りごとの「あとで共有・相談したい」行だけを拾い、名前の出た人を添える。欠席は除く", () => {
