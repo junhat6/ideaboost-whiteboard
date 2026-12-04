@@ -2,6 +2,13 @@
 // 進行役の画面が選んだ番・聞こえている言葉（字幕）・記録の更新を WebSocket で流す。
 // 字幕は中継するだけで保存しない（ログにも出さない）。番は進行役のソケットの attachment にだけ持つ
 // （DO が休んでも消えず、進行役がいなくなれば消える）。記録の正本は従来どおり /api/daily の DO の保存。
+//
+//
+// 教室のマイク（#266）: 教室の PC に常駐するプログラム（agents/classroom-mic、主体 `device:*`）が、人の画面とは
+// 別の席（タグ `mic:<date>`）でつながって待つ。進行役が「教室のマイク」で音声入力を始めると（claim の listen）、
+// DO がその回の印を教室のマイクへ伝え、教室のマイクは聞き取りを始めて、聞こえた言葉（heard）をその回の進行役の
+// 画面へだけ送る。番・欄・整えは進行役の画面が持つ。教室のマイクには記録・番・字幕を一切流さない（読めない主体）。
+// 言葉は中継するだけで保存しない。
 
 /** Hibernation の WebSocket のうち、ここで使う部分。 */
 export interface LiveSocket {
@@ -25,8 +32,16 @@ interface Seat {
   host: boolean;
   beat: number; // 進行役の最後の生存通知
   phase: string | null; // 進行役が選んでいる番
-  tab: string; // 進行役のタブの印（同じタブがつなぎ直したら、古い席から名乗り直せる）
+  tab: string; // 進行役・マイク役のタブの印（同じタブがつなぎ直したら、古い席から名乗り直せる）
+  listen?: string; // 進行役が教室のマイクで聞き取らせている回の印（自分のマイクのときは無い）
+  mic?: boolean; // 教室のマイク（device の主体）の席
+  micState?: MicState;
+  micSession?: string; // 教室のマイクが今の状態を報告した回の印
+  micError?: string;
+  terms?: string[]; // 教室のマイクの音声認識に渡す呼び名（聞き取りやすくする語彙。進行役の画面が送る）
 }
+type MicState = "idle" | "listening" | "error";
+const MIC_STATES = new Set<MicState>(["idle", "listening", "error"]);
 
 export const HOST_TIMEOUT_MS = 30_000; // これだけ生存通知が無い進行役は、いないものとして代われる
 const MESSAGE_MAX = 4096;
@@ -37,11 +52,24 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const PHASE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const TAB = /^[a-z0-9]{8,32}$/;
 const DATE_SPAN_MS = 400 * 86_400_000; // 保存期間（180 日）より広く、ありえない日付は閉じる
-const RELAY_PER_SECOND = 20; // 進行役から流す字幕・番の 1 秒の上限
+const RELAY_PER_SECOND = 20; // 進行役から流す字幕・番、マイク役から送る言葉の 1 秒の上限
+const HEARD_CHARS = 2000; // マイク役から送る 1 つの区切りの言葉の長さの上限
+const ERROR_CODE = /^[a-z_]{1,40}$/;
+const DEVICE = "device:"; // 教室のマイクの主体（worker/auth.ts）
+const MIC_TAG = "mic:"; // 教室のマイクの接続のタグ（人の画面の日付のタグと分け、記録・字幕を流さない）
 
 const seatOf = (ws: LiveSocket) => ws.deserializeAttachment() as Seat | null;
-const clip = (v: unknown) =>
-  typeof v === "string" ? v.slice(0, CAPTION_CHARS) : "";
+const clip = (v: unknown, max = CAPTION_CHARS) =>
+  typeof v === "string" ? v.slice(0, max) : "";
+const token = (v: unknown) => (typeof v === "string" && TAB.test(v) ? v : "");
+const terms = (v: unknown) =>
+  Array.isArray(v)
+    ? v
+        .filter((x): x is string => typeof x === "string")
+        .map((x) => x.trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 30)
+    : [];
 
 export class DailyLiveHub {
   constructor(
@@ -62,9 +90,21 @@ export class DailyLiveHub {
       !(Math.abs(Date.parse(date + "T00:00:00Z") - this.now()) <= DATE_SPAN_MS)
     )
       return Response.json({ error: "invalid_date" }, { status: 400 });
+    // 教室のマイクは今日（前後 1 日）だけにつなげる（漏れても多くの席を作れない）。
+    if (
+      user.startsWith(DEVICE) &&
+      !(
+        Math.abs(Date.parse(date + "T00:00:00Z") - this.now()) <=
+        2 * 86_400_000
+      )
+    )
+      return Response.json({ error: "invalid_date" }, { status: 400 });
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
       return Response.json({ error: "upgrade_required" }, { status: 426 });
-    if (this.state.getWebSockets(date).length >= SEATS_PER_DATE)
+    if (
+      !user.startsWith(DEVICE) &&
+      this.state.getWebSockets(date).length >= SEATS_PER_DATE
+    )
       return Response.json({ error: "too_many_viewers" }, { status: 429 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
@@ -74,6 +114,7 @@ export class DailyLiveHub {
 
   /** 接続を受け入れ、今の進行役と番を伝える（試験からも呼ぶ）。 */
   join(ws: LiveSocket, user: string, date: string) {
+    if (user.startsWith(DEVICE)) return this.joinMic(ws, user, date);
     const seat: Seat = {
       id: this.newId(),
       user,
@@ -85,7 +126,43 @@ export class DailyLiveHub {
     };
     this.state.acceptWebSocket(ws, [date]);
     ws.serializeAttachment(seat);
-    this.send(ws, { t: "hello", you: seat.id, host: this.hostView(date) });
+    this.send(ws, {
+      t: "hello",
+      you: seat.id,
+      host: this.hostView(date),
+      mic: this.micView(date),
+    });
+  }
+
+  /** 教室のマイクの接続。日ごとに 1 つ。つなぎ直したら古い接続を閉じる。人の画面のタグには入れない。 */
+  private joinMic(ws: LiveSocket, user: string, date: string) {
+    for (const old of this.state.getWebSockets(MIC_TAG + date)) {
+      const s = seatOf(old);
+      if (s) {
+        s.mic = false;
+        old.serializeAttachment(s);
+      }
+      try {
+        old.close(1000, "replaced");
+      } catch {
+        /* 閉じ済み */
+      }
+    }
+    const seat: Seat = {
+      id: this.newId(),
+      user,
+      date,
+      host: false,
+      beat: this.now(),
+      phase: null,
+      tab: "",
+      mic: true,
+      micState: "idle",
+    };
+    this.state.acceptWebSocket(ws, [MIC_TAG + date]);
+    ws.serializeAttachment(seat);
+    this.send(ws, { t: "hello", you: seat.id, ...this.listening(date) });
+    this.broadcast(date, { t: "mic", mic: this.micView(date) });
   }
 
   message(ws: LiveSocket, raw: string | ArrayBuffer) {
@@ -99,11 +176,13 @@ export class DailyLiveHub {
     }
     if (!m || typeof m !== "object") return;
     const now = this.now();
+    if (seat.user.startsWith(DEVICE)) return this.micMessage(ws, seat, m, now);
     switch (m.t) {
       case "claim": {
         // 進行役は 1 日に 1 画面。いる間は譲らない（見ている人が番や欄を動かして発表を崩さないため）。
         // ただし同じ人の同じタブがつなぎ直した（古い接続の close がまだ届かない）ときは、古い席から名乗り直せる。
-        const tab = typeof m.tab === "string" && TAB.test(m.tab) ? m.tab : "";
+        const tab = token(m.tab);
+        const listened = this.listening(seat.date).session;
         const current = this.liveHost(seat.date);
         const prior = current && seatOf(current);
         if (current && current !== ws) {
@@ -119,20 +198,30 @@ export class DailyLiveHub {
         seat.beat = now;
         seat.tab = tab;
         seat.phase = this.phase(m.phase) ?? prior?.phase ?? seat.phase;
+        // 教室のマイクで聞き取らせる回の印。名乗り直しでも同じ印を送れば、教室のマイクは聞き取りを続ける。
+        seat.listen = token(m.listen) || undefined;
+        seat.terms = seat.listen ? terms(m.terms) : undefined;
         ws.serializeAttachment(seat);
         void this.state.ensureAlarm(now + HOST_TIMEOUT_MS + 1000);
         this.broadcast(seat.date, {
           t: "host",
           host: this.hostView(seat.date),
         });
+        if (listened || seat.listen)
+          this.toMic(seat.date, { t: "listen", ...this.listening(seat.date) });
         return;
       }
       case "release": {
         if (!seat.host) return;
+        const listen = seat.listen;
         seat.host = false;
         seat.phase = null;
+        seat.listen = undefined;
         ws.serializeAttachment(seat);
         this.broadcast(seat.date, { t: "host", host: null });
+        // 止めたのが分かっているので、教室のマイクはすぐ止める（切れたときは少し待ってから止める）。
+        if (listen)
+          this.toMic(seat.date, { t: "listen", session: null, ended: true });
         return;
       }
       case "beat": {
@@ -156,13 +245,73 @@ export class DailyLiveHub {
         const phase = this.phase(m.phase);
         if (!seat.host || !phase || this.flooded(ws, now)) return;
         const lines = Array.isArray(m.lines)
-          ? m.lines.slice(-CAPTION_LINES).map(clip)
+          ? m.lines.slice(-CAPTION_LINES).map((v) => clip(v))
           : [];
         this.broadcast(
           seat.date,
           { t: "caption", phase, lines, partial: clip(m.partial) },
           ws,
         );
+        return;
+      }
+    }
+  }
+
+  /** 教室のマイクから届くもの。状態・聞こえた言葉・生存通知だけ。 */
+  private micMessage(
+    ws: LiveSocket,
+    seat: Seat,
+    m: Record<string, unknown>,
+    now: number,
+  ) {
+    if (!seat.mic) return;
+    switch (m.t) {
+      case "beat": {
+        seat.beat = now;
+        ws.serializeAttachment(seat);
+        if (seat.micState === "listening")
+          void this.state.ensureAlarm(now + HOST_TIMEOUT_MS + 1000);
+        return;
+      }
+      case "mic-state": {
+        const state = m.state as MicState;
+        if (!MIC_STATES.has(state) || this.flooded(ws, now)) return;
+        seat.micState = state;
+        seat.micSession = token(m.session) || undefined;
+        seat.micError =
+          (state === "error" || state === "idle") &&
+          typeof m.error === "string" &&
+          ERROR_CODE.test(m.error)
+            ? m.error
+            : state === "error"
+              ? "unknown"
+              : undefined;
+        seat.beat = now;
+        ws.serializeAttachment(seat);
+        if (state === "listening")
+          void this.state.ensureAlarm(now + HOST_TIMEOUT_MS + 1000);
+        this.broadcast(seat.date, { t: "mic", mic: this.micView(seat.date) });
+        return;
+      }
+      case "heard": {
+        // 聞こえた言葉。保存せず、その回を聞き取らせている進行役の画面へだけ送る。
+        const session = token(m.session);
+        if (!session || this.flooded(ws, now)) return;
+        if (m.kind !== "partial" && m.kind !== "commit") return;
+        const host = this.liveHost(seat.date);
+        const hostSeat = host && seatOf(host);
+        if (!host || hostSeat?.listen !== session) return;
+        seat.beat = now;
+        ws.serializeAttachment(seat);
+        // 言葉を受け取っている進行役は生きている（裏のタブで timer が間引かれても外さない）。
+        hostSeat.beat = now;
+        host.serializeAttachment(hostSeat);
+        this.send(host, {
+          t: "heard",
+          kind: m.kind,
+          text: clip(m.text, HEARD_CHARS),
+          session,
+        });
         return;
       }
     }
@@ -179,6 +328,13 @@ export class DailyLiveHub {
       seat.host = false;
       ws.serializeAttachment(seat);
       this.broadcast(seat.date, { t: "host", host: null }, ws);
+      if (seat.listen)
+        this.toMic(seat.date, { t: "listen", ...this.listening(seat.date) });
+    }
+    if (seat?.mic) {
+      seat.mic = false;
+      ws.serializeAttachment(seat);
+      this.broadcast(seat.date, { t: "mic", mic: this.micView(seat.date) });
     }
   }
 
@@ -186,8 +342,27 @@ export class DailyLiveHub {
   alarm() {
     const dates = new Set<string>();
     let next = 0;
+    const mics = new Set<string>();
     for (const ws of this.state.getWebSockets()) {
       const seat = seatOf(ws);
+      if (seat?.mic && seat.micState === "listening") {
+        // 聞き取り中のマイク役の生存通知が途絶えた: いないものとして進行役に知らせる。
+        if (this.stale(seat)) {
+          Object.assign(seat, { mic: false, micState: undefined });
+          ws.serializeAttachment(seat);
+          mics.add(seat.date);
+          // 閉じて、教室の PC につなぎ直させる（席を外しただけだと、生きている接続がその日は戻れない）。
+          try {
+            ws.close(4000, "stale");
+          } catch {
+            /* 閉じ済み */
+          }
+        } else {
+          const at = seat.beat + HOST_TIMEOUT_MS + 1000;
+          next = next ? Math.min(next, at) : at;
+        }
+        continue;
+      }
       if (!seat?.host) continue;
       if (this.stale(seat)) dates.add(seat.date);
       else {
@@ -198,14 +373,19 @@ export class DailyLiveHub {
     for (const date of dates) {
       this.dropStale(date);
       this.broadcast(date, { t: "host", host: this.hostView(date) });
+      this.toMic(date, { t: "listen", ...this.listening(date) });
     }
+    for (const date of mics)
+      this.broadcast(date, { t: "mic", mic: this.micView(date) });
     return next;
   }
 
   /** 記録の保存が済んだことを、その日を開いている画面へ知らせる（date が null なら全員）。 */
   notify(date: string | null, payload: Record<string, unknown>) {
     if (date) this.broadcast(date, { ...payload, date });
-    else for (const ws of this.state.getWebSockets()) this.send(ws, payload);
+    else
+      for (const ws of this.state.getWebSockets())
+        if (!seatOf(ws)?.user.startsWith(DEVICE)) this.send(ws, payload);
   }
 
   // 送信の回数はメモリーだけで数える（休んだら数え直してよい。attachment に毎回書かない）。
@@ -246,7 +426,43 @@ export class DailyLiveHub {
   private hostView(date: string) {
     const ws = this.liveHost(date);
     const s = ws && seatOf(ws);
-    return s ? { id: s.id, user: s.user, phase: s.phase } : null;
+    return s
+      ? {
+          id: s.id,
+          user: s.user,
+          phase: s.phase,
+          ...(s.listen ? { listen: s.listen } : {}),
+        }
+      : null;
+  }
+  private liveMic(date: string) {
+    return (
+      this.state.getWebSockets(MIC_TAG + date).find((ws) => seatOf(ws)?.mic) ??
+      null
+    );
+  }
+  /** 今の進行役が教室のマイクで聞き取らせている回の印と語彙（無ければ session: null）。 */
+  private listening(date: string) {
+    const ws = this.liveHost(date);
+    const s = ws && seatOf(ws);
+    return s?.listen
+      ? { session: s.listen, terms: s.terms ?? [] }
+      : { session: null };
+  }
+  private micView(date: string) {
+    const ws = this.liveMic(date);
+    const s = ws && seatOf(ws);
+    return s
+      ? {
+          state: s.micState ?? "idle",
+          ...(s.micSession ? { session: s.micSession } : {}),
+          ...(s.micError ? { error: s.micError } : {}),
+        }
+      : null;
+  }
+  private toMic(date: string, payload: unknown) {
+    const ws = this.liveMic(date);
+    if (ws) this.send(ws, payload);
   }
   private broadcast(date: string, payload: unknown, except?: LiveSocket) {
     for (const ws of this.state.getWebSockets(date))

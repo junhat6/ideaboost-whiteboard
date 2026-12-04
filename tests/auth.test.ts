@@ -287,6 +287,27 @@ test("service token は登録済みの Client ID だけ通り、email も common
   );
 });
 
+test("教室のマイクの service token は、登録した Client ID のときだけ device の主体になる", async () => {
+  const micEnv = { ...serviceEnv, ACCESS_CLASSROOM_MIC_CLIENT_ID: "mic.access" };
+  const mic = await authenticate(
+    req("/", await serviceToken("mic.access")),
+    micEnv,
+    jwks,
+  );
+  assert.equal(mic.id, "device:classroom-mic");
+  // CI の token は CI のまま（教室のマイクの権限を持たない）。登録が無ければ教室のマイクも通さない。
+  const ci = await authenticate(
+    req("/", await serviceToken("ci.access")),
+    micEnv,
+    jwks,
+  );
+  assert.equal(ci.id, "service:ci-smoke");
+  await assert.rejects(
+    authenticate(req("/", await serviceToken("mic.access")), serviceEnv, jwks),
+    { status: 403 },
+  );
+});
+
 test("service token の主体はスモークが読む経路と静的ファイルの GET だけ。書き込み・付箋・MCP は 403", async () => {
   let apiCalls = 0;
   const worker = createWorker(

@@ -19,6 +19,11 @@ import {
   samePlan,
   touchesPlan,
 } from "./daily-plans.js";
+import {
+  VOICE_MAX_MS,
+  openMicrophone,
+  startRecognizer,
+} from "./daily-recognizer.js";
 
 // ボードと同じ配色の選択（操作メニューの「配色切替」で保存した値）を使う。
 try {
@@ -348,6 +353,7 @@ function renderHead() {
   $("#date-prev").disabled = !state.dates.some((d) => d < state.date);
   $("#date-next").disabled = !state.date || state.date >= state.today;
   $("#voice-toggle").hidden = !state.features.voice;
+  renderMicChoice();
   $("#copy-sheet").disabled = !state.day;
   // 今日の分だけ消せる（過去の日には出さない）。
   $("#clear-today").hidden = !state.day || state.date !== state.today;
@@ -2462,9 +2468,11 @@ function tidyState(login) {
 // ---------- 音声 ----------
 const voice = {
   active: false,
-  ws: null,
+  rec: null, // この PC のマイクの音声認識（startRecognizer の戻り）
   stream: null,
-  ctx: null,
+  remote: false, // 教室のマイクで聞き取っている
+  session: "", // 教室のマイクに聞き取らせている回の印
+  remoteTimer: null,
   stopTimer: null,
   phaseLock: false,
   lastField: new Map(), // `${date}|${phase}` → 前置きの無い続きを入れる欄（AI が使えないときの予備）
@@ -2472,7 +2480,6 @@ const voice = {
   composing: false, // 日本語入力の変換中
   pending: [], // 変換中に届いた確定（変換が終わってから流し込む）
 };
-const VOICE_MAX_MS = 30 * 60_000;
 
 function clearTranscript(phase, rerender = true) {
   state.transcripts.delete(tk(phase));
@@ -2496,19 +2503,14 @@ async function startVoice() {
     );
     return;
   }
+  if (micChoice() === "classroom") return startClassroomVoice();
   warmAi();
   const button = $("#voice-toggle");
   button.disabled = true;
   voiceState("準備中…");
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        channelCount: 1,
-      },
-    });
+    stream = await openMicrophone();
   } catch {
     button.disabled = false;
     voiceState("");
@@ -2525,109 +2527,196 @@ async function startVoice() {
     toast(message(r.data.error || "voice_unavailable"));
     return;
   }
-  const params = new URLSearchParams({ ...r.data.params, token: r.data.token });
-  // 呼び名を語彙として渡し、「〇〇が話します」を聞き取りやすくする（名前は文字起こしと同じ送り先にだけ渡る）。
+  Object.assign(voice, {
+    active: true,
+    stream,
+    remote: false,
+    session: "",
+    startedAt: Date.now(),
+  });
+  // この画面が進行役になる（だれかが先に名乗っていたら denied で止まる）。
+  claimHost();
+  voice.rec = startRecognizer({
+    token: r.data,
+    keyterms: voiceKeyterms(),
+    stream,
+    onPartial: heardPartial,
+    onCommitted: heardCommitted,
+    onAudio: liveBeat,
+    onFail: (code) =>
+      stopVoice(
+        code === "recognizer_closed"
+          ? "音声認識が切れました。続けるときは「音声入力」を押してください。"
+          : code === "audio_failed"
+            ? "音声の準備に失敗しました。"
+            : "音声認識が止まりました。もう一度「音声入力」を押してください。",
+      ),
+    onReady: () => voiceStarted("● 聞き取り中"),
+  });
+}
+// 呼び名を語彙として渡し、「〇〇が話します」を聞き取りやすくする（名前は文字起こしと同じ送り先にだけ渡る）。
+function voiceKeyterms() {
+  const terms = [];
   for (const login of state.roster)
     for (const n of callNames({
       name: memberName(login),
       aliases: state.settings.members?.[login]?.aliases,
     }).slice(0, 3))
-      params.append("keyterms", n);
-  const ws = new WebSocket(
-    "wss://api.elevenlabs.io/v1/speech-to-text/realtime?" + params,
-  );
-  const ctx = new AudioContext({ sampleRate: 16000 });
-  Object.assign(voice, { active: true, ws, stream, ctx });
-  // この画面が進行役になる（だれかが先に名乗っていたら denied で止まる）。
-  claimHost();
-  ws.addEventListener("message", (e) => {
-    let m;
-    try {
-      m = JSON.parse(e.data);
-    } catch {
-      return;
-    }
-    if (m.message_type === "partial_transcript") {
-      if (!voice.anchor && (m.text || "").trim())
-        voice.anchor = { date: state.date, phase: state.phase };
-      showPartial(state.phase, m.text || "");
-    } else if (
-      m.message_type === "committed_transcript" ||
-      m.message_type === "committed_transcript_with_timestamps"
-    ) {
-      const anchor = voice.anchor ?? { date: state.date, phase: state.phase };
-      voice.anchor = null;
-      onCommitted(m.text || "", anchor);
-    } else if (/error/i.test(m.message_type || "")) {
-      stopVoice(
-        "音声認識が止まりました。もう一度「音声入力」を押してください。",
-      );
-    }
-  });
-  ws.addEventListener("close", () => {
-    if (voice.ws === ws)
-      stopVoice(
-        "音声認識が切れました。続けるときは「音声入力」を押してください。",
-      );
-  });
-  ws.addEventListener("open", async () => {
-    try {
-      await ctx.audioWorklet.addModule("daily-pcm-worklet.js");
-      const source = ctx.createMediaStreamSource(stream);
-      const node = new AudioWorkletNode(ctx, "pcm16-chunker");
-      node.port.onmessage = (e) => {
-        liveBeat();
-        if (ws.readyState !== WebSocket.OPEN) return;
-        ws.send(
-          JSON.stringify({
-            message_type: "input_audio_chunk",
-            audio_base_64: base64(e.data),
-            commit: false,
-            sample_rate: 16000,
-          }),
-        );
-      };
-      source.connect(node);
-      button.disabled = false;
-      button.setAttribute("aria-pressed", "true");
-      button.textContent = "音声入力を止める";
-      voiceState("● 聞き取り中");
-      voice.stopTimer = setTimeout(
-        () => stopVoice("30 分たったので音声入力を止めました。"),
-        VOICE_MAX_MS,
-      );
-      refreshStageParts();
-    } catch {
-      stopVoice("音声の準備に失敗しました。");
-    }
-  });
+      terms.push(n);
+  return terms;
 }
-function base64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000)
-    s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
+function voiceStarted(text) {
+  voice.startedAt = Date.now();
+  const button = $("#voice-toggle");
+  button.disabled = false;
+  button.setAttribute("aria-pressed", "true");
+  button.textContent = "音声入力を止める";
+  voiceState(text);
+  clearTimeout(voice.stopTimer);
+  voice.stopTimer = setTimeout(
+    () => stopVoice("30 分たったので音声入力を止めました。"),
+    VOICE_MAX_MS,
+  );
+  renderMicChoice();
+  refreshStageParts();
+}
+function heardPartial(text) {
+  if (!voice.anchor && (text || "").trim())
+    voice.anchor = { date: state.date, phase: state.phase };
+  showPartial(state.phase, text || "");
+}
+function heardCommitted(text) {
+  const anchor = voice.anchor ?? { date: state.date, phase: state.phase };
+  voice.anchor = null;
+  onCommitted(text || "", anchor);
+}
+
+// ---------- 教室のマイク（#266） ----------
+// 教室の PC に常駐するプログラム（agents/classroom-mic）が中継につながって待っている。この画面で音声入力を
+// 始めると、回の印（session）を中継で伝え、教室のマイクが聞き取って、聞こえた言葉をこの画面へだけ返す。
+// 番・欄・整えは今までどおりこの画面が持つ。教室のマイクがいない間は「この PC」のマイクで聞き取る。
+const MIC_CHOICE_KEY = "ideaboost-daily-mic";
+const MIC_ACK_MS = 15_000;
+function storedMicChoice() {
+  try {
+    const v = localStorage.getItem(MIC_CHOICE_KEY);
+    return v === "classroom" || v === "local" ? v : "";
+  } catch {
+    return "";
+  }
+}
+/** 使うマイク。選んだことがなければ、教室のマイクがつながっているときは教室のマイク。 */
+let micPicked = ""; // この画面で選んだマイク（覚えられない環境でも今回は使う）
+function micChoice() {
+  return micPicked || storedMicChoice() || (live.mic ? "classroom" : "local");
+}
+function renderMicChoice() {
+  const select = $("#mic-source");
+  if (!select) return;
+  // 音声入力の間は選べないので隠す（使っているマイクと状態は横の文字で出す。ヘッダーを折り返させない）。
+  select.hidden = !state.features.voice || voice.active;
+  const choice = micChoice();
+  const room = select.querySelector('option[value="classroom"]');
+  room.textContent = !live.mic
+    ? "教室のマイク（つながっていません）"
+    : live.mic.state === "listening"
+      ? "教室のマイク（聞き取り中）"
+      : "教室のマイク（待機中）";
+  select.value = choice;
+  select.disabled = voice.active;
+  select.dataset.mic = live.mic ? "on" : "off";
+  select.title = live.mic
+    ? "教室の PC のマイクがつながっています"
+    : "教室の PC のマイクがつながっていません";
+}
+function startClassroomVoice() {
+  if (!live.mic) {
+    toast(
+      "教室のマイクがつながっていません。マイクを「この PC」にするか、教室の PC を確かめてください。",
+    );
+    return;
+  }
+  if (!live.you) {
+    toast(
+      "ほかの画面との中継につながっていません。少し待ってから押してください。",
+    );
+    return;
+  }
+  warmAi();
+  const session = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  Object.assign(voice, {
+    active: true,
+    remote: true,
+    session,
+    startedAt: Date.now(),
+  });
+  claimHost();
+  // 教室のマイクが聞き取りを始めたら（mic-state の listening）始まった表示にする。
+  voiceStarted("教室のマイクに始めるよう伝えています…");
+  voice.remoteTimer = setInterval(() => {
+    liveBeat();
+    if (
+      voice.remote &&
+      Date.now() - voice.remoteSince > MIC_ACK_MS &&
+      !(live.mic?.state === "listening" && live.mic.session === voice.session)
+    )
+      voiceState(
+        live.mic
+          ? "● 教室のマイクから返事がありません"
+          : "● 教室のマイクが切れています",
+      );
+  }, 5000);
+  voice.remoteSince = Date.now();
+}
+/** 教室のマイクの状態が変わった（中継の mic）。 */
+function onMicState(mic) {
+  const had = live.mic;
+  live.mic = mic || null;
+  if (voice.active && voice.remote) {
+    if (!mic) {
+      voiceState("● 教室のマイクが切れています");
+      if (had)
+        toast("教室のマイクとの接続が切れました。戻れば続きから聞き取ります。");
+    } else if (mic.session === voice.session) {
+      if (mic.state === "listening") voiceState("● 教室のマイクで聞き取り中");
+      else if (mic.state === "error") stopVoice(micErrorMessage(mic.error));
+      else if (mic.error === "time_limit")
+        stopVoice("30 分たったので音声入力を止めました。");
+      else if (mic.error === "host_gone")
+        stopVoice(
+          "この画面とのつながりが途切れたので、教室のマイクを止めました。続けるときは「音声入力」を押してください。",
+        );
+    }
+  }
+  renderMicChoice();
+}
+function micErrorMessage(code) {
+  if (code === "voice_daily_limit") return message(code);
+  if (code === "mic_unavailable")
+    return "教室の PC でマイクを読めませんでした。マイクの接続を確かめてください。";
+  if (code === "voice_not_configured") return message(code);
+  return "教室のマイクの音声認識が止まりました。もう一度「音声入力」を押してください。";
 }
 function stopVoice(note) {
   if (!voice.active) return;
-  const { ws, stream, ctx } = voice;
+  const { rec, stream } = voice;
+  clearInterval(voice.remoteTimer);
   Object.assign(voice, {
     active: false,
-    ws: null,
+    rec: null,
     stream: null,
-    ctx: null,
+    remote: false,
+    session: "",
+    remoteTimer: null,
     anchor: null,
   });
   clearTimeout(voice.stopTimer);
+  // 進行役を降りると、教室のマイクも止まる（中継が教室のマイクへ伝える）。
   releaseHost();
-  try {
-    ws?.close();
-  } catch {
-    /* 閉じ済み */
-  }
+  rec?.stop();
   stream?.getTracks().forEach((t) => t.stop());
-  ctx?.close().catch(() => {});
   for (const t of state.transcripts.values()) t.partial = "";
   const button = $("#voice-toggle");
   button.disabled = false;
@@ -2635,6 +2724,7 @@ function stopVoice(note) {
   button.textContent = "音声入力";
   voiceState("");
   if (note) toast(note);
+  renderMicChoice();
   refreshStageParts();
 }
 function refreshTranscript() {
@@ -2755,6 +2845,7 @@ const live = {
   date: "", // つないでいる日
   you: "", // この接続の id
   host: null, // {id, user, phase}
+  mic: null, // 教室のマイク {state, session?, error?}（つながっていなければ null）
   follow: true,
   back: null, // 合わせるのをやめて別の日へ移ったときの、進行中の日 {date, user}
   remote: new Map(), // `${date}|${phase}` → {lines, partial}（進行役から届いた字幕。保存しない）
@@ -2807,8 +2898,10 @@ function connectLive() {
     if (live.ws !== ws) return;
     const had = live.host;
     if (!live.you) live.misses++;
-    Object.assign(live, { ws: null, you: "", host: null });
+    Object.assign(live, { ws: null, you: "", host: null, mic: null });
     live.remote.clear();
+    if (voice.remote) voiceState("● 中継が切れています");
+    renderMicChoice();
     if (had) render();
     else renderLive();
     // 切れたらつなぎ直す（失敗が続くほど間を空ける）。
@@ -2846,13 +2939,25 @@ function onLive(ws, raw) {
     return;
   }
   if (m.t === "hello") {
+    live.claimed = false;
     live.you = m.you;
     live.retry = 0;
     live.misses = 0;
     live.ever = true;
+    live.mic = m.mic || null;
     setHost(m.host);
+    onMicState(m.mic);
   } else if (m.t === "host") setHost(m.host);
-  else if (m.t === "denied") {
+  else if (m.t === "mic") onMicState(m.mic);
+  else if (m.t === "heard") {
+    // 教室のマイクで聞こえた言葉（この画面が聞き取らせている回の分だけ）。
+    if (!voice.active || !voice.remote || m.session !== voice.session) return;
+    liveBeat();
+    if (live.mic?.state !== "listening")
+      voiceState("● 教室のマイクで聞き取り中");
+    if (m.kind === "partial") heardPartial(String(m.text || ""));
+    else if (m.kind === "commit") heardCommitted(String(m.text || ""));
+  } else if (m.t === "denied") {
     // 先に止める（止めずに setHost すると、音声入力中として名乗り直しをくり返す）。
     if (voice.active)
       stopVoice(
@@ -2880,7 +2985,10 @@ function setHost(h) {
   const had = live.host;
   live.host = h || null;
   if (!h) live.remote.clear();
-  if (voice.active && live.you && !isHost()) {
+  if (voice.active && Date.now() - voice.startedAt > VOICE_MAX_MS) {
+    // スリープなどで timer が止まっていた: 30 分を過ぎた回を名乗り直して再開しない。
+    stopVoice("30 分たったので音声入力を止めました。");
+  } else if (voice.active && live.you && !isHost()) {
     // 音声入力中なのに進行役でない（つなぎ直した・時間切れで外れた）: 名乗り直す。
     // 同じタブの古い席なら DO が通し、別の画面が進行役になっていれば denied で止まる。
     claimHost();
@@ -2899,13 +3007,26 @@ function claimHost() {
   live.follow = true;
   live.back = null;
   live.beatAt = Date.now();
-  sendLive({ t: "claim", phase: state.phase, tab: live.tab });
+  live.claimed = true;
+  sendLive({
+    t: "claim",
+    phase: state.phase,
+    tab: live.tab,
+    // 教室のマイクで聞き取るときは、その回の印と語彙を添える（名乗り直しでも同じ印で続ける）。
+    ...(voice.remote
+      ? { listen: voice.session, terms: voiceKeyterms().slice(0, 30) }
+      : {}),
+  });
 }
 function releaseHost() {
-  if (isHost()) sendLive({ t: "release" });
+  // 名乗った直後（host の知らせが届く前）に止めても、必ず降りる（教室のマイクを始めさせない）。
+  if (isHost() || live.claimed) sendLive({ t: "release" });
+  live.claimed = false;
 }
 /** 進行役の生存通知。音声の処理から呼ぶ（裏のタブで timer が間引かれても途切れない）。 */
 function liveBeat() {
+  if (voice.active && Date.now() - voice.startedAt > VOICE_MAX_MS)
+    return stopVoice("30 分たったので音声入力を止めました。");
   if (!isHost() || Date.now() - live.beatAt < LIVE_BEAT_MS) return;
   live.beatAt = Date.now();
   sendLive({ t: "beat" });
@@ -3353,6 +3474,15 @@ $("#clear-today").addEventListener("click", clearToday);
 $("#voice-toggle").addEventListener("click", () =>
   voice.active ? stopVoice() : startVoice(),
 );
+$("#mic-source").addEventListener("change", (e) => {
+  micPicked = e.target.value === "classroom" ? "classroom" : "local";
+  try {
+    localStorage.setItem(MIC_CHOICE_KEY, e.target.value);
+  } catch {
+    /* 覚えられなくても今回の選択は使う */
+  }
+  renderMicChoice();
+});
 
 // 回線が戻った・画面に戻ったら、間を空けずにつなぎ直す。
 function reconnectLiveNow() {

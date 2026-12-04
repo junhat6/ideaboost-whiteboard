@@ -1,0 +1,17 @@
+# 教室のマイク（#266）。~/.config/systemd/user/ に置き、systemctl --user enable --now で動かす。
+# lingering が有効なので、ログインしなくても起動時に動く。
+[Unit]
+Description=IdeaBoost classroom mic for the daily scrum (#266)
+After=network-online.target pipewire-pulse.service
+Wants=network-online.target pipewire-pulse.service
+
+[Service]
+EnvironmentFile=%h/.config/ideaboost-classroom-mic/env
+ExecStart=/usr/bin/node %h/.local/share/ideaboost-classroom-mic/classroom-mic.mjs
+Restart=always
+RestartSec=10
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
