@@ -449,6 +449,20 @@ test("次の人へ移ると前の人の行を「いま終わった」で省略�
   await expect(table.locator("tr.current .copy-row")).toHaveText(
     /変わりました · もう一度/,
   );
+  // 講評の番にも今日の全員を出し、最後に話した人の行を「いま終わった」で出す。全体の連絡の番には出さない。
+  await page.locator('#phases [data-phase="carol"]').click();
+  await page.locator('#phases [data-phase="teacher"]').click();
+  await expect(table).toBeVisible();
+  await expect(table.locator("tbody tr")).toHaveCount(3);
+  await expect(table.locator("tr.just-done th")).toContainText("いま終わった");
+  await expect(table.locator("tr.current")).toHaveCount(0);
+  await table.getByRole("button", { name: /^Alice/ }).click();
+  await expect(page.locator('#phases [data-phase="alice"]')).toHaveAttribute(
+    "aria-current",
+    "step",
+  );
+  await page.locator('#phases [data-phase="general"]').click();
+  await expect(table).toHaveCount(0);
 });
 
 test("全体連絡と先生の講評はメモを積み重ね、並びと呼び名を保存できる", async ({
