@@ -263,7 +263,8 @@ function selectPhase(key, { focus = false } = {}) {
   else if (state.justDone === key) state.justDone = "";
   // 次の人へ移ったら、前の人の記入を管理簿用の短い文に裏でまとめる（発表の流れを止めない）。
   // 番が終わった人の発言を最後にもう一度整える。最後の発言の確定は VAD のぶん遅れて届くので、少し待つ。
-  if (prev !== key && !(prev in MEMO_TITLES)) {
+  // 全体の連絡・講評の番も同じ（発言から取り出した項目を確定する）。
+  if (prev !== key) {
     const date = state.date;
     setTimeout(() => {
       if (state.date === date) scheduleTidy(prev, { final: true });
@@ -506,9 +507,9 @@ function refreshStageParts() {
     const p = $("#stage .entry-problem");
     const np = entryProblem(d);
     if (p) p.replaceWith(np);
-    const ts = $("#stage .tidy-state");
-    if (ts) ts.replaceWith(tidyState(login));
   }
+  const ts = $("#stage .tidy-state");
+  if (ts) ts.replaceWith(tidyState(login));
   const t = $("#stage .transcript");
   if (t) t.replaceWith(transcriptBox(state.phase));
   relayCaption();
@@ -526,6 +527,10 @@ function refreshStageParts() {
   const du = $("#stage .duties");
   if (du && !du.contains(document.activeElement))
     du.replaceWith(dutiesBlock(login));
+  // 全体の連絡・講評: 入力欄を書いている間も、ほかの画面や AI が足した項目を一覧に映す（直している項目は触らない）。
+  const ml = $("#stage .memos");
+  if (ml && login in MEMO_TITLES && !ml.contains(document.activeElement))
+    refreshMemoList(login);
 }
 
 function stageHead(title, extra = []) {
@@ -1318,8 +1323,9 @@ function transcriptBox(phase) {
     : state.transcripts.get(tk(phase));
   const has = !!(t && (t.lines.length || t.partial));
   const memo = phase in MEMO_TITLES;
-  if (!memo) {
-    // 人の番: 生の文字は「今聞こえている言葉」として直近の数行を流すだけ。欄には入れず、保存もしない。
+  if (!memo || state.features.ai) {
+    // 生の文字は「今聞こえている言葉」として直近の数行を流すだけ。欄・メモには入れず、保存もしない。
+    // 全体の連絡・講評の番も、AI が使えるときは同じ（取り出した項目がメモの一覧に入る）。
     if (!state.features.voice && !has && !remote)
       return el("section", { class: "transcript", hidden: true });
     const lines = (t?.lines || []).slice(-CAPTION_LINES);
@@ -1339,7 +1345,9 @@ function transcriptBox(phase) {
                 ? `${hostName()} さんの画面で聞こえた言葉がここに流れます`
                 : voice.active
                   ? "話すと、聞こえた言葉がここに流れます"
-                  : "「音声入力」を押すと、話した内容を AI が整えて上の欄に入れます",
+                  : memo
+                    ? "「音声入力」を押すと、話した内容から AI が項目を取り出して上の一覧に入れます"
+                    : "「音声入力」を押すと、話した内容を AI が整えて上の欄に入れます",
             )
           : null,
       ),
@@ -1361,14 +1369,17 @@ function transcriptBox(phase) {
                   // 今の欄は「残す内容」にする（次の整えで消えないように）。
                   const dd = state.drafts.get(tk(phase));
                   if (dd) dd.aiMade = null;
+                  // メモの番: 消した後の発言から取り出す間、今ある AI の項目は残す（空の結果では消さない）。
                 },
               },
               "聞こえた言葉を消す",
             )
           : null,
-        state.features.ai
-          ? "聞こえた言葉は保存しません。言いよどみや進行の会話を除いて整えた内容が下の欄に入ります。"
-          : "聞こえた言葉は保存しません（AI が使えないので、前置きで欄に振り分けます）。",
+        memo
+          ? "聞こえた言葉は保存しません。言いよどみや進行の会話を除き、AI が取り出した項目が上の一覧に入ります（AI の印）。"
+          : state.features.ai
+            ? "聞こえた言葉は保存しません。言いよどみや進行の会話を除いて整えた内容が下の欄に入ります。"
+            : "聞こえた言葉は保存しません（AI が使えないので、前置きで欄に振り分けます）。",
       ),
     );
   }
@@ -1391,14 +1402,6 @@ function transcriptBox(phase) {
           "メモ欄に入れる",
         ),
       );
-      if (state.features.ai)
-        actions.push(
-          el(
-            "button",
-            { type: "button", onclick: () => runAi(phase, "memo") },
-            "AI で整えてメモ欄へ",
-          ),
-        );
     } else {
       if (state.features.ai)
         actions.push(
@@ -1552,7 +1555,7 @@ function memoStage(phase) {
   const memos = state.day.memos?.[phase] || [];
   const list = el(
     "ol",
-    { class: "memos" },
+    { class: "memos", "data-sig": memos.map((m) => `${m.id}:${m.rev}`).join() },
     ...memos.map((m) => memoItem(phase, m)),
   );
   if (!memos.length)
@@ -1579,7 +1582,7 @@ function memoStage(phase) {
   return el(
     "div",
     { class: "stage-inner memo-stage" },
-    stageHead(MEMO_TITLES[phase]),
+    stageHead(MEMO_TITLES[phase], [tidyState(phase)]),
     phase === "general" ? focusBox() : null,
     phase === "general" ? teacherBox() : null,
     phase === "teacher" ? laterBox() : null,
@@ -1884,8 +1887,24 @@ function memoItem(phase, m) {
   });
   const li = el(
     "li",
-    { class: "memo", "data-memo": m.id },
-    el("span", { class: "memo-time" }, time),
+    { class: m.ai ? "memo ai" : "memo", "data-memo": m.id },
+    el(
+      "span",
+      { class: "memo-time" },
+      time,
+      // AI が発言から取り出した項目。直すと人のメモになり、以後 AI は置き換えない。
+      m.ai
+        ? el(
+            "span",
+            {
+              class: "memo-by",
+              title:
+                "AI が発言から取り出した項目です。直すと手書きのメモになり、AI は置き換えません",
+            },
+            "AI",
+          )
+        : null,
+    ),
     el("p", { class: "memo-text" }, m.text),
     el(
       "span",
@@ -2125,6 +2144,8 @@ function editMemo(phase, m, li) {
       ),
     ),
   );
+  // 直している間に AI の取り出しを待たせたら、離れてから取り出す。
+  area.addEventListener("blur", () => resumeMemoTidy(phase));
   area.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
@@ -2155,6 +2176,14 @@ async function removeMemo(phase, m) {
     state.day.memos[phase] = state.day.memos[phase].filter(
       (x) => x.id !== m.id,
     );
+    // DO と同じく、消した AI の項目を覚える（次の取り出しで作り直させない。読み直すまで待たない）。
+    if (m.ai) {
+      const dropped = (state.day.dropped ??= {});
+      dropped[phase] = [
+        m.text,
+        ...(dropped[phase] || []).filter((x) => x !== m.text),
+      ];
+    }
     rerenderStage();
   } else problem(message(r.data.error || "service_unavailable"), true);
 }
@@ -2214,10 +2243,7 @@ async function runAi(phase, mode) {
   refreshStageParts();
   const t = state.transcripts.get(tk(phase));
   const body = { mode };
-  if (mode === "memo") {
-    body.phase = phase;
-    body.transcript = t?.lines.join("\n") || "";
-  } else {
+  {
     const d = draftOf(phase);
     body.name = memberName(phase);
     body.plan = state.previous?.plans?.[phase] || "";
@@ -2234,13 +2260,6 @@ async function runAi(phase, mode) {
   if (!r.ok) {
     state.proposals.set(key, { ...prior, busy: null });
     toast(message(r.data.error || "ai_failed"));
-  } else if (mode === "memo") {
-    state.proposals.delete(key);
-    if (state.date === date) {
-      setMemoDraft(phase, joinDraft(memoDraftOf(phase), r.data.result.memo));
-      clearTranscript(phase);
-      toast("整えたメモを入力欄に入れました。確かめて「追加」してください。");
-    }
   } else {
     state.proposals.set(key, { mode, result: r.data.result, busy: null });
     if (mode === "sort") clearTranscript(phase, false);
@@ -2278,6 +2297,7 @@ const TIDY_STOP = new Set([
   "ai_not_configured",
   "ai_budget_unavailable",
   "not_found",
+  "memos_full",
 ]);
 function tidyOf(key) {
   let t = state.tidy.get(key);
@@ -2289,7 +2309,7 @@ function tidyOf(key) {
   return t;
 }
 function scheduleTidy(login, { final = false, force = false } = {}) {
-  if (!state.features.ai || login in MEMO_TITLES) return;
+  if (!state.features.ai) return;
   const key = state.date + "|" + login;
   const t = tidyOf(key);
   if (!force && t.error && TIDY_STOP.has(t.error)) return;
@@ -2301,6 +2321,7 @@ function scheduleTidy(login, { final = false, force = false } = {}) {
   t.timer = setTimeout(() => runTidy(key, login, force), wait);
 }
 async function runTidy(key, login, force) {
+  if (login in MEMO_TITLES) return runMemoTidy(key, login, force);
   const t = tidyOf(key);
   if (t.running) {
     t.again = true;
@@ -2396,6 +2417,175 @@ async function runTidy(key, login, force) {
     if (state.phase === login) refreshStageParts();
   }
 }
+// ---------- 全体の連絡・講評の番も発言から（ADR 028 追記） ----------
+// メンバーの番と同じく、区切りごとに番の発言全体から AI が項目を取り出し、番を移ったらもう一度取り出して確定する。
+// AI の項目は印（ai）の付いたメモとして保存し、置き換えるのは印の付いた項目だけ（op `memo-ai`）。人が書いた・直したメモは
+// 「すでに記録にある」として渡し、人が消した AI の項目は DO が覚えて「出さない」として渡す（消しても作り直されないように）。
+const memoKey = (text) => String(text).replace(/\s+/g, "").toLowerCase();
+const aiMemosOf = (phase) =>
+  (state.day?.memos?.[phase] || []).filter((m) => m.ai);
+const memoBase = (phase) =>
+  aiMemosOf(phase)
+    .map((m) => `${m.id}:${m.rev}`)
+    .sort()
+    .join();
+// 一覧のメモを直している最中（直す欄・入力欄に focus がある）は置き換えない。離れてから取り出す。
+const editingMemoOf = (phase, date) =>
+  state.date === date &&
+  state.phase === phase &&
+  !!document.activeElement?.closest?.("#stage .memos");
+function resumeMemoTidy(phase) {
+  const t = state.tidy.get(tk(phase));
+  if (t?.waitBlur) {
+    t.waitBlur = false;
+    // blur の直後は focus がまだ移りきっていないので、次の tick で確かめる。
+    setTimeout(() => scheduleTidy(phase), 0);
+  }
+}
+async function runMemoTidy(key, phase, force) {
+  const t = tidyOf(key);
+  if (t.running) {
+    t.again = true;
+    return;
+  }
+  const date = key.slice(0, key.indexOf("|"));
+  if (date !== state.date || date !== state.today || !state.day) return;
+  // 結果が分からなかった後の「整え直す」は、読み直して今の記録を土台にする（同じ置き換えを重ねない）。
+  if (force && t.unresolved) {
+    t.unresolved = false;
+    await refreshDay();
+    if (state.date !== date) return;
+  }
+  const lines = state.transcripts.get(key)?.lines || [];
+  if (!lines.length || (!force && lines.length === t.doneLines)) return;
+  if (editingMemoOf(phase, date)) {
+    t.waitBlur = true;
+    return;
+  }
+  const memos = state.day.memos?.[phase] || [];
+  const humans = memos.filter((m) => !m.ai);
+  const dropped = state.day.dropped?.[phase] || [];
+  const base = memoBase(phase);
+  const sent = lines.length;
+  Object.assign(t, {
+    running: true,
+    error: null,
+    lastAt: Date.now(),
+    startedAt: Date.now(),
+  });
+  refreshTidy(phase);
+  const slow = setTimeout(() => {
+    if (state.date === date) refreshTidy(phase);
+  }, TIDY_SLOW_MS + 50);
+  const r = await api("api/daily/ai", {
+    method: "POST",
+    body: {
+      mode: "memo",
+      phase,
+      transcript: lines.join("\n").slice(-TIDY_TRANSCRIPT_MAX),
+      current: humans
+        .map((m) => m.text.replace(/\s+/g, " "))
+        .join("\n")
+        .slice(0, 8000),
+      dropped: dropped.join("\n").slice(0, 4000),
+    },
+  });
+  clearTimeout(slow);
+  let saved = null;
+  if (!r.ok) {
+    t.error = r.data.error || "ai_failed";
+  } else if (state.date !== date || !state.day || memoBase(phase) !== base) {
+    // 待つ間に AI の項目が直された・消された・ほかの画面で置き換わった。読み直した記録を土台に取り出し直す。
+    t.again = state.date === date;
+  } else if (editingMemoOf(phase, date)) {
+    t.waitBlur = true;
+  } else {
+    const known = new Set(
+      [
+        ...(state.day.memos?.[phase] || []).filter((m) => !m.ai),
+        ...dropped.map((text) => ({ text })),
+      ].map((m) => memoKey(m.text)),
+    );
+    const texts = (r.data.result?.items || []).filter(
+      (x) => typeof x === "string" && x.trim() && !known.has(memoKey(x)),
+    );
+    const olds = aiMemosOf(phase);
+    const same =
+      texts.length === olds.length && texts.every((x, i) => x === olds[i].text);
+    // 今ある AI の項目を空の結果で消さない（聞こえた言葉を消した直後など。消すのは人が行う）。
+    if (!same && !(olds.length && !texts.length)) {
+      saved = await api("api/daily", {
+        method: "POST",
+        body: {
+          requestId: requestId(),
+          op: "memo-ai",
+          date,
+          phase,
+          base: olds.map((m) => `${m.id}:${m.rev}`),
+          texts,
+        },
+      });
+      if (saved.ok) {
+        t.conflicts = 0;
+        if (state.day?.date === date) state.day.memos[phase] = saved.data.memos;
+      } else if (
+        saved.status === 409 &&
+        saved.data.error === "daily_conflict"
+      ) {
+        // 確かな競合（人が直した・消した）。読み直してから、その内容を土台に取り出し直す。
+        // 続けて競合するなら（読み直せないなど）、止めて人に任せる（AI を呼び続けない）。
+        t.conflicts = (t.conflicts || 0) + 1;
+        if (t.conflicts > 2) t.error = "daily_conflict";
+        else {
+          await refreshDay();
+          t.again = state.date === date;
+        }
+      } else {
+        // 結果が分からない（通信・5xx）ものは自動で送り直さない。読み直してから人が「整え直す」。
+        t.error = saved.data.error || "service_unavailable";
+        t.unresolved =
+          !!saved.data.ambiguous || saved.status === 0 || saved.status >= 500;
+        if (t.unresolved) t.error = "daily_outcome_unresolved";
+      }
+    }
+    if (!t.error && !t.again) t.doneLines = sent;
+  }
+  t.running = false;
+  // 止まった（上限・未設定・メモの上限）ら、まだ取り出していない発言をメモの入力欄へ入れる（落とさない）。
+  if (t.error && TIDY_STOP.has(t.error) && state.date === date) {
+    const rest = (state.transcripts.get(key)?.lines || []).slice(t.doneLines);
+    t.doneLines += rest.length;
+    if (rest.length)
+      setMemoDraft(phase, joinDraft(memoDraftOf(phase), rest.join("\n")));
+  }
+  const more = (state.transcripts.get(key)?.lines.length || 0) > sent;
+  if (!t.error && (t.again || more)) {
+    t.again = false;
+    scheduleTidy(phase);
+  }
+  if (state.date === date) {
+    refreshTidy(phase);
+    if (saved?.ok) {
+      if (state.phase === phase) refreshMemoList(phase);
+      renderRail();
+    }
+  }
+}
+// メモの一覧だけを差し替える（入力欄・字幕はそのまま）。
+function refreshMemoList(phase) {
+  const list = $("#stage .memos");
+  if (!list || list.contains(document.activeElement)) return rerenderStage();
+  const memos = state.day.memos?.[phase] || [];
+  const sig = memos.map((m) => `${m.id}:${m.rev}`).join();
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  list.replaceChildren(
+    ...(memos.length
+      ? memos.map((m) => memoItem(phase, m))
+      : [el("li", { class: "muted empty-memo" }, "まだメモはありません。")]),
+  );
+}
+
 function refreshTable() {
   const tt = $("#stage .today-table");
   if (!tt) return;
@@ -2436,7 +2626,7 @@ function refreshTidy(login) {
 }
 function tidyState(login) {
   const t = state.tidy.get(state.date + "|" + login);
-  if (!state.features.ai || login in MEMO_TITLES)
+  if (!state.features.ai)
     return el("span", { class: "tidy-state", hidden: true });
   if (t?.running)
     return Date.now() - (t.startedAt || 0) > TIDY_SLOW_MS
@@ -2764,7 +2954,8 @@ function routeVoice(phase, text) {
     voice.pending.push({ date: state.date, phase, text });
     return;
   }
-  if (phase in MEMO_TITLES) {
+  // 全体の連絡・講評: AI が使えないとき・止まったときだけ、言葉をメモの入力欄へ流し込む（「追加」は人が押す）。
+  if (phase in MEMO_TITLES && (!state.features.ai || tidyStopped(phase))) {
     setMemoDraft(phase, joinDraft(memoDraftOf(phase), text));
     return refreshTranscript();
   }

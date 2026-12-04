@@ -707,9 +707,25 @@ kbd {
   font-size: 18px;
 }
 .memo-time {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   color: var(--muted);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+}
+/* AI が発言から取り出した項目（ADR 028 追記）。人のメモと同じカードに、時刻の下の小さな印で区別する。 */
+.memo-by {
+  align-self: flex-start;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.memo.ai {
+  border-style: dashed;
 }
 .memo-text {
   margin: 0;

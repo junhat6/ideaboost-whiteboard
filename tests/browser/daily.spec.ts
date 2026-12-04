@@ -99,6 +99,60 @@ function server(
       onWrite?.(body, memo);
       return route.fulfill({ json: { ok: true, memo } });
     }
+    if (body.op === "memo-ai") {
+      // 本物の DO と同じく、印の付いた項目だけを base が合うときに置き換える（同じ本文は id をそのまま）。
+      const list = day.memos[body.phase as "general"] as {
+        id: string;
+        text: string;
+        rev: number;
+        ai?: boolean;
+      }[];
+      const olds = list.filter((m) => m.ai);
+      if (
+        olds
+          .map((m) => `${m.id}:${m.rev}`)
+          .sort()
+          .join() !== [...body.base].sort().join()
+      )
+        return route.fulfill({
+          status: 409,
+          json: { ok: false, error: "daily_conflict" },
+        });
+      const next = [
+        ...list.filter((m) => !m.ai),
+        ...body.texts.map(
+          (text: string, i: number) =>
+            olds.find((m) => m.text === text) ?? {
+              id: "m_ai" + posts.length.toString().padStart(6, "0") + i,
+              text,
+              rev: 1,
+              by: "member:alice",
+              at: Date.parse("2026-12-03T00:05:00Z"),
+              ai: true,
+            },
+        ),
+      ];
+      day.memos[body.phase as "general"] = next;
+      onWrite?.(body, next);
+      return route.fulfill({ json: { ok: true, memos: next } });
+    }
+    if (body.op === "memo-remove") {
+      const list = day.memos[body.phase as "general"] as {
+        id: string;
+        text: string;
+        ai?: boolean;
+      }[];
+      const gone = list.find((m) => m.id === body.id);
+      day.memos[body.phase as "general"] = list.filter((m) => m !== gone);
+      if (gone?.ai) {
+        const d = day as { dropped?: Record<string, string[]> };
+        (d.dropped ??= {})[body.phase] = [
+          gone.text,
+          ...(d.dropped[body.phase] ?? []),
+        ];
+      }
+      return route.fulfill({ json: { ok: true, removed: body.id } });
+    }
     if (body.op === "clear") {
       // 本物の DO と同じく、記入は空にして rev を進め、メモを消す（元に戻す用に控える）。
       cleared = structuredClone(day);
@@ -763,6 +817,79 @@ test("音声: 生の文字は字幕に流すだけで、欄には AI が番の�
   for (const p of posts) expect(JSON.stringify(p)).not.toContain("えーっと");
 });
 
+test("音声: 全体の連絡の番も、AI が番の発言全体から項目を取り出してメモに入れ、手書きのメモと人が消した項目は作り直さない", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  const { posts, aiCalls } = server(page, {
+    features: { ai: true, voice: true, github: false },
+    ai: (body) =>
+      body.mode === "memo"
+        ? {
+            json: {
+              ok: true,
+              mode: "memo",
+              result: {
+                items: [
+                  "12/10 は休講",
+                  ...(String(body.transcript).includes("金曜")
+                    ? ["発表資料の締切は金曜"]
+                    : []),
+                  // 人が書いたメモと同じ内容は画面でも重ねない。
+                  "手で書いた連絡",
+                ],
+              },
+            },
+          }
+        : undefined,
+  });
+  await page.goto("/daily");
+  await expect(page.locator("#stage-title")).toHaveText("全体の連絡・共有事項");
+  await page.locator("#memo-input").fill("手で書いた連絡");
+  await page.getByRole("button", { name: "追加" }).click();
+  await expect(page.locator(".memo-text")).toHaveText(["手で書いた連絡"]);
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = sayer(page);
+  await say(
+    "committed_transcript",
+    "えーっと、じゃあ始めます。12/10 は休講です。",
+  );
+  // 生の文字はメモにも入力欄にも入れず、字幕に流すだけ。
+  await expect(page.locator(".caption-text")).toContainText("休講です");
+  await expect(page.locator("#memo-input")).toHaveValue("");
+  await expect(page.locator(".memo-text")).toHaveText([
+    "手で書いた連絡",
+    "12/10 は休講",
+  ]);
+  await expect(page.locator(".memo.ai .memo-by")).toHaveText(["AI"]);
+  const memo = aiCalls.filter((c) => c.mode === "memo");
+  expect(memo[0]).toMatchObject({
+    phase: "general",
+    current: "手で書いた連絡",
+  });
+  // 人が AI の項目を消すと、次の取り出しで同じ項目を作り直さない（消した本文を渡し、画面でも除く）。
+  page.once("dialog", (d) => d.accept());
+  await page
+    .locator(".memo.ai", { hasText: "12/10 は休講" })
+    .getByRole("button", { name: "消す" })
+    .click();
+  await expect(page.locator(".memo-text")).toHaveText(["手で書いた連絡"]);
+  await say("committed_transcript", "発表資料の締切は金曜です。");
+  await expect(page.locator(".memo-text")).toHaveText(
+    ["手で書いた連絡", "発表資料の締切は金曜"],
+    { timeout: 12000 },
+  );
+  expect(aiCalls.filter((c) => c.mode === "memo").at(-1)).toMatchObject({
+    dropped: "12/10 は休講",
+  });
+  // 置き換えは AI の項目だけ。手書きのメモは送らない・消さない。言いよどみを含む生の文字は保存に送らない。
+  const replaces = posts.filter((p) => p.op === "memo-ai");
+  expect(replaces.length).toBeGreaterThanOrEqual(2);
+  for (const p of replaces) expect(p.texts).not.toContain("手で書いた連絡");
+  for (const p of posts) expect(JSON.stringify(p)).not.toContain("えーっと");
+});
+
 test("音声: 話している途中で次の人へ移っても、確定した発言は話し始めた人の番に入る。番は音声では動かない", async ({
   page,
 }) => {
@@ -1241,8 +1368,9 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
   await expect(viewer.locator("#stage-title")).toHaveText(
     "全体の連絡・共有事項",
   );
-  await expect(viewer.locator(".transcript header")).toContainText(
-    "Alice Example さんの画面で聞き取っています",
+  // 全体の連絡の番も、AI があればメンバーの番と同じ字幕の枠で進行役の画面の言葉を待つ。
+  await expect(viewer.locator(".transcript.caption")).toContainText(
+    "Alice Example さんの画面で聞こえた言葉がここに流れます",
   );
 
   // 進行役の画面で足したメモが出る。

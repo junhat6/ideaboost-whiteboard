@@ -406,6 +406,84 @@ test("全体連絡・講評のメモは積み重ね、rev で直す・消す。�
   );
 });
 
+test("AI の項目（memo-ai）は印の付いたメモだけを置き換え、人のメモ・人が直した項目は残し、人が消した項目を覚える", async () => {
+  const s = store();
+  const send = async (body: object) => {
+    const r = await s.fetch(
+      post({ requestId: id(), date: "2026-12-03", phase: "teacher", ...body }),
+    );
+    return { status: r.status, body: await r.json() };
+  };
+  const human = (await send({ op: "memo-add", text: "手で書いた講評" })).body
+    .memo;
+  const first = await send({
+    op: "memo-ai",
+    base: [],
+    texts: ["発表は 3 分に収める", "図を 1 枚に減らす"],
+  });
+  assert.equal(first.status, 200);
+  const [a, b] = first.body.memos.slice(1);
+  assert.deepEqual(
+    first.body.memos.map((m: { text: string; ai?: boolean }) => [
+      m.text,
+      !!m.ai,
+    ]),
+    [
+      ["手で書いた講評", false],
+      ["発表は 3 分に収める", true],
+      ["図を 1 枚に減らす", true],
+    ],
+  );
+  // 置き換えは base（今の AI の項目の id:rev）が合うときだけ。同じ本文の項目は id をそのまま使う。
+  const second = await send({
+    op: "memo-ai",
+    base: [`${a.id}:${a.rev}`, `${b.id}:${b.rev}`],
+    texts: ["発表は 3 分に収める", "次回までにデモを録画する"],
+  });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.memos[0].id, human.id);
+  assert.equal(second.body.memos[1].id, a.id);
+  assert.notEqual(second.body.memos[2].id, b.id);
+  // 古い base（人が直した・別の置き換えの後）は競合。人のメモは消えない。
+  const stale = await send({
+    op: "memo-ai",
+    base: [`${a.id}:${a.rev}`, `${b.id}:${b.rev}`],
+    texts: [],
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error, "daily_conflict");
+  // 人が直した AI の項目は人のメモになり、次の置き換えの対象から外れる。
+  const c = second.body.memos[2];
+  const edited = await send({
+    op: "memo-edit",
+    id: a.id,
+    rev: a.rev,
+    text: "発表は 3 分以内",
+  });
+  assert.equal(edited.body.memo.ai, undefined);
+  // 人が消した AI の項目は、その日の dropped に残る（次の取り出しで作り直させない）。
+  await send({ op: "memo-remove", id: c.id, rev: c.rev });
+  const day = (await (await s.fetch(get("2026-12-03"))).json()).day;
+  assert.deepEqual(day.dropped, { teacher: ["次回までにデモを録画する"] });
+  assert.deepEqual(
+    day.memos.teacher.map((m: { text: string }) => m.text),
+    ["手で書いた講評", "発表は 3 分以内"],
+  );
+  const after = await send({ op: "memo-ai", base: [], texts: ["新しい指摘"] });
+  assert.equal(after.status, 200);
+  assert.equal(after.body.memos.length, 3);
+  // 形の誤り: 項目が多すぎる・base が壊れている。
+  assert.equal(
+    (await send({ op: "memo-ai", base: [], texts: Array(21).fill("x") }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (await send({ op: "memo-ai", base: ["bad"], texts: [] })).status,
+    400,
+  );
+});
+
 test("並び・呼び名は名簿の人だけ、rev で競合を検出する", async () => {
   const s = store();
   const ok = await (

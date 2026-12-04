@@ -29,12 +29,16 @@ export interface DailyMemo {
   rev: number;
   by: string;
   at: number;
+  /** AI が番の発言から取り出した項目（op \`memo-ai\` だけが作り直す）。人が直すと外れる。 */
+  ai?: true;
 }
 export type MemoPhase = "general" | "teacher";
 export interface DailyDay {
   date: string;
   entries: Record<string, DailyEntry>;
   memos: Record<MemoPhase, DailyMemo[]>;
+  /** 人が消した AI の項目の本文。次の取り出しで同じものを作り直させないため（番ごと、新しい順に上限まで）。 */
+  dropped?: Partial<Record<MemoPhase, string[]>>;
 }
 export interface DailyMember {
   /** 画面に出す呼び名。空ならボードの名前か login。 */
@@ -61,6 +65,9 @@ const QUOTA_KINDS: DailyQuotaKind[] = ["ai", "voice", "ai-neurons", "ai-smoke"];
 export const FIELD_MAX = 2000;
 export const MEMO_MAX = 2000;
 export const MEMOS_PER_PHASE_MAX = 50;
+/** AI が 1 回の取り出しで置ける項目の数と、人が消した AI の項目を覚える数（番ごと）。 */
+export const AI_MEMOS_MAX = 20;
+export const DROPPED_MAX = 30;
 export const NAME_MAX = 40;
 export const ALIASES_MAX = 120;
 /** 人ごとの第一責任（担当・命題）。日をまたいで残る。 */
@@ -162,6 +169,15 @@ type Op =
       rev: number;
     }
   | {
+      // AI が番の発言全体から取り出した項目で、その番の AI の項目だけを置き換える（人のメモは触らない）。
+      // base は置き換える前の AI の項目の「id:rev」。今の AI の項目と違えば競合（人が直した・消した・別の置き換え）。
+      op: "memo-ai";
+      date: string;
+      phase: MemoPhase;
+      base: string[];
+      texts: string[];
+    }
+  | {
       op: "settings";
       rev: number;
       order: string[];
@@ -241,6 +257,35 @@ export function parseOp(data: unknown): Op | string {
         id: d.id,
         rev: d.rev,
         text,
+      };
+    }
+    case "memo-ai": {
+      if (!validPhase(d.phase)) return "invalid_phase";
+      if (
+        !Array.isArray(d.base) ||
+        d.base.length > MEMOS_PER_PHASE_MAX ||
+        d.base.some(
+          (b) =>
+            typeof b !== "string" ||
+            !MEMO_ID.test(b.split(":")[0]) ||
+            !validRev(Number(b.split(":")[1])),
+        ) ||
+        !Array.isArray(d.texts) ||
+        d.texts.length > AI_MEMOS_MAX
+      )
+        return "invalid_fields";
+      const texts: string[] = [];
+      for (const raw of d.texts) {
+        const line = normalizeLine(raw, MEMO_MAX);
+        if (line === null) return "text_too_long";
+        if (line && !texts.includes(line)) texts.push(line);
+      }
+      return {
+        op: "memo-ai",
+        date: d.date as string,
+        phase: d.phase,
+        base: d.base as string[],
+        texts,
       };
     }
     case "clear":
@@ -807,6 +852,33 @@ export class DailyScrumStore {
           list.push(memo);
           body = { ok: true, memo };
         }
+      } else if (op.op === "memo-ai") {
+        const list = day.memos[op.phase];
+        const olds = list.filter((m) => m.ai);
+        const now = olds.map((m) => `${m.id}:${m.rev}`).sort();
+        const humans = list.filter((m) => !m.ai);
+        if (now.join() !== [...op.base].sort().join()) {
+          status = 409;
+          body = { ok: false, error: "daily_conflict", memos: list };
+        } else if (humans.length + op.texts.length > MEMOS_PER_PHASE_MAX) {
+          status = 409;
+          body = { ok: false, error: "memos_full" };
+        } else {
+          // 同じ本文の項目は id・時刻・rev をそのまま使う（画面の並びと時刻が整えのたびに動かないように）。
+          const next = op.texts.map(
+            (text): DailyMemo =>
+              olds.find((m) => m.text === text) ?? {
+                id: this.newId(),
+                text,
+                rev: 1,
+                by: user,
+                at,
+                ai: true,
+              },
+          );
+          day.memos[op.phase] = [...humans, ...next];
+          body = { ok: true, memos: day.memos[op.phase] };
+        }
       } else {
         const list = day.memos[op.phase];
         const index = list.findIndex((m) => m.id === op.id);
@@ -819,10 +891,20 @@ export class DailyScrumStore {
           body = { ok: false, error: "daily_conflict", memo: current };
         } else if (op.op === "memo-remove") {
           list.splice(index, 1);
+          // AI の項目を人が消したら覚えておき、次の取り出しで同じものを作り直させない。
+          if (current.ai) {
+            const dropped = (day.dropped ??= {});
+            dropped[op.phase] = [
+              current.text,
+              ...(dropped[op.phase] ?? []).filter((t) => t !== current.text),
+            ].slice(0, DROPPED_MAX);
+          }
           body = { ok: true, removed: op.id };
         } else {
-          const memo = {
-            ...current,
+          // 人が直した AI の項目は人のメモになる（以後 AI は置き換えない）。
+          const { ai: _ai, ...rest } = current;
+          const memo: DailyMemo = {
+            ...rest,
             text: op.text,
             rev: current.rev + 1,
             by: user,
@@ -852,7 +934,8 @@ export class DailyScrumStore {
       (op.op === "entry" ||
         op.op === "memo-add" ||
         op.op === "memo-edit" ||
-        op.op === "memo-remove") &&
+        op.op === "memo-remove" ||
+        op.op === "memo-ai") &&
       op.date === backup.date
     )
       deletes.push("clear-backup");
