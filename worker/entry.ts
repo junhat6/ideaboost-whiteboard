@@ -11,6 +11,7 @@ import {
   type DailyQuotaKind,
 } from "./daily-scrum";
 import { DailyLiveHub, type LiveSocket } from "./daily-live";
+import { parseSchoolCalendar } from "../web/daily-school-days.js";
 import type { Env } from "./index";
 export { default } from "./index";
 export class HistoryCoordinator extends DurableObject<Env> {
@@ -146,7 +147,14 @@ export class DailyScrumCoordinator extends DurableObject<Env> {
   private live: DailyLiveHub;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.store = new DailyScrumStore(ctx.storage);
+    // 学校のカレンダー（secret）は出し直しで変わるので、DO の寿命の間だけ読んだ形を使い回す。
+    const calendar = parseSchoolCalendar(env.SCHOOL_CALENDAR ?? "");
+    this.store = new DailyScrumStore(
+      ctx.storage,
+      undefined,
+      undefined,
+      () => calendar,
+    );
     this.live = new DailyLiveHub({
       acceptWebSocket: (ws, tags) =>
         ctx.acceptWebSocket(ws as unknown as WebSocket, tags),

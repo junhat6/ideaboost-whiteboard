@@ -99,6 +99,185 @@ test("board copies only readable comment totals for the card bubble (#72)", asyn
   const none = await (await fixture().handler(req(), env)).json();
   assert.equal("commentCount" in none.tasks[0], false);
 });
+test("board copies the last comment's time, login and bot flag only (#327)", async () => {
+  const at = "2026-12-01T03:00:00Z";
+  const f = fixture({
+    lastReplies: [
+      { nodes: [] },
+      {
+        nodes: [
+          {
+            createdAt: at,
+            author: { login: "asker", __typename: "User", name: "名前" },
+          },
+        ],
+      },
+    ],
+  });
+  const b = await (await f.handler(req(), env)).json();
+  assert.equal(b.lanes[0].lastComment, null);
+  assert.deepEqual(b.tasks[0].lastComment, {
+    at,
+    login: "asker",
+    bot: false,
+  });
+  assert.ok(
+    f.calls
+      .filter((c) => /query IssueDetails/.test(c.parsed?.query ?? ""))
+      .every((c) => c.parsed.query.includes("lastReply: comments(last:1)")),
+  );
+  const bot = await (
+    await fixture({
+      lastReplies: [
+        { nodes: [{ createdAt: at, author: null }] },
+        {
+          nodes: [
+            { createdAt: at, author: { login: "ci", __typename: "Bot" } },
+          ],
+        },
+      ],
+    }).handler(req(), env)
+  ).json();
+  assert.deepEqual(bot.lanes[0].lastComment, { at, login: null, bot: false });
+  assert.equal(bot.tasks[0].lastComment.bot, true);
+  // 読めない形は写さない（返事待ちでないと断定しない）。
+  for (const bad of [
+    { nodes: [{ createdAt: "x", author: null }] },
+    { nodes: [{ createdAt: at, author: { login: 1 } }] },
+    { nodes: [{}, {}] },
+    null,
+  ]) {
+    const d = await (
+      await fixture({ lastReplies: [bad, bad] }).handler(req(), env)
+    ).json();
+    assert.equal("lastComment" in d.tasks[0], false);
+    assert.equal("lastComment" in d.lanes[0], false);
+  }
+});
+test("board counts only open public PRs of the fixed repo in the same query (#333)", async () => {
+  const pr = (
+    state,
+    isDraft,
+    repo = "engineer-first/idea-boost",
+    isPrivate = false,
+  ) => ({
+    state,
+    isDraft,
+    repository: { nameWithOwner: repo, isPrivate },
+  });
+  const connection = (nodes, hasNextPage = false) => ({
+    nodes,
+    pageInfo: { hasNextPage },
+  });
+  const f = fixture({
+    linkedPrs: connection([
+      pr("OPEN", false),
+      pr("OPEN", true),
+      pr("OPEN", true),
+      pr("MERGED", false),
+      pr("CLOSED", false),
+      pr("OPEN", false, "other/repo"),
+      pr("OPEN", false, "engineer-first/idea-boost", true),
+    ]),
+  });
+  const b = await (await f.handler(req(), env)).json();
+  assert.deepEqual(b.tasks[0].linkedPrs, { open: 1, draft: 2, more: false });
+  const issueQueries = f.calls.filter((c) =>
+    /query (ParentDetails|IssueDetails)/.test(c.parsed?.query ?? ""),
+  );
+  assert.ok(issueQueries.length > 0);
+  assert.ok(
+    issueQueries.every((c) =>
+      c.parsed.query.includes(
+        "closedByPullRequestsReferences(first:10,includeClosedPrs:false",
+      ),
+    ),
+  );
+  // Issue ごとの関連 PR の読み取り（LinkedPullRequests）は呼ばない。
+  assert.equal(
+    f.calls.some((c) => /LinkedPullRequests/.test(c.parsed?.query ?? "")),
+    false,
+  );
+  const more = await (
+    await fixture({ linkedPrs: connection([pr("OPEN", false)], true) }).handler(
+      req(),
+      env,
+    )
+  ).json();
+  assert.deepEqual(more.tasks[0].linkedPrs, { open: 1, draft: 0, more: true });
+  for (const bad of [
+    { nodes: null, pageInfo: { hasNextPage: false } },
+    connection([pr("OPEN", "yes")]),
+    connection([{ state: "OPEN", isDraft: false }]),
+    { nodes: [] },
+  ]) {
+    const d = await (
+      await fixture({ linkedPrs: bad }).handler(req(), env)
+    ).json();
+    assert.equal("linkedPrs" in d.tasks[0], false);
+  }
+  const none = await (await fixture().handler(req(), env)).json();
+  assert.equal("linkedPrs" in none.tasks[0], false);
+});
+test("board copies readable labels from the same query without extra reads (#334)", async () => {
+  const connection = (nodes, hasNextPage = false) => ({
+    nodes,
+    pageInfo: { hasNextPage },
+  });
+  const f = fixture({
+    labels: [
+      connection([{ name: "bug", color: "D73A4A" }]),
+      connection(
+        [
+          { name: "claimed", color: "0e8a16" },
+          { name: "P2", color: "fbca04" },
+        ],
+        true,
+      ),
+    ],
+  });
+  const b = await (await f.handler(req(), env)).json();
+  assert.deepEqual(b.lanes[0].labels, [{ name: "bug", color: "d73a4a" }]);
+  assert.equal("labelsMore" in b.lanes[0], false);
+  assert.deepEqual(b.tasks[0].labels, [
+    { name: "claimed", color: "0e8a16" },
+    { name: "P2", color: "fbca04" },
+  ]);
+  assert.equal(b.tasks[0].labelsMore, true);
+  const issueQueries = f.calls.filter((c) =>
+    /query IssueDetails/.test(c.parsed?.query ?? ""),
+  );
+  assert.ok(issueQueries.length > 0);
+  assert.ok(
+    issueQueries.every((c) => c.parsed.query.includes("labels(first:20)")),
+  );
+  // ラベルを読むために呼び出しを増やさない（ラベルの無いボードと同じ回数）。
+  const plain = fixture();
+  await plain.handler(req(), env);
+  assert.equal(f.calls.length, plain.calls.length);
+  assert.equal(
+    f.calls.some((c) => String(c.url).includes("/labels")),
+    false,
+  );
+  for (const bad of [
+    { nodes: null, pageInfo: { hasNextPage: false } },
+    { nodes: [] },
+    connection([{ name: "bug", color: "red" }]),
+    connection([{ name: "", color: "d73a4a" }]),
+    connection([{ name: 1, color: "d73a4a" }]),
+  ]) {
+    const d = await (
+      await fixture({ labels: [null, bad] }).handler(req(), env)
+    ).json();
+    assert.equal("labels" in d.tasks[0], false);
+  }
+  const none = await (
+    await fixture({ labels: [null, connection([])] }).handler(req(), env)
+  ).json();
+  assert.deepEqual(none.tasks[0].labels, []);
+  const unread = await (await fixture().handler(req(), env)).json();
+  assert.equal("labels" in unread.tasks[0], false);
+});
 test("board copies only readable issue creation times for the review scope count (#82)", async () => {
   const f = fixture({
     createdAts: ["2026-10-20T01:00:00Z", "2026-10-29T03:00:00Z"],

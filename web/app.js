@@ -2445,11 +2445,74 @@ function clearUnestimatedHighlights() {
   unestimatedScope = null;
   paintUnestimatedHighlights();
 }
+// 返事待ち（#327）: open で担当者が 1 人以上いて、最後のコメントが担当者のだれでもない人（bot を除く）の
+// Issue。新着の印（1 学校日で消える）と違い、担当者が返すまで残す。最後のコメントを読めない・
+// 担当者を読めないときは出さない（返事待ちと断定しない）。日数は JST の暦日（ボードは学校日の日程を
+// 読まないため。学校日にすると返事待ちのたびにバーンダウンの記録を読むことになる）。
+const jstDay = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
+function awaitingReply(t) {
+  const c = t?.lastComment;
+  if (!c || typeof c !== "object" || t.state !== "OPEN" || c.bot !== false)
+    return null;
+  const at = Date.parse(c.at);
+  if (!Number.isFinite(at) || (c.login !== null && typeof c.login !== "string"))
+    return null;
+  const people = Array.isArray(t.assignees) ? t.assignees : [];
+  if (!people.length || people.some((p) => typeof p?.login !== "string"))
+    return null;
+  const login = c.login?.toLowerCase();
+  if (login && people.some((p) => p.login.toLowerCase() === login)) return null;
+  const days = Math.max(
+    0,
+    Math.round(
+      (Date.parse(jstDay(Date.now())) - Date.parse(jstDay(at))) / 86400000,
+    ),
+  );
+  return { login: c.login, days };
+}
+const replyWaitDays = (wait) => (wait.days ? `${wait.days}日` : "今日");
+function replyWaitText(wait) {
+  return `返事待ち（担当者以外${wait.login ? ` @${wait.login} ` : ""}の最後のコメントから${wait.days ? ` ${wait.days}日` : "今日"}）`;
+}
 // コメントがある作業だけ吹き出しと件数を出す（#72）。0 件・読めていないときは何も置かない。
+// 返事待ち（#327）は吹き出しに注意色の点を添え、読み上げに足す（件数を読めなくても吹き出しを置く）。
 function commentBubble(t) {
-  const n = t.commentCount;
-  if (!Number.isSafeInteger(n) || n < 1) return "";
-  return `<span class="task-comments" role="img" aria-label="コメント ${n}件">${iconMarkup("comment")}<span aria-hidden="true">${n > 99 ? "99+" : n}</span></span>`;
+  const n = t.commentCount,
+    counted = Number.isSafeInteger(n) && n >= 1,
+    wait = awaitingReply(t);
+  if (!counted && !wait) return "";
+  const label = [
+    counted ? `コメント ${n}件` : "",
+    wait ? replyWaitText(wait) : "",
+  ]
+    .filter(Boolean)
+    .join("・");
+  return `<span class="task-comments"${wait ? ' data-awaiting-reply="true"' : ""} role="img" aria-label="${esc(label)}">${iconMarkup("comment")}${counted ? `<span aria-hidden="true">${n > 99 ? "99+" : n}</span>` : ""}</span>`;
+}
+// PBI 行の返事待ち（#327）。PBI 行は付箋より横幅があるので、日数まで文字で出す。
+function pbiReplyWait(l) {
+  const wait = awaitingReply(l);
+  return wait
+    ? `<span class="pbi-reply-wait" role="img" aria-label="${esc(replyWaitText(wait))}"><span aria-hidden="true">返事待ち ${replyWaitDays(wait)}</span></span>`
+    : "";
+}
+// オープンな PR がある作業だけ PR の印を出す（#333）。デイリーで「レビュー待ちの PR」を付箋から拾うため。
+// ドラフトだけならドラフトの印にする。0 件・読めていないときは何も置かない（0 と断定しない）。
+function linkedPrMark(t) {
+  const p = t.linkedPrs;
+  if (
+    !p ||
+    !Number.isSafeInteger(p.open) ||
+    !Number.isSafeInteger(p.draft) ||
+    p.open < 0 ||
+    p.draft < 0
+  )
+    return "";
+  if (p.open + p.draft < 1) return "";
+  // 件数は読み上げだけで伝え、付箋には印だけを置く（4 件のセル・3 人担当・99+ でも avatar を削らない）。
+  const label = `オープンな PR ${p.open}件・ドラフト ${p.draft}件${p.more === true ? "（ほかにもある可能性）" : ""}`;
+  const kind = p.open > 0 ? "open" : "draft";
+  return `<span class="task-prs" data-kind="${kind}" role="img" aria-label="${label}">${iconMarkup(kind === "open" ? "git-pull-request" : "git-pull-request-draft")}</span>`;
 }
 const OPEN_IN_DONE_TEXT = "Issue は Open のまま（Status は完了）";
 // Sprint 違いのタスク（#292）。ボードは選んだ Sprint の PBI の子なら、タスク自身の milestone が空・別でも
@@ -2482,8 +2545,9 @@ function card(t) {
     // 詳細を開かなくても気づけるようにする。枠を破線にするだけで配置は変えず、読み上げと
     // 使い方の説明で同じことを文字でも伝える（付箋に title は付けない契約）。Status は推測で変えない。
     openInDone = t.state === "OPEN" && statusColumn(t.status) === "Done",
-    mismatch = sprintMismatch(t);
-  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
+    mismatch = sprintMismatch(t),
+    wait = awaitingReply(t);
+  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${wait ? ` / ${esc(replyWaitText(wait))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${linkedPrMark(t)}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
 }
 // Fit only the presentation, never the Issue title. If the available area is
 // genuinely too small at 11px, expose whole scrollable lines (and the drawer).
@@ -2589,8 +2653,9 @@ function matching() {
     );
     if (byNumber.length) return byNumber;
   }
+  // ラベル名（#334）にも当てる。`claimed` や `bug` で付箋を絞れるようにする。
   return inView.filter((t) =>
-    `${t.title} ${t.body} ${state.lanes.find((l) => l.id === t.lane)?.title}`
+    `${t.title} ${t.body} ${state.lanes.find((l) => l.id === t.lane)?.title} ${(Array.isArray(t.labels) ? t.labels : []).map((l) => l.name).join(" ")}`
       .toLocaleLowerCase()
       .includes(q),
   );
@@ -2985,7 +3050,7 @@ function render() {
           : l.id === present
             ? ' is-presented" aria-current="true'
             : " is-collapsed";
-        return `<div class="board-row${presentClass}" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
+        return `<div class="board-row${presentClass}" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}${pbiReplyWait(l)}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -5401,6 +5466,28 @@ function progressMarkup(done, total, laneId) {
   return `<div class="lane-progress"><div class="progress-track${dense ? " dense-progress" : ""}" role="progressbar" aria-label="タスク完了数" aria-valuemin="0" aria-valuemax="${total || 1}" aria-valuenow="${done}" aria-valuetext="${explanation}" title="${explanation}">${marks}</div><span class="progress-count">${done}/${total}</span>${laneId === undefined ? "" : `<span class="lane-hours" data-lane-hours="${esc(laneId)}" hidden></span>`}</div>`;
 }
 
+// Issue のラベル（#334）。読み取り専用で並べる。ラベルを読めなかった・1 件も無い Issue では欄ごと出さない。
+function renderLabels(t) {
+  const root = $("#detail-labels"),
+    list = root.querySelector(".detail-label-list");
+  const labels = Array.isArray(t?.labels) ? t.labels : [];
+  list.replaceChildren(
+    ...labels.map((l) => {
+      const item = document.createElement("li");
+      item.textContent = l.name;
+      if (/^[0-9a-f]{6}$/i.test(l.color))
+        item.style.setProperty("--label-color", `#${l.color}`);
+      return item;
+    }),
+  );
+  if (labels.length && t.labelsMore) {
+    const more = document.createElement("li");
+    more.className = "detail-label-more";
+    more.textContent = "ほかにもあり（GitHub で確認）";
+    list.append(more);
+  }
+  root.hidden = !labels.length;
+}
 function fillDetail() {
   fillingDetail = true;
   try {
@@ -5425,6 +5512,7 @@ function fillDetailFields() {
   )
     t.storyPoints = pointsValues[t.number];
   renderAuthor(t);
+  renderLabels(t);
   detailStoryPoints(t);
   editorBaseline = clone(t);
   editorLatest = clone(t);
@@ -5504,6 +5592,7 @@ function reconcileEditor(current) {
       : {}),
   };
   renderAuthor(current);
+  renderLabels(current);
   for (const person of [
     ...(state.assigneeOptions || []),
     ...(current.assignees || []),

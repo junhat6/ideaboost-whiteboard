@@ -51,6 +51,12 @@ export function fixture({
   reopenUncertain = false,
   milestones = null,
   commentTotals = null,
+  // 付箋の PR の印（#333）。タスクの closedByPullRequestsReferences をそのまま返す。
+  linkedPrs = null,
+  // Issue のラベル（#334）。PBI・タスクの labels をそのまま返す。
+  labels = null,
+  // 付箋の「返事待ち」（#327）。PBI・タスクの comments(last:1) をそのまま返す。
+  lastReplies = null,
   createdAts = null,
   // コメント単体の読み書き（#184）。id ごとの GitHub 上のコメント。
   issueComments = {},
@@ -66,6 +72,15 @@ export function fixture({
   if (commentTotals) {
     parent.comments = { totalCount: commentTotals[0] };
     issue.comments = { totalCount: commentTotals[1] };
+  }
+  if (linkedPrs) issue.linkedPrs = linkedPrs;
+  if (labels) {
+    parent.labels = labels[0];
+    issue.labels = labels[1];
+  }
+  if (lastReplies) {
+    parent.lastReply = lastReplies[0];
+    issue.lastReply = lastReplies[1];
   }
   if (createdAts) {
     parent.createdAt = createdAts[0];

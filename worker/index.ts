@@ -4,6 +4,7 @@ import { handleMcp, MCP_BODY_MAX } from "./mcp";
 import { handleMeetings } from "../server/meetings.mjs";
 import { handleDaily, dailyJstDate } from "../server/daily.mjs";
 import { aiAvailable } from "../server/ai.mjs";
+import { parseSchoolCalendar } from "../web/daily-school-days.js";
 export interface Env extends AuthConfig {
   ASSETS: Fetcher;
   /** 出し直すたびに変わる版の印。画面が開きっぱなしの古い JS に「読み込み直す」を出すのに使う。 */
@@ -73,6 +74,11 @@ export interface Env extends AuthConfig {
    * 実名なのでリポジトリ・DO に置かない。日の記録を読むときに sheetMembers として返し、画面は「管理簿の形でコピー」にだけ使う。
    */
   DAILY_SHEET_MEMBERS?: string;
+  /**
+   * 学校のカレンダーの登校日（secret。JSON、形は web/daily-school-days.js）。学校の予定表なので公開リポジトリに置かない。
+   * scripts/school-calendar.mjs で学校のスプレッドシートから取り込み直す（docs/OPERATIONS.md）。無ければデイリーは平日を登校日とみなす。
+   */
+  SCHOOL_CALENDAR?: string;
   /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
   GEMINI_API_KEY?: string;
   /** ElevenLabs の API キー（secret）。Worker の外へ出さず、音声認識の一時トークンだけを発行する。無ければ音声は閉じる。 */
@@ -992,6 +998,22 @@ export function createWorker(
           return env.DAILY.getByName(
             "engineer-first/idea-boost:daily-scrum",
           ).fetch(internal);
+        }
+        if (dailyPath === "/api/daily/calendar") {
+          // 学校のカレンダーの登校日（ADR 028 追記）。記録は含まない。形が崩れていれば置かれていないのと同じに扱う。
+          if (request.method !== "GET")
+            return secure(new Response(null, { status: 405 }));
+          if (new URL(request.url).search)
+            throw new AccessError(400, "invalid_query");
+          const parsed = parseSchoolCalendar(env.SCHOOL_CALENDAR ?? "");
+          return secure(
+            Response.json({
+              ok: true,
+              calendar: parsed
+                ? JSON.parse(env.SCHOOL_CALENDAR as string)
+                : null,
+            }),
+          );
         }
         if (dailyPath === "/api/daily/features") {
           // 使える補助だけ（記録は含まない）。本番確認で画面のボタンが出るかを確かめるのに使う。

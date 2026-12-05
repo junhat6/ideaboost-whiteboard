@@ -13,6 +13,9 @@ import {
   sprintDone,
   SPRINT_DONE_DAYS,
 } from "../web/daily-plans.js";
+import { parseSchoolCalendar } from "../web/daily-school-days.js";
+
+type SchoolCalendar = NonNullable<ReturnType<typeof parseSchoolCalendar>>;
 
 export interface DailyEntry {
   yesterday: string;
@@ -400,6 +403,8 @@ export class DailyScrumStore {
     private newId: () => string = () =>
       "m_" + crypto.randomUUID().replace(/-/g, "").slice(0, 20),
     private now: () => number = Date.now,
+    /** 学校のカレンダー（secret SCHOOL_CALENDAR を読んだもの）。無ければ期限の過ぎた日数を暦の日で数える。 */
+    private calendar: () => SchoolCalendar | null = () => null,
   ) {}
 
   fetch(request: Request): Promise<Response> {
@@ -585,7 +590,7 @@ export class DailyScrumStore {
       .slice(0, PLANS_LOOKBACK);
     const older = await Promise.all(before.map((d) => this.day(d)));
     return {
-      promises: duePromises([day, ...older], roster, date),
+      promises: duePromises([day, ...older], roster, date, this.calendar()),
       carry: Object.fromEntries(
         carryover(older, roster)
           .filter((p) => p.date)

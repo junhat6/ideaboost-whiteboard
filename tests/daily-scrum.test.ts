@@ -614,6 +614,8 @@ test("公開モードではデイリーの画面も API も 404（存在を見�
     "/api/daily",
     "/api/daily/activity?login=alice",
     "/api/daily/voice-token",
+    "/api/daily/calendar",
+    "/daily-school-days.js",
   ])
     assert.equal(
       (await w.fetch(new Request("https://board.example" + path + p), env))

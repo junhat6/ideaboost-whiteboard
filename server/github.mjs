@@ -62,7 +62,17 @@ const BASE = "https://api.github.com";
 // デイリーの変化の強調（#81）だけが使う。前の学校日の最終観測より後にコメントが付いたかを
 // 最終コメントの作成時刻で判定する。通常の board と 45 秒更新には足さない。
 const LAST_COMMENT = ` lastComment: comments(last:1) { nodes { createdAt } }`;
-const CORE = `id number url title body createdAt updatedAt state stateReason author { login avatarUrl url __typename ... on User { name } } repository { nameWithOwner } issueType { name } milestone { number title state dueOn } assignees(first:10) { nodes { login name avatarUrl } pageInfo { hasNextPage } } comments { totalCount }`;
+// 付箋の「返事待ち」の印（#327）。ボードの読み取り（/api/board と 45 秒更新）だけが最終コメントの
+// 時刻と作者の login・種別を読む。観測（バーンダウン・alarm）の query は変えない（#81 の契約）。
+const LAST_REPLY = ` lastReply: comments(last:1) { nodes { createdAt author { login __typename } } }`;
+// 付箋の「オープンな PR あり」の印（#333）。ボードの同じクエリに項目を足すだけで、Issue ごとの
+// /api/issues/N/pull-requests は呼ばない。includeClosedPrs:false でマージ済み・閉じた PR は返させない。
+const LINKED_PRS = `linkedPrs: closedByPullRequestsReferences(first:10,includeClosedPrs:false,excludeUserLinked:false) { nodes { state isDraft repository { nameWithOwner isPrivate } } pageInfo { hasNextPage } }`;
+// Issue のラベル（#334）。詳細に読み取り専用で並べ、ボードの検索でも名前に当てる。同じクエリに項目を
+// 足すだけで、Issue ごとのラベルの読み取り（REST /labels）は呼ばない。付け外しはしない。
+// 返事待ち（#327）と同じくボードの読み取りだけで、観測（バーンダウン・alarm）の query には足さない。
+const LABELS = `labels(first:20) { nodes { name color } pageInfo { hasNextPage } }`;
+const CORE = `id number url title body createdAt updatedAt state stateReason author { login avatarUrl url __typename ... on User { name } } repository { nameWithOwner } issueType { name } milestone { number title state dueOn } assignees(first:10) { nodes { login name avatarUrl } pageInfo { hasNextPage } } comments { totalCount } ${LINKED_PRS}`;
 const ISSUE = `id repository { nameWithOwner } issueType { name } milestone { number title state dueOn } parent { id repository { nameWithOwner } }`;
 const VISIBILITY = `query PublicScope { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate } organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { public } } }`;
 // Project-wide shared manual order, not a view sort or a legacy priority field.
@@ -760,6 +770,83 @@ export function createHandler({
     }
     throw new ApiError(502, "assignees_limit");
   }
+  function linkedPrCounts(connection) {
+    if (
+      !Array.isArray(connection?.nodes) ||
+      typeof connection.pageInfo?.hasNextPage !== "boolean"
+    )
+      return {};
+    let open = 0,
+      draft = 0;
+    for (const p of connection.nodes) {
+      if (
+        !p ||
+        typeof p.isDraft !== "boolean" ||
+        typeof p.repository?.isPrivate !== "boolean" ||
+        typeof p.repository?.nameWithOwner !== "string" ||
+        typeof p.state !== "string"
+      )
+        return {};
+      if (
+        p.repository.isPrivate !== false ||
+        p.repository.nameWithOwner !== `${OWNER}/${REPO}` ||
+        p.state !== "OPEN"
+      )
+        continue;
+      if (p.isDraft) draft++;
+      else open++;
+    }
+    return {
+      linkedPrs: { open, draft, more: connection.pageInfo.hasNextPage },
+    };
+  }
+  // ラベル（#334）。名前と 6 桁の色だけを写す。読めない形は写さない（「ラベル無し」と断定しない）。
+  // 20 件を超える分は読まず、more で「ほかにもある」とだけ伝える。
+  function labelsField(connection) {
+    if (
+      !Array.isArray(connection?.nodes) ||
+      typeof connection.pageInfo?.hasNextPage !== "boolean"
+    )
+      return {};
+    const labels = [];
+    for (const l of connection.nodes) {
+      if (
+        typeof l?.name !== "string" ||
+        !l.name.trim() ||
+        l.name.length > 100 ||
+        typeof l.color !== "string" ||
+        !/^[0-9a-f]{6}$/i.test(l.color)
+      )
+        return {};
+      labels.push({ name: l.name, color: l.color.toLowerCase() });
+    }
+    return {
+      labels,
+      ...(connection.pageInfo.hasNextPage ? { labelsMore: true } : {}),
+    };
+  }
+  // 最後のコメント（#327）。時刻・login・bot かだけを写し、本文や名前は読まない。コメント無しは null、
+  // 読めない形は写さない（「返事待ちではない」と断定しない）。作者が消えたアカウントなら login は null。
+  function lastReplyField(connection) {
+    if (!Array.isArray(connection?.nodes) || connection.nodes.length > 1)
+      return {};
+    const node = connection.nodes[0];
+    if (!node) return { lastComment: null };
+    if (
+      typeof node.createdAt !== "string" ||
+      !Number.isFinite(Date.parse(node.createdAt))
+    )
+      return {};
+    const author = node.author;
+    if (author != null && typeof author.login !== "string") return {};
+    return {
+      lastComment: {
+        at: node.createdAt,
+        login: author?.login ?? null,
+        bot: author?.__typename === "Bot",
+      },
+    };
+  }
   function normalize(i, item = null) {
     if (i.assignees?.pageInfo?.hasNextPage)
       throw new ApiError(502, "assignees_truncated");
@@ -794,6 +881,9 @@ export function createHandler({
       i.comments.totalCount >= 0
         ? { commentCount: i.comments.totalCount }
         : {}),
+      // 付箋の PR の印（#333）。固定 repo の公開・オープンな PR だけを数え、読めない形は写さない（0 と断定しない）。
+      ...linkedPrCounts(i.linkedPrs),
+      ...labelsField(i.labels),
       // レビュー用まとめの「Sprint 開始後に起票」（#82）。読めた日時だけ写し、読めないときは推測しない。
       ...(typeof i.createdAt === "string" &&
       Number.isFinite(Date.parse(i.createdAt))
@@ -807,6 +897,7 @@ export function createHandler({
           Number.isFinite(Date.parse(i.lastComment.nodes[0].createdAt))))
         ? { lastCommentAt: i.lastComment.nodes[0]?.createdAt ?? null }
         : {}),
+      ...lastReplyField(i.lastReply),
       milestone: i.milestone ?? null,
       state: i.state,
       stateReason: i.stateReason ?? null,
@@ -818,7 +909,11 @@ export function createHandler({
     applyView = true,
     { observation = false, recentClosed = false, comments = false } = {},
   ) {
-    const core = observation && comments ? CORE + LAST_COMMENT : CORE;
+    const core = observation
+      ? comments
+        ? CORE + LAST_COMMENT
+        : CORE
+      : CORE + LAST_REPLY + LABELS;
     const timings = [];
     const read = async (name, operation) => {
       const start = performance.now();
@@ -1158,6 +1253,8 @@ export function createHandler({
         // 観測で最終コメントを読んだときだけ（#81）。
         if (full.lastCommentAt !== undefined)
           item.lastCommentAt = full.lastCommentAt;
+        // ボードの読み取りで最後のコメントを読んだときだけ（#327）。
+        if (full.lastComment !== undefined) item.lastComment = full.lastComment;
       }
     }
     await Promise.all(

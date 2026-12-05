@@ -3389,6 +3389,47 @@ input[type="checkbox"] {
   display: none;
 }
 
+/* Issue のラベル（#334）。読み取り専用の小さなチップ。GitHub の色は淡い面と縁にだけ使い、
+   文字は ink のままにしてどの色でもコントラストを保つ。押せる部品にしない。 */
+.detail-labels {
+  margin-bottom: 24px;
+}
+.detail-labels[hidden] {
+  display: none;
+}
+.detail-label-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.detail-label-list li {
+  max-width: 100%;
+  padding: 1px 8px;
+  border: 1px solid
+    color-mix(in srgb, var(--label-color, var(--muted)) 55%, var(--surface));
+  border-radius: 999px;
+  background: color-mix(
+    in srgb,
+    var(--label-color, var(--muted)) 16%,
+    var(--surface)
+  );
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.detail-label-list .detail-label-more {
+  border-style: dashed;
+  border-color: var(--input-border);
+  background: var(--surface);
+  color: var(--muted);
+  font-weight: 400;
+}
+#detail-labels h3,
 #story-point-editor h3,
 #estimate-hours-editor h3,
 #parent-editor h3,
@@ -6453,10 +6494,97 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .daily-comment-new {
   font-size: 10px;
 }
-/* 全体一覧の小型付箋（2 枚横並び）は avatar・見積 h・最低 1 行の title を優先し、吹き出しを出さない。 */
-#board.overview .task-comments {
+/* 返事待ち（#327）: 担当者以外が最後にコメントし、担当者がまだ返していない作業。吹き出しの右上に注意色の点を置く。
+   幅を増やさない（4 件のセルで担当者・PR の印・見積を削らない）。デイリーの強調（accent の枠）と重なっても点は残る。 */
+.task .task-comments[data-awaiting-reply="true"] {
+  position: relative;
+  color: var(--reply-wait-ink, #bc4c00);
+}
+.task .task-comments[data-awaiting-reply="true"] .octicon {
+  overflow: visible;
+}
+.task .task-comments[data-awaiting-reply="true"]::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 8px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--surface, #fff);
+  border-radius: 50%;
+  background: var(--reply-wait-ink, #bc4c00);
+}
+[data-theme="dark"] .task .task-comments[data-awaiting-reply="true"],
+[data-theme="dark"] .pbi-reply-wait {
+  --reply-wait-ink: #f0883e;
+}
+.pbi-reply-wait {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid
+    color-mix(in srgb, var(--reply-wait-ink, #bc4c00) 40%, transparent);
+  border-radius: 4px;
+  background: color-mix(
+    in srgb,
+    var(--reply-wait-ink, #bc4c00) 8%,
+    transparent
+  );
+  color: var(--reply-wait-ink, #bc4c00);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+/* 付箋の PR の印（#333）。オープンな PR がある作業だけ、吹き出しの左に 12px の PR アイコン（GitHub の open の緑、
+   ドラフトだけなら muted）だけを置き、件数は読み上げで伝える。吹き出しと同じく右寄せで、担当者を削らない。 */
+.task-prs {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: auto;
+  color: #1a7f37;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.task-prs[data-kind="draft"] {
+  color: #756f5d;
+}
+.task-prs .octicon {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+/* 印がある付箋は下段の間を 2px に詰め、3 人担当・99+・見積「未設定」が重なっても avatar を削らない。 */
+.task-grid .task-bottom:has(> .task-prs) {
+  gap: 2px;
+}
+.task-grid .task-bottom:has(> .task-prs) > .person {
+  flex-shrink: 0;
+}
+.task-prs + .task-comments {
+  margin-left: 0;
+}
+.task-prs + .task-estimate {
+  margin-left: 0;
+  min-width: 24px;
+}
+[data-theme="dark"] .task .task-prs {
+  color: #4ac26b;
+}
+[data-theme="dark"] .task .task-prs[data-kind="draft"] {
+  color: #f3f4f6;
+}
+/* 全体一覧の小型付箋（2 枚横並び）は avatar・見積 h・最低 1 行の title を優先し、吹き出しと PR の印を出さない。 */
+#board.overview .task-comments,
+#board.overview .task-prs {
   display: none;
 }
+#board.overview .task-prs + .task-comments + .task-estimate,
+#board.overview .task-prs + .task-estimate,
 #board.overview .task-comments + .task-estimate {
   margin-left: auto;
   min-width: 44px;
