@@ -45,7 +45,11 @@ function server(
   const duties: Record<string, { duties: string[]; rev: number }> = {};
   const aiCalls: Record<string, unknown>[] = [];
   const posts: Record<string, unknown>[] = [];
-  const control = { failNext: "" as "" | "conflict" | "unknown" };
+  // version: 読み取りの応答に付ける版の印（X-App-Version）。空なら付けない。
+  const control = {
+    failNext: "" as "" | "conflict" | "unknown",
+    version: "",
+  };
   page.route("**/api/daily?**", (route) => read(route));
   page.route("**/api/daily", async (route) => {
     if (route.request().method() === "GET") return read(route);
@@ -274,6 +278,7 @@ function server(
   );
   function read(route: Route) {
     return route.fulfill({
+      headers: control.version ? { "x-app-version": control.version } : {},
       json: {
         ok: true,
         today: "2026-12-03",
@@ -953,6 +958,78 @@ test("音声: 全体の連絡の番も、AI が番の発言全体から項目を
   expect(replaces.length).toBeGreaterThanOrEqual(2);
   for (const p of replaces) expect(p.texts).not.toContain("手で書いた連絡");
   for (const p of posts) expect(JSON.stringify(p)).not.toContain("えーっと");
+});
+
+test("音声: 全体の連絡の番で AI が止まっても、生の言葉はメモにも入力欄にも入れず、理由と「整え直す」を出す", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  let stopped = true;
+  const { posts, aiCalls } = server(page, {
+    features: { ai: true, voice: true, github: false },
+    ai: (body) =>
+      body.mode !== "memo"
+        ? undefined
+        : stopped
+          ? { status: 429, json: { ok: false, error: "ai_daily_limit" } }
+          : {
+              json: {
+                ok: true,
+                mode: "memo",
+                result: { items: ["12/10 は休講"] },
+              },
+            },
+  });
+  await page.goto("/daily");
+  await expect(page.locator("#stage-title")).toHaveText("全体の連絡・共有事項");
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const say = sayer(page);
+  await say("committed_transcript", "えーっと、じゃあ始めます。");
+  await expect(page.locator(".tidy-state.error")).toContainText(
+    "字幕にだけ残しています",
+  );
+  await say("committed_transcript", "12/10 は休講です。");
+  // 止まった後の言葉も字幕に流すだけ。入力欄・メモには入れず、AI も呼び直さない。
+  await expect(page.locator(".caption-text")).toContainText("休講です");
+  await expect(page.locator("#memo-input")).toHaveValue("");
+  await expect(page.locator(".memo")).toHaveCount(0);
+  expect(aiCalls.filter((c) => c.mode === "memo")).toHaveLength(1);
+  // 「整え直す」で、残っている発言全体から取り出す。
+  stopped = false;
+  await page.getByRole("button", { name: "整え直す" }).click();
+  await expect(page.locator(".memo-text")).toHaveText(["12/10 は休講"]);
+  expect(aiCalls.filter((c) => c.mode === "memo").at(-1)).toMatchObject({
+    transcript: "えーっと、じゃあ始めます。\n12/10 は休講です。",
+  });
+  await expect(page.locator("#memo-input")).toHaveValue("");
+  for (const p of posts) expect(JSON.stringify(p)).not.toContain("えーっと");
+});
+
+test("開いたままの画面に新しい版が出たら「読み込み直す」を出す", async ({
+  page,
+}) => {
+  const { control } = server(page);
+  control.version = "v1";
+  // API を呼ばない間も、画面に戻ったときなどに版の印だけを確かめる（HEAD）。
+  await page.route("**/daily", (route) =>
+    route.request().method() === "HEAD"
+      ? route.fulfill({ headers: { "x-app-version": control.version } })
+      : route.fallback(),
+  );
+  await page.goto("/daily");
+  await expect(page.locator("#stage-title")).toHaveText("全体の連絡・共有事項");
+  await expect(page.locator("#update-note")).toBeHidden();
+  control.version = "v2";
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  const note = page.locator("#update-note");
+  await expect(note).toContainText("新しい版が出ています");
+  await note.getByRole("button", { name: "読み込み直す" }).click();
+  // 読み込み直した画面は今の版を基準にするので、もう知らせない。
+  await expect(page.locator("#stage-title")).toHaveText("全体の連絡・共有事項");
+  await expect(page.locator("#update-note")).toBeHidden();
 });
 
 test("音声: 話している途中で次の人へ移っても、確定した発言は話し始めた人の番に入る。番は音声では動かない", async ({

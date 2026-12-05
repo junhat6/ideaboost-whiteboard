@@ -53,6 +53,9 @@
   // 枠を超えるとエラーでは止まらず課金される。Worker 側の 1 日の予算（MEETINGS_BUDGET）で止める。
   // dev は AI を使わないので置かない。
   "ai": { "binding": "AI" },
+  // 版の印（出し直すたびに変わる id）。応答の X-App-Version に付け、開きっぱなしの古い画面に
+  // 「読み込み直す」を出す。継承されないので dev には無い（無ければ印を付けない）。
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "assets": {
     "directory": "./web",
     "binding": "ASSETS",

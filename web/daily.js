@@ -138,6 +138,7 @@ async function api(path, { method = "GET", body } = {}) {
       data: { error: "network", ambiguous: method !== "GET" },
     };
   }
+  noteVersion(r);
   let data = null;
   try {
     data = await r.json();
@@ -146,6 +147,70 @@ async function api(path, { method = "GET", body } = {}) {
   }
   return { ok: r.ok, status: r.status, data: data || {} };
 }
+
+// ---------- 新しい版の知らせ ----------
+// 画面を開いたままにすると、出し直した後も古い JS が動き続ける（2026-12-04 の版の差し替えで、古い画面が
+// 字幕を生のままメモの入力欄へ入れる動きを続けうる）。サーバーは応答ごとに版の印（X-App-Version、
+// 出し直すたびに変わる）を付けるので、最初に見た印と違う印が届いたら「読み込み直す」を出す。
+// 自動では読み込み直さない（聞こえた言葉・書きかけは保存していないので、人が区切りで押す）。
+const VERSION_CHECK_MS = 5 * 60_000;
+const version = { seen: "", newer: false, checkedAt: 0 };
+function noteVersion(response) {
+  const v = response.headers?.get?.("x-app-version") || "";
+  if (!v || version.newer) return;
+  if (!version.seen) version.seen = v;
+  else if (v !== version.seen) {
+    version.newer = true;
+    renderUpdateNote();
+  }
+}
+function renderUpdateNote() {
+  const n = $("#update-note");
+  if (!n || !version.newer) return;
+  n.replaceChildren(
+    el("span", {}, "新しい版が出ています。"),
+    el(
+      "button",
+      {
+        type: "button",
+        class: "small",
+        title: "この画面を読み込み直して、新しい版の動きにします",
+        onclick: () => {
+          if (
+            voice.active &&
+            !confirm(
+              "音声入力を止めて読み込み直します。字幕（聞こえた言葉）は消えます。よろしいですか？",
+            )
+          )
+            return;
+          location.reload();
+        },
+      },
+      "読み込み直す",
+    ),
+  );
+  n.hidden = false;
+}
+/** API を呼ばない間も（開きっぱなしの画面）、ときどき版の印だけを確かめる。 */
+async function checkVersion() {
+  if (version.newer || document.hidden) return;
+  if (Date.now() - version.checkedAt < VERSION_CHECK_MS / 2) return;
+  version.checkedAt = Date.now();
+  try {
+    noteVersion(
+      await fetch("daily", {
+        method: "HEAD",
+        cache: "no-store",
+        credentials: "same-origin",
+        redirect: "manual",
+      }),
+    );
+  } catch {
+    /* 確かめられなくても画面は動かす */
+  }
+}
+setInterval(checkVersion, VERSION_CHECK_MS);
+document.addEventListener("visibilitychange", checkVersion);
 
 let loadSeq = 0;
 async function load(date) {
@@ -2661,13 +2726,8 @@ async function runMemoTidy(key, phase, force) {
     if (!t.error && !t.again) t.doneLines = sent;
   }
   t.running = false;
-  // 止まった（上限・未設定・メモの上限）ら、まだ取り出していない発言をメモの入力欄へ入れる（落とさない）。
-  if (t.error && TIDY_STOP.has(t.error) && state.date === date) {
-    const rest = (state.transcripts.get(key)?.lines || []).slice(t.doneLines);
-    t.doneLines += rest.length;
-    if (rest.length)
-      setMemoDraft(phase, joinDraft(memoDraftOf(phase), rest.join("\n")));
-  }
+  // 止まった（上限・未設定・メモの上限）ときも、まだ取り出していない発言を生のままメモの入力欄へは入れない。
+  // 発言は字幕（文字起こし）に残り、「整え直す」で番の発言全体からもう一度取り出せる。
   const more = (state.transcripts.get(key)?.lines.length || 0) > sent;
   if (!t.error && (t.again || more)) {
     t.again = false;
@@ -2754,7 +2814,11 @@ function tidyState(login) {
     return el(
       "span",
       { class: "tidy-state error" },
-      message(t.error) + " ",
+      message(t.error) +
+        (login in MEMO_TITLES && TIDY_STOP.has(t.error)
+          ? " 聞こえた言葉はメモに入れず、字幕にだけ残しています。"
+          : "") +
+        " ",
       el(
         "button",
         {
@@ -3064,12 +3128,16 @@ function routeVoice(phase, text) {
     voice.pending.push({ date: state.date, phase, text });
     return;
   }
-  // 全体の連絡・講評: AI が使えないとき・止まったときだけ、言葉をメモの入力欄へ流し込む（「追加」は人が押す）。
-  if (phase in MEMO_TITLES && (!state.features.ai || tidyStopped(phase))) {
+  // 全体の連絡・講評: AI が無い構成（手元の確認など）だけ、言葉をメモの入力欄へ流し込む（「追加」は人が押す）。
+  if (phase in MEMO_TITLES && !state.features.ai) {
     setMemoDraft(phase, joinDraft(memoDraftOf(phase), text));
     return refreshTranscript();
   }
   transcriptOf(phase).lines.push(text);
+  // AI が止まった（上限など）ときは、生の言葉をメモにも入力欄にも入れない。字幕に流して残すだけにし、
+  // 理由と「整え直す」を出す（押すと残っている発言全体から取り出す）。言いよどみや進行の会話が
+  // メモの入力欄に入り、そのまま「追加」されるのを防ぐ（2026-12-05 のオーナーの指摘）。
+  if (phase in MEMO_TITLES && tidyStopped(phase)) return refreshTranscript();
   // AI が止まった（上限・未設定）ときは、その後の発言を予備の振り分けで欄へ入れる（発言を落とさない）。
   if (state.features.ai && !tidyStopped(phase)) {
     scheduleTidy(phase);
