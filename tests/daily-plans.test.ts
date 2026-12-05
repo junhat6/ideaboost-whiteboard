@@ -7,6 +7,7 @@ import {
   planLines,
   samePlan,
   touchesPlan,
+  planSpoken,
   PLAN_ITEMS_MAX,
   promiseDue,
   duePromises,
@@ -189,6 +190,40 @@ test("前の記入で言った項目のうち、今日やることにも昨日�
       ["alice"],
     )[0].dropped,
     null,
+  );
+});
+
+test("前日の予定の項目に今の番で触れたか: 今日やることにあれば続ける、昨日やったことだけなら話した、どちらにも無ければまだ触れていない", () => {
+  assert.equal(
+    planSpoken("LP の文言を直す", "LP の文言を直した", ""),
+    "spoken",
+  );
+  // 昨日少し進めて今日も続ける項目は「続ける」。
+  assert.equal(
+    planSpoken("台本を書く", "台本を書いた（半分）", "台本を書く（金曜まで）"),
+    "continued",
+  );
+  assert.equal(
+    planSpoken("会場を探す", "LP を直した", "台本を書く"),
+    "untouched",
+  );
+  // 整えが後ろに足す括弧の補足で、照合が外れない。
+  assert.equal(
+    planSpoken(
+      "企業に連絡する",
+      "企業に連絡した（3 社にメール、1 社から返信）",
+      "",
+    ),
+    "spoken",
+  );
+  // #番号が両方にあれば番号で決める（括弧を外しても番号は残る）。
+  assert.equal(
+    planSpoken("#41 レビュー対応", "#41 指摘を直して出した", ""),
+    "spoken",
+  );
+  assert.equal(
+    planSpoken("#41 レビュー対応", "#42 レビュー対応", ""),
+    "untouched",
   );
 });
 

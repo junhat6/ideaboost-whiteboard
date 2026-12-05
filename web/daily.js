@@ -17,6 +17,7 @@ import {
 } from "./daily-phrases.js";
 import {
   planLines,
+  planSpoken,
   promiseSettled,
   samePlan,
   touchesPlan,
@@ -1130,14 +1131,56 @@ function carryDropped(login, carry) {
     el("ul", {}, ...items.map((it) => el("li", {}, it.text))),
   );
 }
+// 前日の予定の各項目に、今の番の発言で触れたかを付ける（#288）。番で何か話す（欄に入る）までは付けない。
+// 照合は画面ごとに保存済みの記入と手元の下書きから毎回作るので、見ている画面にも同じ印が出る。人の操作は要らない。
+const SPOKEN = {
+  continued: ["今日も続ける", "「今日やること」にも出てきました"],
+  spoken: ["話した", "「昨日やったこと」に出てきました"],
+  untouched: [
+    "まだ触れていない",
+    "今の番の「昨日やったこと」にも「今日やること」にも見つかりません（言い方と #番号の照らし合わせ。言い換えると見つからないことがあります）",
+  ],
+};
+function spokenFields(login) {
+  const d = state.drafts.get(state.date + "|" + login);
+  const f = d ? d.fields : entryOf(login);
+  const yesterday = f?.yesterday ?? "";
+  const today = f?.today ?? "";
+  return yesterday.trim() || today.trim() ? { yesterday, today } : null;
+}
+function spokenTag(f, text) {
+  if (!f) return null;
+  const s = planSpoken(text, f.yesterday, f.today);
+  const [label, title] = SPOKEN[s];
+  return el("span", { class: "spoken is-" + s, title }, label);
+}
+function planHead(f, texts, title) {
+  const left = f
+    ? texts.filter((t) => planSpoken(t, f.yesterday, f.today) === "untouched")
+        .length
+    : 0;
+  return el(
+    "h3",
+    {},
+    title,
+    left
+      ? el("span", { class: "spoken-left" }, ` · まだ触れていない ${left} 件`)
+      : null,
+  );
+}
 function planLinks(login) {
   const plan = state.previous?.plans?.[login];
   const carry = state.carry?.[login];
+  const f = spokenFields(login);
   if (!plan && carry?.date && carry.items?.length)
     return el(
       "div",
       { class: "plan-links" },
-      el("h3", {}, `前回（${shortDate(carry.date)}）に言った「今日やること」`),
+      planHead(
+        f,
+        carry.items.map((it) => it.text),
+        `前回（${shortDate(carry.date)}）に言った「今日やること」`,
+      ),
       el(
         "ul",
         {},
@@ -1148,6 +1191,7 @@ function planLinks(login) {
             el("span", { class: "mark" }, "・"),
             el("span", { class: "plan-text" }, it.text),
             carryCount(carry, it.text),
+            spokenTag(f, it.text),
           ),
         ),
       ),
@@ -1174,9 +1218,9 @@ function planLinks(login) {
   return el(
     "div",
     { class: "plan-links" },
-    el(
-      "h3",
-      {},
+    planHead(
+      f,
+      lines.map((c) => c.plan),
       `前日（${shortDate(state.previous.date)}）に言った「今日やること」`,
     ),
     el(
@@ -1194,6 +1238,7 @@ function planLinks(login) {
           ),
           el("span", { class: "plan-text" }, c.plan),
           carryCount(counts, c.plan),
+          spokenTag(f, c.plan),
           ...(c.evidence || []).map((ev) =>
             el(
               "a",

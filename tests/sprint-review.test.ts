@@ -6,6 +6,7 @@ import {
   boardImageSvg,
   coverImageSvg,
   pbiTableImageSvg,
+  prSummary,
   goalImageSvg,
   NEXT_IMAGE_ROWS,
   nextCandidates,
@@ -1788,4 +1789,79 @@ test("next sprint candidates keep shared order, skip the reviewed sprint and cut
   assert.match(long, />ほか 3件（共有手動順でこの下に続きます）</);
   // 13 件目の下の線は画像に入らないので、文で言う。
   assert.match(long, /線は画像に入らない行の下/);
+});
+
+// PBI と子タスクを閉じる PR（#326）: マージ済みは「#番号 題」、オープン / ドラフトは件数だけ。
+// 読めなかった PBI を 0 件にせず、PR の無い PBI は何も出さず、表画像の幅を変えない。
+test("review PR list shows merged PRs per PBI, counts open/draft, keeps read failures apart from zero", () => {
+  const pr = (number: number, state = "MERGED", isDraft = false) => ({
+    number,
+    title: `変更 [${number}]`,
+    url: `https://github.com/engineer-first/idea-boost/pull/${number}`,
+    state,
+    isDraft,
+  });
+  const m = reviewModel({
+    lanes: [lane("p1", 1), lane("p2", 2), lane("p3", 3), lane("p4", 4)],
+    tasks: [
+      task("t11", "p1"),
+      task("t12", "p1", { status: "見送り" }),
+      task("t21", "p2"),
+    ],
+    points: () => 3,
+    goal,
+  });
+  // 見送りの子も PR を読む Issue に入れる（付いていれば閉じた事実なので）。
+  assert.deepEqual(m.pbis[0].prIssues, [1, 11, 12]);
+  m.pbis[0].prs = prSummary([
+    [pr(40), pr(41, "OPEN", true)],
+    // 同じ PR は 1 回。未マージで閉じた PR と、固定 repo 以外の URL は数えない。
+    [pr(40), pr(42, "CLOSED"), { ...pr(43), url: "javascript:alert(1)" }],
+    [pr(44, "OPEN")],
+  ]);
+  m.pbis[1].prs = { error: true };
+  m.pbis[2].prs = prSummary([[], []]);
+  assert.deepEqual(m.pbis[0].prs, {
+    merged: [
+      {
+        number: 40,
+        title: "変更 [40]",
+        url: "https://github.com/engineer-first/idea-boost/pull/40",
+      },
+    ],
+    open: 1,
+    draft: 1,
+  });
+  const md = reviewMarkdown(m);
+  assert.match(
+    md,
+    /#### マージした PR\n\n- #1 PBI 1: \[#40 変更 \\\[40\\\]\]\(https:\/\/github\.com\/engineer-first\/idea-boost\/pull\/40\)（オープン 1件・ドラフト 1件）\n- #2 PBI 2: PR を読めませんでした\n/,
+  );
+  assert.doesNotMatch(md, /#3 PBI 3:/);
+  // 読み込み中の PBI は、含めていないことを件数で明示する。
+  assert.match(md, /（PR を読み込み中の PBI 1件は含めていません）/);
+  const html = reviewHtml(m);
+  assert.match(
+    html,
+    /<h4>マージした PR<\/h4><ul><li>#1 PBI 1: <a href="https:\/\/github.com\/engineer-first\/idea-boost\/pull\/40">#40 変更 \[40\]<\/a>/,
+  );
+  assert.match(html, /<li>#2 PBI 2: PR を読めませんでした<\/li>/);
+  const before = pbiTableImageSvg(
+    reviewModel({
+      lanes: [lane("p1", 1), lane("p2", 2), lane("p3", 3), lane("p4", 4)],
+      tasks: [],
+      points: () => 3,
+      goal,
+    }),
+  );
+  const image = pbiTableImageSvg(m);
+  assert.equal(image.width, before.width);
+  assert.equal(image.height, before.height);
+  assert.match(image.markup, /data-pbi-prs="PR 1件"/);
+  assert.match(image.markup, /data-pbi-prs="PR 不明"/);
+  assert.equal([...image.markup.matchAll(/data-pbi-prs=/g)].length, 2);
+  // 読まない構成（公開モード・サンプル表示）では節ごと出さない（0 件と断定しない）。
+  m.prsSkip = "公開モードでは PR を読みません";
+  assert.doesNotMatch(reviewMarkdown(m), /マージした PR/);
+  assert.doesNotMatch(reviewHtml(m), /マージした PR/);
 });

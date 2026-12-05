@@ -77,6 +77,28 @@ export function touchesPlan(item, line) {
 }
 
 /**
+ * 前日に言った「今日やること」の 1 項目に、今の番の発言（整えた欄。書いている途中の下書きも）で触れたか（#288）。
+ * continued: 今日やることにも出てくる（続ける）。spoken: 昨日やったことにだけ出てくる（話した）。untouched: どちらにも無い。
+ * 今日やることを先に見る: 昨日少し進めて今日も続ける項目は「続ける」の方が正しい。照合は touchesPlan（AI は使わない）。
+ * 言い換えを拾えないと untouched に見えるが、進行役が聞けば済む側に倒す（項目を消さない）。
+ */
+export function planSpoken(item, yesterday, today) {
+  const hit = (text) =>
+    planLines(text).some(
+      (l) => touchesPlan(item, l) || touchesPlan(item, withoutNotes(l)),
+    );
+  if (hit(today)) return "continued";
+  if (hit(yesterday)) return "spoken";
+  return "untouched";
+}
+// 整えは予定の言い方を頭に置き、詳しいことを後ろの括弧に足す（TIDY_RULES）。括弧の補足で 2 文字ずつの重なりが薄まらないよう、
+// 括弧を除いた形でも比べる。#番号は括弧の外に残る書き方なので、番号の照合は変わらない。
+const withoutNotes = (line) =>
+  String(line || "")
+    .replace(/[（(][^（）()]*[）)]/g, "")
+    .trim();
+
+/**
  * 人ごとの最後の「今日やること」と、各項目が何回続いているか。
  * dropped は、1 つ前の記入で言った項目のうち、最後の記入の「今日やること」にも「昨日やったこと」にも出てこないもの
  * （終わったとも続けるとも言わずに消えた項目。#288 の「触れていない」）。「昨日やったこと」に出てくる項目は終わったとみなして出さない。

@@ -3820,6 +3820,27 @@ input[type="checkbox"] {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+/* その PBI と子タスクを閉じる PR（#326）。題の下に 12px で並べ、列を足さない。PR の無い PBI は空で高さを取らない。 */
+.review-table .review-prs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.review-table .review-prs:empty {
+  display: none;
+}
+.review-table .review-prs:not(:empty) {
+  margin-top: 2px;
+}
+.review-table .review-pr {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.review-table .review-pr-counts {
+  color: var(--muted);
+}
 /* 担当は複数人でも PBI 名の幅を奪わないよう、名前の区切りで折り返す。 */
 .review-table .review-people-cell {
   /* 表の自動幅では max-width が効かないので、幅の目安を width で渡す。 */
