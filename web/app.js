@@ -2451,6 +2451,24 @@ function commentBubble(t) {
   if (!Number.isSafeInteger(n) || n < 1) return "";
   return `<span class="task-comments" role="img" aria-label="コメント ${n}件">${iconMarkup("comment")}<span aria-hidden="true">${n > 99 ? "99+" : n}</span></span>`;
 }
+// オープンな PR がある作業だけ PR の印を出す（#333）。デイリーで「レビュー待ちの PR」を付箋から拾うため。
+// ドラフトだけならドラフトの印にする。0 件・読めていないときは何も置かない（0 と断定しない）。
+function linkedPrMark(t) {
+  const p = t.linkedPrs;
+  if (
+    !p ||
+    !Number.isSafeInteger(p.open) ||
+    !Number.isSafeInteger(p.draft) ||
+    p.open < 0 ||
+    p.draft < 0
+  )
+    return "";
+  if (p.open + p.draft < 1) return "";
+  // 件数は読み上げだけで伝え、付箋には印だけを置く（4 件のセル・3 人担当・99+ でも avatar を削らない）。
+  const label = `オープンな PR ${p.open}件・ドラフト ${p.draft}件${p.more === true ? "（ほかにもある可能性）" : ""}`;
+  const kind = p.open > 0 ? "open" : "draft";
+  return `<span class="task-prs" data-kind="${kind}" role="img" aria-label="${label}">${iconMarkup(kind === "open" ? "git-pull-request" : "git-pull-request-draft")}</span>`;
+}
 const OPEN_IN_DONE_TEXT = "Issue は Open のまま（Status は完了）";
 // Sprint 違いのタスク（#292）。ボードは選んだ Sprint の PBI の子なら、タスク自身の milestone が空・別でも
 // PBI 行に出すが、バーンダウンとまとめはタスク自身の milestone で数える（ADR 022）。そのずれを付箋で示し、
@@ -2483,7 +2501,7 @@ function card(t) {
     // 使い方の説明で同じことを文字でも伝える（付箋に title は付けない契約）。Status は推測で変えない。
     openInDone = t.state === "OPEN" && statusColumn(t.status) === "Done",
     mismatch = sprintMismatch(t);
-  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
+  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${linkedPrMark(t)}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
 }
 // Fit only the presentation, never the Issue title. If the available area is
 // genuinely too small at 11px, expose whole scrollable lines (and the drawer).

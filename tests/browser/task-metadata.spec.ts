@@ -431,3 +431,84 @@ test("コメントがある付箋だけ吹き出しと件数を出し、担当�
   await expect(bubble("t0-0-3")).toHaveCount(0);
   expect(f.posts()).toBe(0);
 });
+
+test("オープンな PR がある付箋にだけ PR の印を出し、マージ後の再取得で消える（#333）", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  const people = ["first", "second", "third"].map((login) => ({
+    login,
+    name: login,
+    avatarUrl: "",
+  }));
+  const prs = [
+    { open: 1, draft: 0, more: false },
+    { open: 0, draft: 1, more: false },
+    { open: 0, draft: 0, more: false },
+    { open: 2, draft: 1, more: false },
+    undefined,
+  ];
+  prs.forEach((linkedPrs, i) =>
+    Object.assign(f.board.tasks[i], {
+      linkedPrs,
+      assignees: people,
+      commentCount: i === 3 ? 120 : undefined,
+    }),
+  );
+  // 最も狭い組み合わせ: 3 人担当・PR の印・99+・見積「未設定」。
+  (f.board.tasks[3] as any).estimateHours = null;
+  const mark = (id: string) => card(page, id).locator(".task-prs");
+  for (const size of [
+    { width: 1920, height: 1080 },
+    { width: 2560, height: 1440 },
+  ]) {
+    await page.setViewportSize(size);
+    await page.reload();
+    await expect(mark("t0-0-0")).toHaveAttribute(
+      "aria-label",
+      "オープンな PR 1件・ドラフト 0件",
+    );
+    await expect(mark("t0-0-0")).toHaveAttribute("data-kind", "open");
+    await expect(mark("t0-0-0")).toHaveText("");
+    await expect(mark("t0-0-1")).toHaveAttribute("data-kind", "draft");
+    await expect(mark("t0-0-3")).toHaveAttribute(
+      "aria-label",
+      "オープンな PR 2件・ドラフト 1件",
+    );
+    for (const id of ["t0-0-2", "t0-0-4"])
+      await expect(mark(id)).toHaveCount(0);
+    await expect(card(page, "t0-0-0").locator(".task-prs[title]")).toHaveCount(
+      0,
+    );
+    for (const id of ["t0-0-0", "t0-0-1", "t0-0-3"]) {
+      const fits = await card(page, id).evaluate((task) => {
+        const r = (s: string) => task.querySelector(s)?.getBoundingClientRect();
+        const [b, p, m, c, v] = [
+          task.getBoundingClientRect(),
+          r(".person")!,
+          r(".task-prs")!,
+          r(".task-comments"),
+          r(".task-estimate")!,
+        ];
+        const person = task.querySelector(".person")!;
+        return (
+          person.scrollWidth <= person.clientWidth &&
+          p.right <= m.left &&
+          m.right <= (c ?? v).left &&
+          (!c || c.right <= v.left) &&
+          v.right <= b.right &&
+          m.bottom <= b.bottom &&
+          m.height >= 12
+        );
+      });
+      expect(fits, `${id} ${size.width}`).toBe(true);
+    }
+  }
+  // マージされると次の読み込み（45 秒の同期と同じ再取得）で印が消える。
+  f.board.tasks[0].linkedPrs = { open: 0, draft: 0, more: false };
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  await expect(mark("t0-0-0")).toHaveCount(0);
+  await expect(mark("t0-0-3")).toHaveCount(1);
+  expect(f.posts()).toBe(0);
+});

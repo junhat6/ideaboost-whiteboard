@@ -51,6 +51,8 @@ export function fixture({
   reopenUncertain = false,
   milestones = null,
   commentTotals = null,
+  // 付箋の PR の印（#333）。タスクの closedByPullRequestsReferences をそのまま返す。
+  linkedPrs = null,
   createdAts = null,
   // コメント単体の読み書き（#184）。id ごとの GitHub 上のコメント。
   issueComments = {},
@@ -67,6 +69,7 @@ export function fixture({
     parent.comments = { totalCount: commentTotals[0] };
     issue.comments = { totalCount: commentTotals[1] };
   }
+  if (linkedPrs) issue.linkedPrs = linkedPrs;
   if (createdAts) {
     parent.createdAt = createdAts[0];
     issue.createdAt = createdAts[1];

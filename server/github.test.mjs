@@ -99,6 +99,71 @@ test("board copies only readable comment totals for the card bubble (#72)", asyn
   const none = await (await fixture().handler(req(), env)).json();
   assert.equal("commentCount" in none.tasks[0], false);
 });
+test("board counts only open public PRs of the fixed repo in the same query (#333)", async () => {
+  const pr = (
+    state,
+    isDraft,
+    repo = "engineer-first/idea-boost",
+    isPrivate = false,
+  ) => ({
+    state,
+    isDraft,
+    repository: { nameWithOwner: repo, isPrivate },
+  });
+  const connection = (nodes, hasNextPage = false) => ({
+    nodes,
+    pageInfo: { hasNextPage },
+  });
+  const f = fixture({
+    linkedPrs: connection([
+      pr("OPEN", false),
+      pr("OPEN", true),
+      pr("OPEN", true),
+      pr("MERGED", false),
+      pr("CLOSED", false),
+      pr("OPEN", false, "other/repo"),
+      pr("OPEN", false, "engineer-first/idea-boost", true),
+    ]),
+  });
+  const b = await (await f.handler(req(), env)).json();
+  assert.deepEqual(b.tasks[0].linkedPrs, { open: 1, draft: 2, more: false });
+  const issueQueries = f.calls.filter((c) =>
+    /query (ParentDetails|IssueDetails)/.test(c.parsed?.query ?? ""),
+  );
+  assert.ok(issueQueries.length > 0);
+  assert.ok(
+    issueQueries.every((c) =>
+      c.parsed.query.includes(
+        "closedByPullRequestsReferences(first:10,includeClosedPrs:false",
+      ),
+    ),
+  );
+  // Issue ごとの関連 PR の読み取り（LinkedPullRequests）は呼ばない。
+  assert.equal(
+    f.calls.some((c) => /LinkedPullRequests/.test(c.parsed?.query ?? "")),
+    false,
+  );
+  const more = await (
+    await fixture({ linkedPrs: connection([pr("OPEN", false)], true) }).handler(
+      req(),
+      env,
+    )
+  ).json();
+  assert.deepEqual(more.tasks[0].linkedPrs, { open: 1, draft: 0, more: true });
+  for (const bad of [
+    { nodes: null, pageInfo: { hasNextPage: false } },
+    connection([pr("OPEN", "yes")]),
+    connection([{ state: "OPEN", isDraft: false }]),
+    { nodes: [] },
+  ]) {
+    const d = await (
+      await fixture({ linkedPrs: bad }).handler(req(), env)
+    ).json();
+    assert.equal("linkedPrs" in d.tasks[0], false);
+  }
+  const none = await (await fixture().handler(req(), env)).json();
+  assert.equal("linkedPrs" in none.tasks[0], false);
+});
 test("board copies only readable issue creation times for the review scope count (#82)", async () => {
   const f = fixture({
     createdAts: ["2026-10-20T01:00:00Z", "2026-10-29T03:00:00Z"],
