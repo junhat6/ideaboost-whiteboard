@@ -99,6 +99,61 @@ test("board copies only readable comment totals for the card bubble (#72)", asyn
   const none = await (await fixture().handler(req(), env)).json();
   assert.equal("commentCount" in none.tasks[0], false);
 });
+test("board copies the last comment's time, login and bot flag only (#327)", async () => {
+  const at = "2026-12-01T03:00:00Z";
+  const f = fixture({
+    lastReplies: [
+      { nodes: [] },
+      {
+        nodes: [
+          {
+            createdAt: at,
+            author: { login: "asker", __typename: "User", name: "名前" },
+          },
+        ],
+      },
+    ],
+  });
+  const b = await (await f.handler(req(), env)).json();
+  assert.equal(b.lanes[0].lastComment, null);
+  assert.deepEqual(b.tasks[0].lastComment, {
+    at,
+    login: "asker",
+    bot: false,
+  });
+  assert.ok(
+    f.calls
+      .filter((c) => /query IssueDetails/.test(c.parsed?.query ?? ""))
+      .every((c) => c.parsed.query.includes("lastReply: comments(last:1)")),
+  );
+  const bot = await (
+    await fixture({
+      lastReplies: [
+        { nodes: [{ createdAt: at, author: null }] },
+        {
+          nodes: [
+            { createdAt: at, author: { login: "ci", __typename: "Bot" } },
+          ],
+        },
+      ],
+    }).handler(req(), env)
+  ).json();
+  assert.deepEqual(bot.lanes[0].lastComment, { at, login: null, bot: false });
+  assert.equal(bot.tasks[0].lastComment.bot, true);
+  // 読めない形は写さない（返事待ちでないと断定しない）。
+  for (const bad of [
+    { nodes: [{ createdAt: "x", author: null }] },
+    { nodes: [{ createdAt: at, author: { login: 1 } }] },
+    { nodes: [{}, {}] },
+    null,
+  ]) {
+    const d = await (
+      await fixture({ lastReplies: [bad, bad] }).handler(req(), env)
+    ).json();
+    assert.equal("lastComment" in d.tasks[0], false);
+    assert.equal("lastComment" in d.lanes[0], false);
+  }
+});
 test("board counts only open public PRs of the fixed repo in the same query (#333)", async () => {
   const pr = (
     state,

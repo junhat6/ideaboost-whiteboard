@@ -512,3 +512,112 @@ test("オープンな PR がある付箋にだけ PR の印を出し、マージ
   await expect(mark("t0-0-3")).toHaveCount(1);
   expect(f.posts()).toBe(0);
 });
+
+test("担当者以外が最後にコメントした付箋・PBI に返事待ちの印を出し、担当者が返すと消える（#327）", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  const people = ["first", "second", "third"].map((login) => ({
+    login,
+    name: login,
+    avatarUrl: "",
+  }));
+  const at = new Date(Date.now() - 2 * 86400000).toISOString();
+  const by = (login: string | null, bot = false) => ({ at, login, bot });
+  const cases: [any, any?][] = [
+    [by("asker")], // 返事待ち
+    [by("First")], // 担当者（大文字小文字は区別しない）
+    [by("ci", true)], // bot
+    [by("asker"), { assignees: [] }], // 担当者なし
+    [by("asker"), { state: "CLOSED" }], // Close 済み
+  ];
+  cases.forEach(([lastComment, extra], i) =>
+    Object.assign(f.board.tasks[i], {
+      lastComment,
+      assignees: people,
+      commentCount: i === 0 ? 120 : 2,
+      ...extra,
+    }),
+  );
+  // 最も狭い組み合わせ: 3 人担当・PR の印・99+・見積「未設定」・返事待ち。
+  Object.assign(f.board.tasks[0], {
+    linkedPrs: { open: 1, draft: 0, more: false },
+    estimateHours: null,
+  });
+  Object.assign(f.board.lanes[0], { lastComment: by("asker") });
+  Object.assign(f.board.lanes[1], { lastComment: by("tester") });
+  const bubble = (id: string) => card(page, id).locator(".task-comments");
+  const waiting = (id: string) =>
+    card(page, id).locator('.task-comments[data-awaiting-reply="true"]');
+  const pbiWait = (i: number) =>
+    page.locator(`[data-pbi-row="p${i}"] .pbi-reply-wait`);
+  for (const size of [
+    { width: 1920, height: 1080 },
+    { width: 2560, height: 1440 },
+  ]) {
+    await page.setViewportSize(size);
+    await page.reload();
+    await expect(waiting("t0-0-0")).toHaveCount(1);
+    await expect(bubble("t0-0-0")).toHaveAttribute(
+      "aria-label",
+      "コメント 120件・返事待ち（担当者以外 @asker の最後のコメントから 2日）",
+    );
+    await expect(card(page, "t0-0-0")).toHaveAttribute(
+      "aria-label",
+      /返事待ち/,
+    );
+    for (const id of ["t0-0-1", "t0-0-2", "t0-0-3", "t0-0-4"])
+      await expect(waiting(id)).toHaveCount(0);
+    await expect(bubble("t0-0-1")).toHaveAttribute(
+      "aria-label",
+      "コメント 2件",
+    );
+    await expect(pbiWait(0)).toHaveText("返事待ち 2日");
+    await expect(pbiWait(1)).toHaveCount(0);
+    // 下段の担当者・PR の印・吹き出し・見積が重ならず、担当者の欄を削らない。
+    const fits = await card(page, "t0-0-0").evaluate((task) => {
+      const r = (s: string) => task.querySelector(s)!.getBoundingClientRect();
+      const [b, p, m, c, v] = [
+        task.getBoundingClientRect(),
+        r(".person"),
+        r(".task-prs"),
+        r(".task-comments"),
+        r(".task-estimate"),
+      ];
+      const person = task.querySelector(".person")!;
+      return (
+        person.scrollWidth <= person.clientWidth &&
+        p.right <= m.left &&
+        m.right <= c.left &&
+        c.right <= v.left &&
+        v.right <= b.right &&
+        c.bottom <= b.bottom
+      );
+    });
+    expect(fits, `${size.width}`).toBe(true);
+    // PBI 行の印は担当者・SP と重ならず、行の中に収まる。
+    const row = await page.locator('[data-pbi-row="p0"]').evaluate((cell) => {
+      const w = cell.querySelector(".pbi-reply-wait")!.getBoundingClientRect();
+      const a = cell.querySelector(".pbi-assignees")!.getBoundingClientRect();
+      const c = cell.getBoundingClientRect();
+      return w.right <= a.left && w.left >= c.left && w.bottom <= c.bottom;
+    });
+    expect(row, `${size.width}`).toBe(true);
+  }
+  // 全画面（閲覧モード）でも印は見える。
+  await page.evaluate(() => document.documentElement.requestFullscreen());
+  await expect
+    .poll(() => page.evaluate(() => !!document.fullscreenElement))
+    .toBe(true);
+  await expect(waiting("t0-0-0")).toBeVisible();
+  await expect(pbiWait(0)).toBeVisible();
+  await page.evaluate(() => document.exitFullscreen());
+  // 担当者が返すと次の読み込み（45 秒の同期と同じ再取得）で消える。
+  f.board.tasks[0].lastComment = by("second");
+  f.board.lanes[0].lastComment = by("tester");
+  await page.locator("#operations").click();
+  await page.locator("#refresh").click();
+  await expect(waiting("t0-0-0")).toHaveCount(0);
+  await expect(pbiWait(0)).toHaveCount(0);
+  expect(f.posts()).toBe(0);
+});

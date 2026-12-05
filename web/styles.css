@@ -6453,6 +6453,47 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 .daily-comment-new {
   font-size: 10px;
 }
+/* 返事待ち（#327）: 担当者以外が最後にコメントし、担当者がまだ返していない作業。吹き出しの右上に注意色の点を置く。
+   幅を増やさない（4 件のセルで担当者・PR の印・見積を削らない）。デイリーの強調（accent の枠）と重なっても点は残る。 */
+.task .task-comments[data-awaiting-reply="true"] {
+  position: relative;
+  color: var(--reply-wait-ink, #bc4c00);
+}
+.task .task-comments[data-awaiting-reply="true"] .octicon {
+  overflow: visible;
+}
+.task .task-comments[data-awaiting-reply="true"]::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 8px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--surface, #fff);
+  border-radius: 50%;
+  background: var(--reply-wait-ink, #bc4c00);
+}
+[data-theme="dark"] .task .task-comments[data-awaiting-reply="true"],
+[data-theme="dark"] .pbi-reply-wait {
+  --reply-wait-ink: #f0883e;
+}
+.pbi-reply-wait {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid
+    color-mix(in srgb, var(--reply-wait-ink, #bc4c00) 40%, transparent);
+  border-radius: 4px;
+  background: color-mix(
+    in srgb,
+    var(--reply-wait-ink, #bc4c00) 8%,
+    transparent
+  );
+  color: var(--reply-wait-ink, #bc4c00);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
 /* 付箋の PR の印（#333）。オープンな PR がある作業だけ、吹き出しの左に 12px の PR アイコン（GitHub の open の緑、
    ドラフトだけなら muted）だけを置き、件数は読み上げで伝える。吹き出しと同じく右寄せで、担当者を削らない。 */
 .task-prs {

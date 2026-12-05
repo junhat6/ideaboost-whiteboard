@@ -62,6 +62,9 @@ const BASE = "https://api.github.com";
 // デイリーの変化の強調（#81）だけが使う。前の学校日の最終観測より後にコメントが付いたかを
 // 最終コメントの作成時刻で判定する。通常の board と 45 秒更新には足さない。
 const LAST_COMMENT = ` lastComment: comments(last:1) { nodes { createdAt } }`;
+// 付箋の「返事待ち」の印（#327）。ボードの読み取り（/api/board と 45 秒更新）だけが最終コメントの
+// 時刻と作者の login・種別を読む。観測（バーンダウン・alarm）の query は変えない（#81 の契約）。
+const LAST_REPLY = ` lastReply: comments(last:1) { nodes { createdAt author { login __typename } } }`;
 // 付箋の「オープンな PR あり」の印（#333）。ボードの同じクエリに項目を足すだけで、Issue ごとの
 // /api/issues/N/pull-requests は呼ばない。includeClosedPrs:false でマージ済み・閉じた PR は返させない。
 const LINKED_PRS = `linkedPrs: closedByPullRequestsReferences(first:10,includeClosedPrs:false,excludeUserLinked:false) { nodes { state isDraft repository { nameWithOwner isPrivate } } pageInfo { hasNextPage } }`;
@@ -793,6 +796,28 @@ export function createHandler({
       linkedPrs: { open, draft, more: connection.pageInfo.hasNextPage },
     };
   }
+  // 最後のコメント（#327）。時刻・login・bot かだけを写し、本文や名前は読まない。コメント無しは null、
+  // 読めない形は写さない（「返事待ちではない」と断定しない）。作者が消えたアカウントなら login は null。
+  function lastReplyField(connection) {
+    if (!Array.isArray(connection?.nodes) || connection.nodes.length > 1)
+      return {};
+    const node = connection.nodes[0];
+    if (!node) return { lastComment: null };
+    if (
+      typeof node.createdAt !== "string" ||
+      !Number.isFinite(Date.parse(node.createdAt))
+    )
+      return {};
+    const author = node.author;
+    if (author != null && typeof author.login !== "string") return {};
+    return {
+      lastComment: {
+        at: node.createdAt,
+        login: author?.login ?? null,
+        bot: author?.__typename === "Bot",
+      },
+    };
+  }
   function normalize(i, item = null) {
     if (i.assignees?.pageInfo?.hasNextPage)
       throw new ApiError(502, "assignees_truncated");
@@ -842,6 +867,7 @@ export function createHandler({
           Number.isFinite(Date.parse(i.lastComment.nodes[0].createdAt))))
         ? { lastCommentAt: i.lastComment.nodes[0]?.createdAt ?? null }
         : {}),
+      ...lastReplyField(i.lastReply),
       milestone: i.milestone ?? null,
       state: i.state,
       stateReason: i.stateReason ?? null,
@@ -853,7 +879,11 @@ export function createHandler({
     applyView = true,
     { observation = false, recentClosed = false, comments = false } = {},
   ) {
-    const core = observation && comments ? CORE + LAST_COMMENT : CORE;
+    const core = observation
+      ? comments
+        ? CORE + LAST_COMMENT
+        : CORE
+      : CORE + LAST_REPLY;
     const timings = [];
     const read = async (name, operation) => {
       const start = performance.now();
@@ -1193,6 +1223,8 @@ export function createHandler({
         // 観測で最終コメントを読んだときだけ（#81）。
         if (full.lastCommentAt !== undefined)
           item.lastCommentAt = full.lastCommentAt;
+        // ボードの読み取りで最後のコメントを読んだときだけ（#327）。
+        if (full.lastComment !== undefined) item.lastComment = full.lastComment;
       }
     }
     await Promise.all(
