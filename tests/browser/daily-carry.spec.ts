@@ -85,6 +85,8 @@ test("番の前日の予定に続いている回数と、その後出てこな�
   await expect(plans.nth(0).locator(".carry-count")).toHaveText(
     "12/1 から 3 回目",
   );
+  // 話す前（欄が空）は触れたかの印を付けない。
+  await expect(box.locator(".spoken")).toHaveCount(0);
   // 1 回目の項目には札を付けない。
   await expect(plans.nth(1).locator(".carry-count")).toHaveCount(0);
   const gone = box.locator(".carry-dropped");
@@ -94,6 +96,19 @@ test("番の前日の予定に続いている回数と、その後出てこな�
   // 発表で「昨日やったこと」に出てきたら、操作なしで消える。
   await page.locator("#f-yesterday").fill("・会場を探した");
   await expect(gone).toHaveCount(0);
+
+  // 話し始めると、前日の予定の各項目に今の番で触れたかが付く（#288）。操作は要らない。
+  await expect(plans.nth(0).locator(".spoken")).toHaveText("まだ触れていない");
+  await expect(box.locator("h3").first()).toContainText(
+    "まだ触れていない 2 件",
+  );
+  await page
+    .locator("#f-yesterday")
+    .fill("・会場を探した\n・資料を読んだ（3 章まで）");
+  await page.locator("#f-today").fill("・LP を作る（明日まで）");
+  await expect(plans.nth(0).locator(".spoken")).toHaveText("今日も続ける");
+  await expect(plans.nth(1).locator(".spoken")).toHaveText("話した");
+  await expect(box.locator("h3").first()).not.toContainText("まだ触れていない");
 
   // 前日に言っていない人は、前回言った日の「今日やること」を出す。
   await page.locator('#phases [data-phase="bob"]').click();

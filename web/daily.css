@@ -541,6 +541,28 @@ kbd {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* 今の番の発言で触れたか（#288）。まだ触れていない項目だけ accent の枠で目立たせ、進行役が聞くきっかけにする。
+   持ち越しの黄・警告の赤と分け、責める色にしない。触れた項目は文字だけで静かに出す。 */
+.plan .spoken {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.plan .spoken.is-spoken {
+  color: var(--status-green);
+}
+.plan .spoken.is-continued {
+  color: var(--muted);
+}
+.plan .spoken.is-untouched {
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+}
+.plan-links h3 .spoken-left {
+  color: var(--accent);
+}
 /* その後出てこない項目: 消さずに薄く残す（進行役が「あれはどうなった？」と聞くきっかけ）。 */
 .carry-dropped {
   margin-top: 6px;
