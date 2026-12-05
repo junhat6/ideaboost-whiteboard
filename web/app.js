@@ -2653,8 +2653,9 @@ function matching() {
     );
     if (byNumber.length) return byNumber;
   }
+  // ラベル名（#334）にも当てる。`claimed` や `bug` で付箋を絞れるようにする。
   return inView.filter((t) =>
-    `${t.title} ${t.body} ${state.lanes.find((l) => l.id === t.lane)?.title}`
+    `${t.title} ${t.body} ${state.lanes.find((l) => l.id === t.lane)?.title} ${(Array.isArray(t.labels) ? t.labels : []).map((l) => l.name).join(" ")}`
       .toLocaleLowerCase()
       .includes(q),
   );
@@ -5465,6 +5466,28 @@ function progressMarkup(done, total, laneId) {
   return `<div class="lane-progress"><div class="progress-track${dense ? " dense-progress" : ""}" role="progressbar" aria-label="タスク完了数" aria-valuemin="0" aria-valuemax="${total || 1}" aria-valuenow="${done}" aria-valuetext="${explanation}" title="${explanation}">${marks}</div><span class="progress-count">${done}/${total}</span>${laneId === undefined ? "" : `<span class="lane-hours" data-lane-hours="${esc(laneId)}" hidden></span>`}</div>`;
 }
 
+// Issue のラベル（#334）。読み取り専用で並べる。ラベルを読めなかった・1 件も無い Issue では欄ごと出さない。
+function renderLabels(t) {
+  const root = $("#detail-labels"),
+    list = root.querySelector(".detail-label-list");
+  const labels = Array.isArray(t?.labels) ? t.labels : [];
+  list.replaceChildren(
+    ...labels.map((l) => {
+      const item = document.createElement("li");
+      item.textContent = l.name;
+      if (/^[0-9a-f]{6}$/i.test(l.color))
+        item.style.setProperty("--label-color", `#${l.color}`);
+      return item;
+    }),
+  );
+  if (labels.length && t.labelsMore) {
+    const more = document.createElement("li");
+    more.className = "detail-label-more";
+    more.textContent = "ほかにもあり（GitHub で確認）";
+    list.append(more);
+  }
+  root.hidden = !labels.length;
+}
 function fillDetail() {
   fillingDetail = true;
   try {
@@ -5489,6 +5512,7 @@ function fillDetailFields() {
   )
     t.storyPoints = pointsValues[t.number];
   renderAuthor(t);
+  renderLabels(t);
   detailStoryPoints(t);
   editorBaseline = clone(t);
   editorLatest = clone(t);
@@ -5568,6 +5592,7 @@ function reconcileEditor(current) {
       : {}),
   };
   renderAuthor(current);
+  renderLabels(current);
   for (const person of [
     ...(state.assigneeOptions || []),
     ...(current.assignees || []),

@@ -3389,6 +3389,47 @@ input[type="checkbox"] {
   display: none;
 }
 
+/* Issue のラベル（#334）。読み取り専用の小さなチップ。GitHub の色は淡い面と縁にだけ使い、
+   文字は ink のままにしてどの色でもコントラストを保つ。押せる部品にしない。 */
+.detail-labels {
+  margin-bottom: 24px;
+}
+.detail-labels[hidden] {
+  display: none;
+}
+.detail-label-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.detail-label-list li {
+  max-width: 100%;
+  padding: 1px 8px;
+  border: 1px solid
+    color-mix(in srgb, var(--label-color, var(--muted)) 55%, var(--surface));
+  border-radius: 999px;
+  background: color-mix(
+    in srgb,
+    var(--label-color, var(--muted)) 16%,
+    var(--surface)
+  );
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.detail-label-list .detail-label-more {
+  border-style: dashed;
+  border-color: var(--input-border);
+  background: var(--surface);
+  color: var(--muted);
+  font-weight: 400;
+}
+#detail-labels h3,
 #story-point-editor h3,
 #estimate-hours-editor h3,
 #parent-editor h3,

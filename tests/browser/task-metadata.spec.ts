@@ -621,3 +621,63 @@ test("担当者以外が最後にコメントした付箋・PBI に返事待ち�
   await expect(pbiWait(0)).toHaveCount(0);
   expect(f.posts()).toBe(0);
 });
+
+test("ラベルは詳細に読み取り専用のチップで出し、検索でラベル名に当たる（#334）", async ({
+  page,
+}) => {
+  const f = await ready(page);
+  Object.assign(f.board.tasks[0], {
+    labels: [
+      { name: "claimed", color: "0e8a16" },
+      { name: "bug", color: "d73a4a" },
+    ],
+  });
+  Object.assign(f.board.tasks[1], {
+    labels: [{ name: "P2", color: "fbca04" }],
+    labelsMore: true,
+  });
+  (f.board.tasks[2] as any).labels = [];
+  const chips = page.locator("#detail-labels li");
+  for (const size of [
+    { width: 1920, height: 1080 },
+    { width: 2560, height: 1440 },
+  ]) {
+    await page.setViewportSize(size);
+    await page.reload();
+    await card(page).locator(".task-title").click();
+    await expect(page.locator("#detail-labels")).toBeVisible();
+    await expect(chips).toHaveText(["claimed", "bug"]);
+    // 読み取り専用: 押せる部品・Tab の止まり先を増やさない。
+    await expect(
+      page.locator("#detail-labels button, #detail-labels [tabindex]"),
+    ).toHaveCount(0);
+    const fits = await page.locator("#detail-labels").evaluate((root) => {
+      const side = root.closest(".form-row")!.getBoundingClientRect();
+      return [...root.querySelectorAll("li")].every((li) => {
+        const r = li.getBoundingClientRect();
+        return r.left >= side.left && r.right <= side.right && r.height >= 16;
+      });
+    });
+    expect(fits, `${size.width}`).toBe(true);
+    await page.locator("#close-detail").click();
+    await card(page, "t0-0-1").locator(".task-title").click();
+    await expect(chips).toHaveText(["P2", "ほかにもあり（GitHub で確認）"]);
+    await page.locator("#close-detail").click();
+    // ラベルが 0 件・読めない Issue では欄ごと出さない。
+    for (const id of ["t0-0-2", "t0-0-3"]) {
+      await card(page, id).locator(".task-title").click();
+      await expect(page.locator("#detail-labels")).toBeHidden();
+      await page.locator("#close-detail").click();
+    }
+  }
+  await page.locator("#operations").click();
+  await page.locator("#search").fill("claimed");
+  await expect(page.locator("[data-task]")).toHaveCount(1);
+  await expect(card(page)).toBeVisible();
+  await page.locator("#search").fill("P2");
+  await expect(page.locator("[data-task]")).toHaveCount(1);
+  await expect(card(page, "t0-0-1")).toBeVisible();
+  await page.locator("#search").fill("");
+  await expect(page.locator("[data-task]").first()).toBeVisible();
+  expect(f.posts()).toBe(0);
+});

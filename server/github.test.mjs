@@ -219,6 +219,65 @@ test("board counts only open public PRs of the fixed repo in the same query (#33
   const none = await (await fixture().handler(req(), env)).json();
   assert.equal("linkedPrs" in none.tasks[0], false);
 });
+test("board copies readable labels from the same query without extra reads (#334)", async () => {
+  const connection = (nodes, hasNextPage = false) => ({
+    nodes,
+    pageInfo: { hasNextPage },
+  });
+  const f = fixture({
+    labels: [
+      connection([{ name: "bug", color: "D73A4A" }]),
+      connection(
+        [
+          { name: "claimed", color: "0e8a16" },
+          { name: "P2", color: "fbca04" },
+        ],
+        true,
+      ),
+    ],
+  });
+  const b = await (await f.handler(req(), env)).json();
+  assert.deepEqual(b.lanes[0].labels, [{ name: "bug", color: "d73a4a" }]);
+  assert.equal("labelsMore" in b.lanes[0], false);
+  assert.deepEqual(b.tasks[0].labels, [
+    { name: "claimed", color: "0e8a16" },
+    { name: "P2", color: "fbca04" },
+  ]);
+  assert.equal(b.tasks[0].labelsMore, true);
+  const issueQueries = f.calls.filter((c) =>
+    /query IssueDetails/.test(c.parsed?.query ?? ""),
+  );
+  assert.ok(issueQueries.length > 0);
+  assert.ok(
+    issueQueries.every((c) => c.parsed.query.includes("labels(first:20)")),
+  );
+  // ラベルを読むために呼び出しを増やさない（ラベルの無いボードと同じ回数）。
+  const plain = fixture();
+  await plain.handler(req(), env);
+  assert.equal(f.calls.length, plain.calls.length);
+  assert.equal(
+    f.calls.some((c) => String(c.url).includes("/labels")),
+    false,
+  );
+  for (const bad of [
+    { nodes: null, pageInfo: { hasNextPage: false } },
+    { nodes: [] },
+    connection([{ name: "bug", color: "red" }]),
+    connection([{ name: "", color: "d73a4a" }]),
+    connection([{ name: 1, color: "d73a4a" }]),
+  ]) {
+    const d = await (
+      await fixture({ labels: [null, bad] }).handler(req(), env)
+    ).json();
+    assert.equal("labels" in d.tasks[0], false);
+  }
+  const none = await (
+    await fixture({ labels: [null, connection([])] }).handler(req(), env)
+  ).json();
+  assert.deepEqual(none.tasks[0].labels, []);
+  const unread = await (await fixture().handler(req(), env)).json();
+  assert.equal("labels" in unread.tasks[0], false);
+});
 test("board copies only readable issue creation times for the review scope count (#82)", async () => {
   const f = fixture({
     createdAts: ["2026-10-20T01:00:00Z", "2026-10-29T03:00:00Z"],

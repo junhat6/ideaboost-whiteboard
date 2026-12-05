@@ -68,6 +68,10 @@ const LAST_REPLY = ` lastReply: comments(last:1) { nodes { createdAt author { lo
 // 付箋の「オープンな PR あり」の印（#333）。ボードの同じクエリに項目を足すだけで、Issue ごとの
 // /api/issues/N/pull-requests は呼ばない。includeClosedPrs:false でマージ済み・閉じた PR は返させない。
 const LINKED_PRS = `linkedPrs: closedByPullRequestsReferences(first:10,includeClosedPrs:false,excludeUserLinked:false) { nodes { state isDraft repository { nameWithOwner isPrivate } } pageInfo { hasNextPage } }`;
+// Issue のラベル（#334）。詳細に読み取り専用で並べ、ボードの検索でも名前に当てる。同じクエリに項目を
+// 足すだけで、Issue ごとのラベルの読み取り（REST /labels）は呼ばない。付け外しはしない。
+// 返事待ち（#327）と同じくボードの読み取りだけで、観測（バーンダウン・alarm）の query には足さない。
+const LABELS = `labels(first:20) { nodes { name color } pageInfo { hasNextPage } }`;
 const CORE = `id number url title body createdAt updatedAt state stateReason author { login avatarUrl url __typename ... on User { name } } repository { nameWithOwner } issueType { name } milestone { number title state dueOn } assignees(first:10) { nodes { login name avatarUrl } pageInfo { hasNextPage } } comments { totalCount } ${LINKED_PRS}`;
 const ISSUE = `id repository { nameWithOwner } issueType { name } milestone { number title state dueOn } parent { id repository { nameWithOwner } }`;
 const VISIBILITY = `query PublicScope { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate } organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { public } } }`;
@@ -796,6 +800,31 @@ export function createHandler({
       linkedPrs: { open, draft, more: connection.pageInfo.hasNextPage },
     };
   }
+  // ラベル（#334）。名前と 6 桁の色だけを写す。読めない形は写さない（「ラベル無し」と断定しない）。
+  // 20 件を超える分は読まず、more で「ほかにもある」とだけ伝える。
+  function labelsField(connection) {
+    if (
+      !Array.isArray(connection?.nodes) ||
+      typeof connection.pageInfo?.hasNextPage !== "boolean"
+    )
+      return {};
+    const labels = [];
+    for (const l of connection.nodes) {
+      if (
+        typeof l?.name !== "string" ||
+        !l.name.trim() ||
+        l.name.length > 100 ||
+        typeof l.color !== "string" ||
+        !/^[0-9a-f]{6}$/i.test(l.color)
+      )
+        return {};
+      labels.push({ name: l.name, color: l.color.toLowerCase() });
+    }
+    return {
+      labels,
+      ...(connection.pageInfo.hasNextPage ? { labelsMore: true } : {}),
+    };
+  }
   // 最後のコメント（#327）。時刻・login・bot かだけを写し、本文や名前は読まない。コメント無しは null、
   // 読めない形は写さない（「返事待ちではない」と断定しない）。作者が消えたアカウントなら login は null。
   function lastReplyField(connection) {
@@ -854,6 +883,7 @@ export function createHandler({
         : {}),
       // 付箋の PR の印（#333）。固定 repo の公開・オープンな PR だけを数え、読めない形は写さない（0 と断定しない）。
       ...linkedPrCounts(i.linkedPrs),
+      ...labelsField(i.labels),
       // レビュー用まとめの「Sprint 開始後に起票」（#82）。読めた日時だけ写し、読めないときは推測しない。
       ...(typeof i.createdAt === "string" &&
       Number.isFinite(Date.parse(i.createdAt))
@@ -883,7 +913,7 @@ export function createHandler({
       ? comments
         ? CORE + LAST_COMMENT
         : CORE
-      : CORE + LAST_REPLY;
+      : CORE + LAST_REPLY + LABELS;
     const timings = [];
     const read = async (name, operation) => {
       const start = performance.now();

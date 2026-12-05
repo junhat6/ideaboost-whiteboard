@@ -80,6 +80,7 @@ function harness() {
     editMode: false,
     activeSave: () => null,
     renderAuthor() {},
+    renderLabels() {},
     renderConflicts() {},
     syncEditorControls() {},
     ensureComposer() {},
