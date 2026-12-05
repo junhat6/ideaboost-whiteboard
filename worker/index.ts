@@ -6,6 +6,8 @@ import { handleDaily, dailyJstDate } from "../server/daily.mjs";
 import { aiAvailable } from "../server/ai.mjs";
 export interface Env extends AuthConfig {
   ASSETS: Fetcher;
+  /** 出し直すたびに変わる版の印。画面が開きっぱなしの古い JS に「読み込み直す」を出すのに使う。 */
+  CF_VERSION_METADATA?: { id: string };
   AUTH_MODE?: string;
   PUBLIC_PATH?: string;
   /**
@@ -162,8 +164,14 @@ const isDailyPath = (path: string) =>
   /^\/daily(?:\.|-|\/)/.test(path) ||
   path === "/api/daily" ||
   path.startsWith("/api/daily/");
+/**
+ * この isolate が動かしている版の印（version metadata の id）。isolate は 1 つの版だけを動かすので、
+ * 要求ごとに同じ値を入れ直すだけになる。応答に付け、開きっぱなしの画面が新しい版に気づけるようにする。
+ */
+let appVersion = "";
 function secure(response: Response, page: "board" | "daily" = "board") {
   const r = new Response(response.body, response);
+  if (appVersion) r.headers.set("X-App-Version", appVersion);
   r.headers.set("Cache-Control", "private, no-store");
   r.headers.set("X-Content-Type-Options", "nosniff");
   r.headers.set("Referrer-Policy", "no-referrer");
@@ -371,6 +379,7 @@ export function createWorker(
 ) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
+      appVersion = env.CF_VERSION_METADATA?.id ?? "";
       try {
         let user;
         if (env.AUTH_MODE === "public-temporary") {
