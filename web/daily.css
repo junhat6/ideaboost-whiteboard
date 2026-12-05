@@ -693,6 +693,18 @@ kbd {
   color: var(--ink);
   font-size: 22px;
 }
+.holiday-days {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink);
+  font-size: 17px;
+}
+.holiday-days button {
+  margin: 0 4px;
+}
 .absent-note {
   min-height: 40vh;
   font-size: 20px;
@@ -869,6 +881,12 @@ kbd {
   background: var(--accent);
 }
 .day.weekend {
+  opacity: 0.6;
+}
+/* 学校のカレンダーで休みの日（今日・開いている日・記録のある日だけ出る） */
+.day.holiday {
+  border-style: dashed;
+  border-color: var(--line);
   opacity: 0.6;
 }
 .day.current {

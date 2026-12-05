@@ -1,6 +1,7 @@
 // デイリーの「みんなのやること」（#288 の一部）。DOM に依らない決まりだけを置き、DO と画面の両方から読む。
 // 人ごとに、最後にデイリーで言った「今日やること」の各行を出し、同じ項目を前の記録の日から続けて言っている回数を数える。
 // AI は使わない（neurons を使わず、毎回同じ結果になる）。続きかどうかは、言い方の一致・Issue/PR 番号の一致で決める。
+import { schoolDayOnOrAfter, schoolDaysBetween } from "./daily-school-days.js";
 
 /** 遡る記録の日の上限（その人が記入した日だけを数える。6 日の Sprint 2 つ分強）。 */
 export const PLANS_LOOKBACK = 14;
@@ -181,7 +182,10 @@ export function carryover(days, roster) {
 // 新しい保存先を作らず、保存済みの「今日やること」から期限の言い方を読み、期限の日（と過ぎた日）にその人の番へ出す。
 // 「昨日やったこと」に出てきたら済んだとみなして出さない。人に印・入力を求めない。AI は使わない。
 
-/** 期限を過ぎてから出し続ける日数（暦の日。週末をはさんでも 1 週間ほどは聞ける）。 */
+/**
+ * 期限を過ぎてから出し続ける日数。学校のカレンダーがあれば登校日で数え、無ければ暦の日
+ * （週末をはさんでも 1 週間ほどは聞ける）。
+ */
 export const PROMISE_OVERDUE_DAYS = 7;
 /** 1 人の番に出す約束の上限。 */
 export const PROMISES_MAX = 5;
@@ -268,9 +272,10 @@ export function promiseBody(line) {
  * 同じ項目を後の日に言い直していれば、新しい方の期限だけを見る（期限を延ばした・言い直した）。
  * 基準日の「昨日やったこと」は保存済みの分で外す。画面は書いている途中の欄でも同じく外す（promiseSettled）。
  * @param {Array<{date: string, entries: Record<string, {today?: string, yesterday?: string, absent?: boolean}>}>} days 記録の日（新しい順、基準日以前）
+ * @param {ReturnType<typeof import("./daily-school-days.js").parseSchoolCalendar>} [cal] 学校のカレンダー（無ければ暦の日で数える）
  * @returns {Record<string, Array<{text: string, said: string, due: string, phrase: string, late: number}>>}
  */
-export function duePromises(days, roster, base) {
+export function duePromises(days, roster, base, cal = null) {
   const out = {};
   for (const login of roster) {
     const seen = [],
@@ -284,10 +289,15 @@ export function duePromises(days, roster, base) {
       for (const text of planLines(e.today)) {
         const due = promiseDue(text, day.date);
         if (!due) continue;
+        // 学校のカレンダーがあれば、休みの日に当たる期限（金曜に言った「明日まで」）は次の登校日にし、
+        // 過ぎた日数も登校日で数える（冬休みをはさんでも「2 日過ぎ」のように学校の日で言う）。
+        if (cal) due.due = schoolDayOnOrAfter(cal, due.due) ?? due.due;
         const body = promiseBody(text);
         if (seen.some((s) => sameItem(s, body))) continue;
         seen.push(body);
-        const late = daysBetween(due.due, base);
+        const late = cal
+          ? schoolDaysBetween(cal, due.due, base)
+          : daysBetween(due.due, base);
         if (late < 0 || late > PROMISE_OVERDUE_DAYS) continue;
         const settled = days.some(
           (d) =>

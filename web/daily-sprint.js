@@ -3,8 +3,17 @@
 // 「現在：Sprint」「目標」（#119）とバーンダウンの 1 行（#103）を見る場所が無くなったため。
 // 読むのはボードと同じ /api/current-sprint と /api/burndown だけで、新しい経路・書き込みは無い。
 // 読めないときは 0 や「理想どおり」と言わず、確認できない旨を出す。
+// 学校のカレンダー（登校日、ADR 028 追記）があれば、名前・何日目・残りの学校日はカレンダーを正とする
+// （GitHub の milestone の区切りと学校のスプリントはずれることがある）。理想の線との差だけはバーンダウンの数え方のまま。
 import { burnPace } from "./burndown.js";
 import { todayJst } from "./school-calendar.js";
+import {
+  dayLabel,
+  isHoliday,
+  loadSchoolCalendar,
+  nearSchoolDay,
+  sprintOn,
+} from "./daily-school-days.js";
 
 const $ = (s) => document.querySelector(s);
 const REFRESH_MS = 5 * 60_000;
@@ -51,6 +60,7 @@ function validSprint(s) {
 async function load() {
   const mine = ++epoch;
   let next;
+  const school = schoolNow(await loadSchoolCalendar());
   try {
     const current = await readJson("api/current-sprint");
     // 公開モード・この画面を使えない構成では、何も出さない（存在を言わない）。
@@ -102,8 +112,44 @@ async function load() {
     next = { state: "unavailable" };
   }
   if (mine !== epoch) return;
-  view = next;
+  view = { ...next, school };
   paint();
+}
+
+/**
+ * 今日の学校のスプリント。登校日ならその日、休みなら次の登校日（無ければ前の登校日）のスプリントで、休みの印を付ける。
+ * スプリントに入らない登校日（発表会・代休予定など）は行事の名前。カレンダーが無い・範囲の外なら null。
+ */
+function schoolNow(cal) {
+  if (!cal) return null;
+  const today = todayJst();
+  if (today < cal.from || today > cal.to) return null;
+  const off = isHoliday(cal, today);
+  const at = off
+    ? (nearSchoolDay(cal, today, 1) ?? nearSchoolDay(cal, today, -1))
+    : today;
+  const sprint = at && sprintOn(cal, at);
+  if (sprint) return { ...sprint, at, off };
+  const event = (at && cal.events.get(at)) || "";
+  return { name: null, event, at, off };
+}
+
+function schoolLabel(school) {
+  if (!school.name)
+    return school.off
+      ? `休み（次の登校日 ${dayLabel(school.at)}）`
+      : `スプリント外${school.event ? ` · ${short(school.event)}` : ""}`;
+  if (school.off)
+    return `${school.name} · 休み（${school.at > todayJst() ? "次は" : "前は"} ${school.day} 日目）`;
+  return `${school.name} · ${school.day} 日目 / ${school.total}`;
+}
+const short = (t) =>
+  [...t].length > 12 ? [...t].slice(0, 11).join("") + "…" : t;
+
+/** カレンダーで今日を含めた残りの登校日（スプリントの中だけ）。 */
+function calendarLeft(school) {
+  if (!school?.name || school.off) return null;
+  return school.days.filter((d) => d >= school.at).length;
 }
 
 function refresh() {
@@ -130,11 +176,27 @@ function schoolDaysLeft(burn) {
   return burn.days.filter((d) => d >= today).length;
 }
 
-function paceText(burn) {
+function gapText(pace) {
+  return pace.diff === 0
+    ? "理想の線どおり"
+    : `理想の線より ${hours(Math.abs(pace.diff))}h ${pace.diff > 0 ? "多い" : "少ない"}`;
+}
+
+function paceText(burn, school) {
   if (!burn || burn.state === "loading") return "見積を確認中…";
   if (burn.state !== "ok") return "見積を確認できません";
-  if (burn.pace) return burn.pace.text;
-  const left = schoolDaysLeft(burn);
+  // 学校のスプリントの中なら、残りの学校日はカレンダーで数える（名前の「N 日目 / M」と食い違わせない）。
+  const left = school?.name ? calendarLeft(school) : schoolDaysLeft(burn);
+  const when =
+    left === null
+      ? ""
+      : left === 1
+        ? "今日が最終学校日"
+        : `残り ${left} 学校日`;
+  if (burn.pace) {
+    if (!school?.name) return burn.pace.text;
+    return when ? `${when} · ${gapText(burn.pace)}` : gapText(burn.pace);
+  }
   const remaining =
     burn.estimated && Number.isFinite(burn.remaining)
       ? `残り ${hours(burn.remaining)}h`
@@ -150,25 +212,36 @@ function paint() {
   }
   root.dataset.state = view.state;
   if (view.state !== "current") {
-    label.textContent =
-      view.state === "none" ? "今の Sprint なし" : "Sprint を確認できません";
-    pace.textContent = "";
-    pace.hidden = true;
+    label.textContent = view.school
+      ? schoolLabel(view.school)
+      : view.state === "none"
+        ? "今の Sprint なし"
+        : "Sprint を確認できません";
+    pace.textContent = view.school
+      ? view.state === "none"
+        ? "今の milestone なし"
+        : "milestone を確認できません"
+      : "";
+    pace.hidden = !view.school;
     toggle.disabled = true;
     closePanel();
     return;
   }
   toggle.disabled = false;
-  label.textContent = view.sprint.title;
+  label.textContent = view.school
+    ? schoolLabel(view.school)
+    : view.sprint.title;
   pace.hidden = false;
-  pace.textContent = paceText(view.burn);
+  pace.textContent = paceText(view.burn, view.school);
   pace.dataset.trend =
     view.burn?.pace && view.burn.pace.diff > 0
       ? "behind"
       : view.burn?.pace
         ? "ahead"
         : "";
-  const spoken = `今の Sprint: ${view.sprint.title}。${view.burn?.pace?.label ?? paceText(view.burn)}。G で目標を開く`;
+  const spoken = view.school
+    ? `今のスプリント: ${schoolLabel(view.school)}。${paceText(view.burn, view.school)}。G で目標を開く`
+    : `今の Sprint: ${view.sprint.title}。${view.burn?.pace?.label ?? paceText(view.burn)}。G で目標を開く`;
   toggle.setAttribute("aria-label", spoken);
   toggle.title = spoken;
   if (!panel.hidden) paintPanel();
@@ -182,7 +255,10 @@ function paintPanel() {
   heading.textContent = `${s.title} の目標`;
   const dates = document.createElement("p");
   dates.className = "sprint-dates";
-  dates.textContent = `${sprintDates(s)}（JST）`;
+  const sc = view.school;
+  dates.textContent = sc?.name
+    ? `学校のカレンダー: ${sc.name}（${dayLabel(sc.first)}〜${dayLabel(sc.last)}、${sc.total} 日）· GitHub の milestone: ${s.title}（${sprintDates(s)}、JST）`
+    : `${sprintDates(s)}（JST）`;
   const goal = document.createElement("p");
   const text = (s.goal ?? "").trim();
   goal.className = "sprint-goal";
@@ -203,16 +279,19 @@ function paintPanel() {
   };
   const burn = view.burn;
   if (burn?.state === "ok") {
-    const left = schoolDaysLeft(burn);
+    const calLeft = calendarLeft(sc);
+    const left = sc?.name ? calLeft : schoolDaysLeft(burn);
     add(
-      "残りの学校日",
-      left === null
-        ? burn.days.length
-          ? "学校日程の外"
-          : "学校日程が未設定"
-        : left === 1
-          ? "今日が最終学校日"
-          : `${left} 日`,
+      sc?.name ? "残りの学校日（カレンダー）" : "残りの学校日",
+      sc?.name && left === null
+        ? `今日は休み（次の登校日 ${dayLabel(sc.at)} は ${sc.day} 日目）`
+        : left === null
+          ? burn.days.length
+            ? "学校日程の外"
+            : "学校日程が未設定"
+          : left === 1
+            ? "今日が最終学校日"
+            : `${left} 日`,
     );
     add(
       "残りの見積",
@@ -238,7 +317,10 @@ function paintPanel() {
   const note = document.createElement("p");
   note.className = "sprint-note";
   note.textContent =
-    "目標は GitHub の milestone の説明をそのまま表示しています。見積は作業ボードのバーンダウンと同じ数え方です。";
+    "目標は GitHub の milestone の説明をそのまま表示しています。見積と理想の線は作業ボードのバーンダウンと同じ数え方です。" +
+    (sc
+      ? "スプリントの名前・何日目・残りの学校日は学校のカレンダーで数えます。"
+      : "");
   panel.replaceChildren(heading, dates, goal, figures, note);
 }
 

@@ -3,9 +3,16 @@
 // （読み取り専用。書き込み・AI・GitHub への読み取りは無い）。基準日は画面で開いている日（#date）。
 // 同じ面の「この Sprint でやったこと」（#306）は、今の Sprint の開始日の翌日から開いている日までの「昨日やったこと」を
 // /api/daily?view=done で人ごとにまとめて読む。R で直接開く。Sprint は /api/current-sprint（ヘッダーの Sprint と同じ）から読み、
-// 読めなければ期間を推測しない。
+// 読めなければ期間を推測しない。学校のカレンダー（登校日、ADR 028 追記）があれば、Sprint はカレンダーのスプリント
+// （初日の翌日から、最終日の次の登校日まで）を正とする。
 import { PLANS_LOOKBACK, SPRINT_DONE_DAYS, shiftDate } from "./daily-plans.js";
 import { todayJst } from "./school-calendar.js";
+import {
+  isSchoolDay,
+  loadSchoolCalendar,
+  nearSchoolDay,
+  sprintOn,
+} from "./daily-school-days.js";
 
 const $ = (s) => document.querySelector(s);
 const ISSUE_BASE = "https://github.com/engineer-first/idea-boost/issues/";
@@ -258,6 +265,30 @@ async function currentSprint() {
   };
 }
 
+/**
+ * 学校のカレンダーでの、開いている日のスプリント。休みの日・スプリント外の日は直前の登校日のスプリント。
+ * カレンダーが無い・範囲の外なら null（GitHub の milestone で決める）。
+ */
+async function calendarSprint(base) {
+  const cal = await loadSchoolCalendar();
+  if (!cal) return null;
+  if (base < cal.from || base > cal.to) return null;
+  let at = isSchoolDay(cal, base) ? base : nearSchoolDay(cal, base, -1);
+  let s = at && sprintOn(cal, at);
+  // 発表会などスプリントの外の登校日が続いても、直前のスプリントまで（5 登校日まで）戻る。
+  for (let i = 0; !s && at && i < 5; i++) {
+    at = nearSchoolDay(cal, at, -1);
+    s = at && sprintOn(cal, at);
+  }
+  if (!s) return null;
+  return {
+    sprint: { title: s.name },
+    start: s.first,
+    // 最終日の仕事は次の登校日の「昨日やったこと」に出るので、そこまで含める。
+    end: nearSchoolDay(cal, s.last, 1) ?? s.last,
+  };
+}
+
 function doneWhen(it) {
   return it.times > 1
     ? `${shortDate(it.first)}〜${shortDate(it.last)} に ${it.times} 回`
@@ -352,10 +383,10 @@ function renderDone(data, sprint) {
 
 async function loadDone(mine, date) {
   await loadPeople();
-  const cur = await currentSprint();
+  const base = date || todayJst();
+  const cur = (await calendarSprint(base)) ?? (await currentSprint());
   if (mine !== epoch || panel.hidden) return;
   if (cur.error) return message(cur.error);
-  const base = date || todayJst();
   let to = cur.end && cur.end < base ? cur.end : base;
   const cap = shiftDate(cur.start, SPRINT_DONE_DAYS);
   if (to > cap) to = cap;

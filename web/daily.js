@@ -23,6 +23,14 @@ import {
   touchesAny,
 } from "./daily-plans.js";
 import {
+  dayLabel,
+  isHoliday,
+  loadSchoolCalendar,
+  nearSchoolDay,
+  schoolDaysUpTo,
+  sprintOn,
+} from "./daily-school-days.js";
+import {
   VOICE_MAX_MS,
   openMicrophone,
   startRecognizer,
@@ -117,6 +125,8 @@ const state = {
   copied: new Map(), // `${date}|${login}` → その画面で管理簿の形にコピーした 1 行（#314、保存しない）
   sheetShort: new Map(), // `${date}|${login}` → 管理簿用に短くした文 {basis, cells, failed, timer}（#324、保存しない）
   route: "prefix", // 音声の振り分け: prefix（前置き）・focus（選んだ欄）
+  calendar: null, // 学校のカレンダー（登校日、/api/daily/calendar）。無ければ今までどおり暦の日で並べる
+  holidayOk: new Set(), // 休みの日でも「この日に書く」を押した日（このタブだけ、保存しない）
   loading: true,
   loadError: "",
 };
@@ -368,19 +378,44 @@ function render() {
   renderStage();
 }
 
-// ---------- 直近 1 週間の日付 ----------
+// ---------- 直近の日付（登校日） ----------
+// 学校のカレンダーがあれば登校日だけを 7 日並べ、休みの日は今日・開いている日・記録のある日だけを薄く「休み」と出す
+// （ADR 028 追記）。カレンダーが無ければ今までどおり暦の 7 日（土日は薄く）。
+function barDays() {
+  const cal = state.calendar;
+  if (!cal) {
+    const week = Array.from({ length: 7 }, (_, i) => addDays(state.today, -i));
+    if (state.date && !week.includes(state.date)) week.push(state.date);
+    return week;
+  }
+  const days = schoolDaysUpTo(cal, state.today, 7);
+  const oldest = days.at(-1) ?? state.today;
+  const extra = [state.today, state.date, ...state.dates].filter(
+    (d) => d && !days.includes(d) && (d >= oldest || d === state.date),
+  );
+  return [...new Set([...days, ...extra])].sort().reverse();
+}
+function dayTitle(d) {
+  const cal = state.calendar;
+  if (!cal) return "";
+  const s = sprintOn(cal, d);
+  const ev = cal.events.get(d) || "";
+  if (isHoliday(cal, d)) return `休み${ev ? `（${ev}）` : ""}`;
+  if (s) return `${s.name} ${s.day} 日目 / ${s.total}${ev ? ` · ${ev}` : ""}`;
+  return ev;
+}
 function renderDays() {
   const nav = $("#days");
   if (!state.today) return nav.replaceChildren();
   const recorded = new Set(state.dates);
-  const week = Array.from({ length: 7 }, (_, i) => addDays(state.today, -i));
-  if (state.date && !week.includes(state.date)) week.push(state.date);
   nav.replaceChildren(
     el(
       "ol",
       {},
-      ...week.map((d) => {
+      ...barDays().map((d) => {
         const w = weekday(d);
+        const off = !!state.calendar && isHoliday(state.calendar, d);
+        const info = dayTitle(d);
         return el(
           "li",
           {},
@@ -392,13 +427,24 @@ function renderDays() {
                 "day" +
                 (d === state.date ? " current" : "") +
                 (recorded.has(d) ? " recorded" : "") +
-                (w === "土" || w === "日" ? " weekend" : ""),
+                (off ? " holiday" : "") +
+                (!state.calendar && (w === "土" || w === "日")
+                  ? " weekend"
+                  : ""),
               "aria-current": d === state.date ? "date" : null,
-              "aria-label": `${shortDate(d)}（${w}）${recorded.has(d) ? " 記録あり" : ""}`,
+              "aria-label":
+                `${shortDate(d)}（${w}）` +
+                (off ? " 休み" : "") +
+                (recorded.has(d) ? " 記録あり" : ""),
+              title: info || null,
               onclick: () => goDate(d),
             },
             el("span", { class: "day-date" }, shortDate(d)),
-            el("span", { class: "day-week" }, d === state.today ? "今日" : w),
+            el(
+              "span",
+              { class: "day-week" },
+              d === state.today ? "今日" : off ? "休み" : w,
+            ),
           ),
         );
       }),
@@ -419,7 +465,10 @@ function renderHead() {
         ? " 今日"
         : state.date < state.today
           ? " 過去の日"
-          : " 先の日");
+          : " 先の日") +
+      (state.calendar && isHoliday(state.calendar, state.date)
+        ? " · 休み"
+        : "");
   $("#date-prev").disabled = !state.dates.some((d) => d < state.date);
   $("#date-next").disabled = !state.date || state.date >= state.today;
   $("#voice-toggle").hidden = !state.features.voice;
@@ -559,10 +608,97 @@ function renderStage() {
     );
     return;
   }
+  if (holidayLocked()) {
+    stage.replaceChildren(holidayStage());
+    return;
+  }
   stage.replaceChildren(
     state.phase in MEMO_TITLES
       ? memoStage(state.phase)
       : memberStage(state.phase),
+  );
+}
+
+// ---------- 休みの日（学校のカレンダー） ----------
+// 休みの日に開いたら、記入の欄の代わりに前後の登校日を出し、うっかり休みの日に記録を作らないようにする。
+// 書くこと自体は止めない（「この日に書く」で開く。このタブだけで、保存しない）。記録のある休みの日は今までどおり出す。
+function dayHasRecord(day) {
+  return (
+    !!day &&
+    (Object.keys(day.entries || {}).length > 0 ||
+      Object.values(day.memos || {}).some((m) => m?.length))
+  );
+}
+function holidayLocked() {
+  return (
+    !!state.calendar &&
+    !!state.date &&
+    isHoliday(state.calendar, state.date) &&
+    !state.holidayOk.has(state.date) &&
+    !dayHasRecord(state.day)
+  );
+}
+function holidayStage() {
+  const cal = state.calendar;
+  const prev = nearSchoolDay(cal, state.date, -1);
+  const next = nearSchoolDay(cal, state.date, 1);
+  const ev = cal.events.get(state.date);
+  const where = (d) => {
+    const s = d && sprintOn(cal, d);
+    return s ? `（${s.name} ${s.day} 日目）` : "";
+  };
+  return el(
+    "div",
+    { class: "empty holiday-note" },
+    el("h1", { id: "stage-title" }, `${dayLabel(state.date)} は休みの日です`),
+    el(
+      "p",
+      {},
+      `学校のカレンダーで休みの日${ev ? `（${ev}）` : ""}です。デイリーは登校日に行います。`,
+    ),
+    el(
+      "ul",
+      { class: "holiday-days" },
+      prev
+        ? el(
+            "li",
+            {},
+            "前の登校日: ",
+            el(
+              "button",
+              { type: "button", onclick: () => goDate(prev) },
+              `${dayLabel(prev)} を開く`,
+            ),
+            where(prev),
+          )
+        : "",
+      next
+        ? el(
+            "li",
+            {},
+            `次の登校日: ${dayLabel(next)}${where(next)}`,
+            next <= addDays(state.today, 1)
+              ? el(
+                  "button",
+                  { type: "button", onclick: () => goDate(next) },
+                  "開く",
+                )
+              : "",
+          )
+        : "",
+    ),
+    el(
+      "button",
+      {
+        type: "button",
+        class: "quiet",
+        onclick: () => {
+          state.holidayOk.add(state.date);
+          render();
+        },
+      },
+      "この日に書く",
+    ),
   );
 }
 
@@ -2864,6 +3000,12 @@ function voiceState(text) {
 }
 async function startVoice() {
   if (voice.active) return;
+  if (holidayLocked()) {
+    toast(
+      "休みの日です。書くときは「この日に書く」を押してから始めてください。",
+    );
+    return;
+  }
   if (otherHost()) {
     toast(
       `${hostName()} さんの画面が進行役です。終わってから「音声入力」を押してください。`,
@@ -3917,6 +4059,12 @@ window.addEventListener("beforeunload", (e) => {
   }
 });
 
+// 学校のカレンダーは記録と別に 1 度だけ読む（読めなければ今までどおり暦の日で動く）。
+loadSchoolCalendar().then((cal) => {
+  if (!cal) return;
+  state.calendar = cal;
+  render();
+});
 const initial = new URLSearchParams(location.search).get("date");
 load(/^\d{4}-\d{2}-\d{2}$/.test(initial || "") ? initial : "");
 loadBoardPeople();
