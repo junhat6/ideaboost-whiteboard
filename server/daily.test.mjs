@@ -638,7 +638,7 @@ test("発言を整える（tidy）: 番の文字起こしが要り、今の欄�
                 finish_reason: "stop",
                 message: {
                   content:
-                    '{"yesterday":["企画書の修正","・#136 の\\n読み合わせ"],"today":["台本を書く（明後日まで）",""],"blockers":[]}',
+                    '{"yesterday":["企画書の修正","・#136 の\\n読み合わせ"],"today":["台本を書く（明後日まで）",""],"blockers":["現在","特にないです。","予算が足りるか"]}',
                 },
               },
             ],
@@ -674,11 +674,12 @@ test("発言を整える（tidy）: 番の文字起こしが要り、今の欄�
       }),
     )
   ).json();
-  // 欄は項目の配列で受け、1 行 1 項目につなぐ（#304）。項目の中の改行と「・」は外し、空の項目は捨てる。
+  // 欄は項目の配列で受け、1 行 1 項目につなぐ（#304）。項目の中の改行と「・」は外し、空の項目と
+  // 中身の無い項目（「困っていることは現在です」から返る「現在」など）は捨てる。
   assert.deepEqual(r.result, {
     yesterday: "企画書の修正\n#136 の 読み合わせ",
     today: "台本を書く（明後日まで）",
-    blockers: "",
+    blockers: "予算が足りるか",
   });
   const fields = runs[0].response_format.json_schema.properties;
   for (const k of ["yesterday", "today", "blockers"])
@@ -694,6 +695,7 @@ test("発言を整える（tidy）: 番の文字起こしが要り、今の欄�
     "推測で埋めず",
     "聞き間違えた文字",
     "最後の行まで読んで",
+    "ボードそのものについての困りごと",
   ])
     assert.ok(prompt.includes(part), part);
   assert.match(runs[0].messages[0].content, /<current>/);
