@@ -19,8 +19,8 @@ import {
   planLines,
   planSpoken,
   promiseSettled,
-  samePlan,
-  touchesPlan,
+  sameItem,
+  touchesAny,
 } from "./daily-plans.js";
 import {
   VOICE_MAX_MS,
@@ -1097,7 +1097,7 @@ const STATUS = {
 // 「M/D から N 回目」、その前の記入で言ったのに出てこなくなった項目を薄く出す（みんなのやることと同じ数え方）。
 // 前日に休んでいた人は、前回言った日の「今日やること」を出す。人の操作は要らない。
 function carryCount(carry, text) {
-  const it = carry?.items?.find((i) => i.count > 1 && samePlan(text, i.text));
+  const it = carry?.items?.find((i) => i.count > 1 && sameItem(text, i.text));
   if (!it) return null;
   return el(
     "span",
@@ -1113,9 +1113,7 @@ function carryDropped(login, carry) {
   if (!carry?.dropped?.items?.length) return null;
   const d = state.drafts.get(state.date + "|" + login);
   const done = planLines(d ? d.fields.yesterday : entryOf(login)?.yesterday);
-  const items = carry.dropped.items.filter(
-    (it) => !done.some((l) => touchesPlan(it.text, l)),
-  );
+  const items = carry.dropped.items.filter((it) => !touchesAny(it.text, done));
   if (!items.length) return null;
   const when = shortDate(carry.dropped.date);
   return el(
@@ -1900,9 +1898,9 @@ function focusList() {
     const done = planLines(d ? d.fields.yesterday : entryOf(login)?.yesterday);
     for (const it of carry.items) {
       if (it.count < LONG_CARRY) continue;
-      if (done.some((l) => touchesPlan(it.text, l))) continue;
+      if (touchesAny(it.text, done)) continue;
       // 同じ項目を期限の約束として出していれば、そちらだけにする。
-      if (promises.some((p) => samePlan(p.text, it.text))) continue;
+      if (promises.some((p) => sameItem(p.text, it.text))) continue;
       out.push({ login, kind: "carry", text: it.text, it, date: carry.date });
     }
   }
