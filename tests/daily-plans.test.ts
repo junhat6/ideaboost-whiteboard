@@ -8,6 +8,7 @@ import {
   samePlan,
   touchesPlan,
   planSpoken,
+  sameItem,
   PLAN_ITEMS_MAX,
   promiseDue,
   duePromises,
@@ -225,6 +226,44 @@ test("前日の予定の項目に今の番で触れたか: 今日やることに
     planSpoken("#41 レビュー対応", "#42 レビュー対応", ""),
     "untouched",
   );
+});
+
+test("番で付いた印と翌日の持ち越しが食い違わない: まだ触れていない項目だけが翌日「その後出てこない」に出る", () => {
+  // 前日の予定と、整えが予定の言い方を頭に置き詳しいことを括弧に足した今日の記入（TIDY_RULES）。
+  const plan =
+    "企業に連絡する\n台本を書く（金曜まで）\n#41 レビュー対応\n会場を探す";
+  const entry = {
+    yesterday: "企業に連絡した（3 社にメール、1 社から返信）\n#41 指摘を直して出した",
+    today: "台本を書く（残り半分）",
+  };
+  const marks = Object.fromEntries(
+    plan
+      .split("\n")
+      .map((t) => [t, planSpoken(t, entry.yesterday, entry.today)]),
+  );
+  assert.deepEqual(marks, {
+    企業に連絡する: "spoken",
+    "台本を書く（金曜まで）": "continued",
+    "#41 レビュー対応": "spoken",
+    会場を探す: "untouched",
+  });
+  const [alice] = carryover(
+    [
+      { date: "2026-12-04", entries: { alice: entry } },
+      { date: "2026-12-03", entries: { alice: { today: plan } } },
+    ],
+    ["alice"],
+  );
+  assert.deepEqual(
+    alice.dropped?.items.map((i) => i.text),
+    Object.keys(marks).filter((t) => marks[t] === "untouched"),
+  );
+  // 括弧の補足が違っても同じ項目として続けて数える。番号が両方にあれば番号で決める。
+  assert.deepEqual(
+    alice.items.map((i) => [i.text, i.count, i.since]),
+    [["台本を書く（残り半分）", 2, "2026-12-03"]],
+  );
+  assert.equal(sameItem("#12 ログイン（半分）", "#13 ログイン（半分）"), false);
 });
 
 test("view=plans は開いている日以前の記録だけを読み、並び順で返す。ほかの query は断る", async () => {

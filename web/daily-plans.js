@@ -76,27 +76,52 @@ export function touchesPlan(item, line) {
   return (2 * both) / (a.size + b.size) >= 0.5;
 }
 
-/**
- * 前日に言った「今日やること」の 1 項目に、今の番の発言（整えた欄。書いている途中の下書きも）で触れたか（#288）。
- * continued: 今日やることにも出てくる（続ける）。spoken: 昨日やったことにだけ出てくる（話した）。untouched: どちらにも無い。
- * 今日やることを先に見る: 昨日少し進めて今日も続ける項目は「続ける」の方が正しい。照合は touchesPlan（AI は使わない）。
- * 言い換えを拾えないと untouched に見えるが、進行役が聞けば済む側に倒す（項目を消さない）。
- */
-export function planSpoken(item, yesterday, today) {
-  const hit = (text) =>
-    planLines(text).some(
-      (l) => touchesPlan(item, l) || touchesPlan(item, withoutNotes(l)),
-    );
-  if (hit(today)) return "continued";
-  if (hit(yesterday)) return "spoken";
-  return "untouched";
-}
-// 整えは予定の言い方を頭に置き、詳しいことを後ろの括弧に足す（TIDY_RULES）。括弧の補足で 2 文字ずつの重なりが薄まらないよう、
-// 括弧を除いた形でも比べる。#番号は括弧の外に残る書き方なので、番号の照合は変わらない。
+// 整えは予定の言い方を頭に置き、詳しいことを後ろの括弧に足す（TIDY_RULES）。括弧の補足で照合が外れないよう、
+// 括弧を除いた形でも比べる。#番号は括弧の外に残る書き方なので、番号が両方にあるときは元の形の番号だけで決める。
 const withoutNotes = (line) =>
   String(line || "")
     .replace(/[（(][^（）()]*[）)]/g, "")
     .trim();
+const bothRefs = (a, b) => planRefs(a).length > 0 && planRefs(b).length > 0;
+
+/**
+ * 同じ項目を言っているか（samePlan に、括弧の補足を除いた形での比較を足したもの）。持ち越しの回数・Sprint のまとめで使う。
+ * 「台本を書く（金曜まで）」と「台本を書く（残り半分）」を同じ項目に数える。
+ */
+export function sameItem(a, b) {
+  if (samePlan(a, b)) return true;
+  if (bothRefs(a, b)) return false;
+  return samePlan(withoutNotes(a), withoutNotes(b));
+}
+
+/**
+ * 項目に触れている行があるか（touchesPlan に、括弧の補足を除いた形での比較を足したもの）。
+ * 今の番の印（planSpoken）・翌日の「その後出てこない」（carryover）・約束が済んだか（promiseSettled）・
+ * 長く続いている項目の一覧で同じ判定にし、その日に「話した」と出た項目が翌日「その後出てこない」に出る食い違いを作らない。
+ */
+export function touchesAny(item, lines) {
+  const bare = withoutNotes(item);
+  return lines.some(
+    (l) =>
+      touchesPlan(item, l) ||
+      (!bothRefs(item, l) &&
+        (touchesPlan(item, withoutNotes(l)) ||
+          touchesPlan(bare, withoutNotes(l)))),
+  );
+}
+
+/**
+ * 前日に言った「今日やること」の 1 項目に、今の番の発言（整えた欄。書いている途中の下書きも）で触れたか（#288）。
+ * continued: 今日やることにも出てくる（続ける）。spoken: 昨日やったことにだけ出てくる（話した）。untouched: どちらにも無い。
+ * 今日やることを先に見る: 昨日少し進めて今日も続ける項目は「続ける」の方が正しい。照合は touchesAny（AI は使わない）。
+ * 言い換えを拾えないと untouched に見えるが、進行役が聞けば済む側に倒す（項目を消さない）。
+ * 翌日の carryover の dropped は、この判定が untouched だった項目と同じになる（保存は増やさず、同じ記入から同じ判定を作る）。
+ */
+export function planSpoken(item, yesterday, today) {
+  if (touchesAny(item, planLines(today))) return "continued";
+  if (touchesAny(item, planLines(yesterday))) return "spoken";
+  return "untouched";
+}
 
 /**
  * 人ごとの最後の「今日やること」と、各項目が何回続いているか。
@@ -124,7 +149,7 @@ export function carryover(days, roster) {
       let count = 1,
         since = latest.date;
       for (const prev of older) {
-        if (!prev.lines.some((l) => samePlan(text, l))) break;
+        if (!prev.lines.some((l) => sameItem(text, l))) break;
         count++;
         since = prev.date;
       }
@@ -133,10 +158,10 @@ export function carryover(days, roster) {
     const prev = older[0];
     const gone = prev
       ? prev.lines
+          // 前の日の番で「まだ触れていない」と出た項目（planSpoken と同じ判定）。
           .filter(
             (text) =>
-              !latest.lines.some((l) => touchesPlan(text, l)) &&
-              !latest.done.some((l) => touchesPlan(text, l)),
+              !touchesAny(text, latest.lines) && !touchesAny(text, latest.done),
           )
           .slice(0, PLAN_ITEMS_MAX)
           .map((text) => ({ text, refs: planRefs(text) }))
@@ -260,7 +285,7 @@ export function duePromises(days, roster, base) {
         const due = promiseDue(text, day.date);
         if (!due) continue;
         const body = promiseBody(text);
-        if (seen.some((s) => samePlan(s, body))) continue;
+        if (seen.some((s) => sameItem(s, body))) continue;
         seen.push(body);
         const late = daysBetween(due.due, base);
         if (late < 0 || late > PROMISE_OVERDUE_DAYS) continue;
@@ -290,8 +315,7 @@ export function duePromises(days, roster, base) {
 
 /** 「昨日やったこと」の欄にその約束が出てくるか（出てくれば済んだとみなす）。 */
 export function promiseSettled(text, yesterday) {
-  const body = promiseBody(text);
-  return planLines(yesterday).some((l) => touchesPlan(body, promiseBody(l)));
+  return touchesAny(promiseBody(text), planLines(yesterday).map(promiseBody));
 }
 
 // ---- この Sprint でやったこと（#306）----
@@ -335,7 +359,7 @@ export function sprintDone(days, roster) {
       present++;
       const seen = new Set();
       for (const text of lines) {
-        const hit = items.find((it) => samePlan(it.text, text));
+        const hit = items.find((it) => sameItem(it.text, text));
         if (!hit) {
           items.push({
             text,
