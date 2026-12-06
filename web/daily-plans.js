@@ -399,3 +399,98 @@ export function sprintDone(days, roster) {
     };
   });
 }
+
+// ---- スプリントのまとめ（#339）----
+// スプリントレビューとレトロの材料。「やったこと」（sprintDone）に加えて、同じ期間の記録から
+// 「続いていること」「言ったのに出てこなくなったこと」「講評で言われたこと」を、AI を使わずに出す（毎回同じ結果、neurons を使わない）。
+// AI のまとめは、この材料を読んで短い文にするだけ（押したときに 1 回）。困りごとの欄はほとんど使われないので、
+// 繰り返しの検出は「今日やること」の持ち越しを主にする（#345 の調査）。
+
+/** 「続いていること」に出す回数（同じ項目を続けて言った記録の日の数）。2 回は翌日に続けるだけでもなるので 3 回から。 */
+export const SPRINT_LONG_COUNT = 3;
+/** 講評のメモの上限（面を埋めない）。 */
+export const SPRINT_TEACHER_MAX = 30;
+
+/**
+ * 期間の「今日やること」から、人ごとに続いている項目と、出てこなくなった項目を出す。
+ * continuing: 期間の最後の記入の「今日やること」の項目のうち、続けて SPRINT_LONG_COUNT 回以上言っているもの。
+ * dropped: ある日に言った項目で、その人の後の記入（今日やること・昨日やったこと）のどこにも触れられていないもの
+ *   （終わったとも続けるとも言わずに消えた項目）。その人の後の記入が無い項目（最後の記入の分）は出さない。
+ * 同じ項目かどうかは持ち越しと同じ（sameItem / touchesAny）。
+ * @param {Array<{date: string, entries: Record<string, {today?: string, yesterday?: string, absent?: boolean}>}>} days 期間の記録の日（順不同）
+ * @param {string[]} roster 並び順の名簿
+ */
+export function sprintThreads(days, roster) {
+  const ordered = [...days].sort((a, b) => a.date.localeCompare(b.date));
+  return roster.map((login) => {
+    const said = [];
+    for (const day of ordered) {
+      const e = day?.entries?.[login];
+      if (!e || e.absent) continue;
+      const today = planLines(e.today),
+        done = planLines(e.yesterday);
+      if (today.length || done.length)
+        said.push({ date: day.date, today, done });
+    }
+    const latest = [...said].reverse().find((s) => s.today.length);
+    const continuing = [];
+    if (latest) {
+      const at = said.indexOf(latest);
+      for (const text of latest.today.slice(0, PLAN_ITEMS_MAX)) {
+        let count = 1,
+          since = latest.date;
+        for (let i = at - 1; i >= 0; i--) {
+          if (!said[i].today.length) continue;
+          if (!said[i].today.some((l) => sameItem(text, l))) break;
+          count++;
+          since = said[i].date;
+        }
+        if (count >= SPRINT_LONG_COUNT)
+          continuing.push({ text, refs: planRefs(text), count, since });
+      }
+    }
+    const dropped = [];
+    said.forEach((s, i) => {
+      const after = said.slice(i + 1);
+      if (!after.length) return;
+      for (const text of s.today) {
+        if (
+          after.some(
+            (a) => touchesAny(text, a.today) || touchesAny(text, a.done),
+          )
+        )
+          continue;
+        if (dropped.some((d) => sameItem(d.text, text))) continue;
+        dropped.push({ text, refs: planRefs(text), date: s.date });
+      }
+    });
+    return {
+      login,
+      continuing,
+      dropped: dropped.slice(0, PLAN_ITEMS_MAX),
+      more: Math.max(0, dropped.length - PLAN_ITEMS_MAX),
+    };
+  });
+}
+
+/**
+ * 期間の講評のメモ（先生からの講評の番に置いたメモ）を日の順に。空の本文は除く。
+ * @param {Array<{date: string, memos?: {teacher?: Array<{text?: string}>}}>} days
+ */
+export function sprintTeacher(days) {
+  const out = [];
+  for (const day of [...days].sort((a, b) => a.date.localeCompare(b.date))) {
+    const items = (day?.memos?.teacher ?? [])
+      .map((m) => String(m?.text ?? "").trim())
+      .filter(Boolean);
+    if (items.length) out.push({ date: day.date, items });
+  }
+  let left = SPRINT_TEACHER_MAX;
+  return out
+    .map((d) => {
+      const items = d.items.slice(0, Math.max(0, left));
+      left -= items.length;
+      return { date: d.date, items };
+    })
+    .filter((d) => d.items.length);
+}

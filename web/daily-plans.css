@@ -239,3 +239,50 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* スプリントのまとめ（#339）。AI のまとめは面の上、講評は下。色は既存のトークンだけ。 */
+.plans-ai,
+.plans-teacher {
+  margin: 0 0 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  background: var(--soft);
+}
+.plans-teacher {
+  margin: 14px 0 0;
+  border-left-color: var(--line);
+}
+.plans-ai-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.plans-ai h3,
+.plans-teacher h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.plans-ai-part h3 {
+  margin: 10px 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.plans-ai .plans-note {
+  margin: 6px 0 0;
+}
+.plans-ai-error {
+  margin: 8px 0 0;
+  color: var(--status-red);
+  font-size: 14px;
+}
+.plans-teacher .plans-items {
+  margin-top: 6px;
+}
+.plans-thread {
+  margin-bottom: 6px;
+  font-size: 15px;
+}
