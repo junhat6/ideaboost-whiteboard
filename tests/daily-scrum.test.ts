@@ -4,8 +4,10 @@ import type { Ledger, LedgerValues } from "../worker/coordinator.ts";
 import {
   DailyScrumStore,
   FIELD_MAX,
+  LATER_DONE_MAX,
   MEMOS_PER_PHASE_MAX,
   RETENTION_DAYS,
+  laterCarry,
 } from "../worker/daily-scrum.ts";
 import { createWorker, dailyRoster } from "../worker/index.ts";
 import {
@@ -969,6 +971,220 @@ test("あとで話す: 「あとで」と言わない頼み方（実際の発表
     "動画を見て構成を考える",
   ])
     assert.equal(isLaterLine(line), false, line);
+});
+
+test("あとで話す（#340）: 「話した」は言った日に印を置き、付け外しは同じ要求をくり返しても同じ。印の無い項目は次の日に持ち越す", async () => {
+  const s = store();
+  const say = (date: string, login: string, today: string) =>
+    s.fetch(
+      post({
+        requestId: id(),
+        op: "entry",
+        date,
+        login,
+        rev: 0,
+        fields: { today },
+      }),
+    );
+  await say("2026-12-01", "alice", "LP を直す\nデザインをあとで相談したい");
+  await say("2026-12-01", "bob", "API の件をあとで共有します");
+  const mark = (body: object) =>
+    s.fetch(
+      post({
+        op: "later",
+        date: "2026-12-03",
+        from: "2026-12-01",
+        login: "alice",
+        text: "デザインをあとで相談したい",
+        done: true,
+        ...body,
+      }),
+    );
+  // 次の登校日に 2 件とも持ち越す（古い順）。
+  const before = await (await s.fetch(get("2026-12-03"))).json();
+  assert.deepEqual(before.laterCarry, [
+    {
+      from: "2026-12-01",
+      last: "2026-12-01",
+      login: "alice",
+      text: "デザインをあとで相談したい",
+    },
+    {
+      from: "2026-12-01",
+      last: "2026-12-01",
+      login: "bob",
+      text: "API の件をあとで共有します",
+    },
+  ]);
+  // 「話した」: 言った日の記録に印を置き、持ち越しから消える。同じ requestId は二重に適用しない。
+  const requestId = id();
+  const r1 = await (await mark({ requestId })).json();
+  assert.equal(r1.ok, true);
+  assert.equal(r1.from, "2026-12-01");
+  assert.deepEqual(
+    r1.laterDone.map((l: { login: string; text: string; by: string }) => [
+      l.login,
+      l.text,
+      l.by,
+    ]),
+    [["alice", "デザインをあとで相談したい", "member:alice"]],
+  );
+  assert.deepEqual(await (await mark({ requestId })).json(), {
+    ...r1,
+    alreadyProcessed: true,
+  });
+  // 別の要求で同じ印を付けても 1 つのまま（集合の操作）。
+  const r2 = await (await mark({ requestId: id() })).json();
+  assert.equal(r2.laterDone.length, 1);
+  const after = await (await s.fetch(get("2026-12-03"))).json();
+  assert.deepEqual(
+    after.laterCarry.map((c: { login: string }) => c.login),
+    ["bob"],
+  );
+  // 押し間違いは外せる。外すと持ち越しに戻る。
+  const r3 = await (await mark({ requestId: id(), done: false })).json();
+  assert.deepEqual(r3.laterDone, []);
+  assert.equal(
+    (await (await s.fetch(get("2026-12-03"))).json()).laterCarry.length,
+    2,
+  );
+  // 記録の無い日・名簿にいない人・開いている日より後の日・空の文は書かない。
+  const err = async (body: object) =>
+    (await (await mark({ requestId: id(), ...body })).json()).error;
+  assert.equal(await err({ from: "2026-11-30" }), "later_not_found");
+  // その日の保存済みの記入から拾った項目でなければ印を付けない（下書き・関係ない文）。外すのはいつでもできる。
+  assert.equal(await err({ text: "記入に無い文" }), "later_not_found");
+  assert.equal(
+    (
+      await (
+        await mark({ requestId: id(), text: "記入に無い文", done: false })
+      ).json()
+    ).ok,
+    true,
+  );
+  assert.equal(await err({ text: "あとで\n相談" }), "invalid_fields");
+  assert.equal(await err({ login: "carol" }), "invalid_member");
+  assert.equal(await err({ from: "2026-12-04" }), "invalid_date");
+  assert.equal(await err({ text: "  " }), "invalid_fields");
+  assert.equal(await err({ done: "yes" }), "invalid_fields");
+  assert.equal(
+    await err({ text: "あ".repeat(FIELD_MAX + 1) }),
+    "text_too_long",
+  );
+});
+
+test("あとで話す（#340）: 1 日の印は LATER_DONE_MAX まで", async () => {
+  const s = store();
+  await s.fetch(
+    post({
+      requestId: id(),
+      op: "entry",
+      date: "2026-12-03",
+      login: "alice",
+      rev: 0,
+      fields: {
+        today: Array.from(
+          { length: LATER_DONE_MAX + 1 },
+          (_, n) => `項目 ${n} をあとで相談したい`,
+        ).join("\n"),
+      },
+    }),
+  );
+  const mark = (n: number) =>
+    s.fetch(
+      post({
+        requestId: id(),
+        op: "later",
+        date: "2026-12-03",
+        from: "2026-12-03",
+        login: "alice",
+        text: `項目 ${n} をあとで相談したい`,
+        done: true,
+      }),
+    );
+  for (let n = 0; n < LATER_DONE_MAX; n++)
+    assert.equal((await mark(n)).status, 200);
+  const full = await mark(LATER_DONE_MAX);
+  assert.equal(full.status, 409);
+  assert.equal((await full.json()).error, "later_full");
+});
+
+test("あとで話す（#340）: 持ち越しは最初に言った日から数え、話した日より前の同じ項目は数えない。欠席・名簿外は除く", () => {
+  const day = (
+    date: string,
+    entries: Record<string, { today?: string; absent?: boolean }>,
+    laterDone: { login: string; text: string }[] = [],
+  ) => ({
+    date,
+    entries: Object.fromEntries(
+      Object.entries(entries).map(([login, e]) => [
+        login,
+        { rev: 1, today: e.today ?? "", absent: !!e.absent },
+      ]),
+    ),
+    memos: {},
+    laterDone: laterDone.map((l) => ({ ...l, by: "member:x", at: "t" })),
+  });
+  const A = "デザインをあとで相談したい";
+  const B = "API の件をあとで共有します";
+  const days = [
+    // 新しい順
+    day("2026-12-04", { alice: { today: A }, bob: { today: B } }),
+    day("2026-12-03", { alice: { today: A } }, [{ login: "alice", text: A }]),
+    day("2026-12-02", { alice: { today: A }, bob: { today: B } }),
+    day("2026-12-01", {
+      bob: { today: B },
+      carol: { today: "あとで相談したい" },
+    }),
+    day("2026-11-30", { bob: { today: "あとで相談したい", absent: true } }),
+  ];
+  assert.deepEqual(laterCarry(days as never, ["alice", "bob"]), [
+    // bob の B は一度も話していないので最初の日から。
+    // 印は一番新しく言った日（last）に置く。
+    { from: "2026-12-01", last: "2026-12-04", login: "bob", text: B },
+    // alice の A は 12/03 に話した。その後また言った 12/04 から数え直す。
+    { from: "2026-12-04", last: "2026-12-04", login: "alice", text: A },
+  ]);
+});
+
+test("あとで話す（#340）: 何日も続けて言った項目も、持ち越しの「話した」を 1 回押せば消える。タブを含む行も照らし合わせられる", async () => {
+  const s = store();
+  const A = "デザインを\tあとで相談したい";
+  for (const date of ["2026-12-01", "2026-12-02"])
+    await s.fetch(
+      post({
+        requestId: id(),
+        op: "entry",
+        date,
+        login: "alice",
+        rev: 0,
+        fields: { blockers: A },
+      }),
+    );
+  const carry = async () =>
+    (await (await s.fetch(get("2026-12-03"))).json()).laterCarry;
+  const [c] = await carry();
+  assert.deepEqual(c, {
+    from: "2026-12-01",
+    last: "2026-12-02",
+    login: "alice",
+    text: A,
+  });
+  const r = await (
+    await s.fetch(
+      post({
+        requestId: id(),
+        op: "later",
+        date: "2026-12-03",
+        from: c.last,
+        login: c.login,
+        text: c.text,
+        done: true,
+      }),
+    )
+  ).json();
+  assert.equal(r.ok, true);
+  assert.deepEqual(await carry(), []);
 });
 
 test("次へは欠席の人を飛ばし、端で止まる", () => {
