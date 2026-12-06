@@ -14,6 +14,7 @@ import {
   SPRINT_DONE_DAYS,
 } from "../web/daily-plans.js";
 import { parseSchoolCalendar } from "../web/daily-school-days.js";
+import { laterItems } from "../web/daily-phrases.js";
 
 type SchoolCalendar = NonNullable<ReturnType<typeof parseSchoolCalendar>>;
 
@@ -42,6 +43,14 @@ export interface DailyDay {
   memos: Record<MemoPhase, DailyMemo[]>;
   /** 人が消した AI の項目の本文。次の取り出しで同じものを作り直させないため（番ごと、新しい順に上限まで）。 */
   dropped?: Partial<Record<MemoPhase, string[]>>;
+  /** 「あとで話す」で話し終えた項目（#340）。この日の記入から拾った項目のうち、人が「話した」を押したもの。 */
+  laterDone?: LaterDone[];
+}
+export interface LaterDone {
+  login: string;
+  text: string;
+  by: string;
+  at: number;
 }
 export interface DailyMember {
   /** 画面に出す呼び名。空ならボードの名前か login。 */
@@ -79,6 +88,10 @@ export const ALIASES_MAX = 120;
 // 呼び名と合わせて 30 語に収まる 24 語にする。1 語 20 字は ElevenLabs のリアルタイムの keyterms の古い上限に合わせた。
 export const TERMS_MAX = 24;
 export const TERM_MAX = 20;
+/** 1 日あたりの「話した」の印の数（#340）。あとで話すは 1 日に数件なので余裕を持たせた上限。 */
+export const LATER_DONE_MAX = 50;
+/** 持ち越しを探す日数（記録のある日、#340）。2 Sprint（登校 12 日）ほど話せていない項目まで出す。 */
+export const LATER_CARRY_DAYS = 12;
 /** 人ごとの第一責任（担当・命題）。日をまたいで残る。 */
 export const DUTIES_MAX = 3;
 export const DUTY_MAX = 60;
@@ -194,6 +207,16 @@ type Op =
       terms?: string[];
     }
   | { op: "duties"; login: string; rev: number; duties: string[] }
+  | {
+      // 「あとで話す」の項目に「話した」を付ける・外す（#340）。date は画面で開いている日（知らせる先）、
+      // from は項目を言った日（印を置く日）。付け外しは集合の操作なので、同じ要求をくり返しても結果は同じ。
+      op: "later";
+      date: string;
+      from: string;
+      login: string;
+      text: string;
+      done: boolean;
+    }
   | { op: "clear"; date: string }
   | { op: "clear-undo"; date: string };
 
@@ -316,6 +339,24 @@ export function parseOp(data: unknown): Op | string {
       }
       return { op: "duties", login: d.login, rev: d.rev, duties };
     }
+    case "later": {
+      if (!validDate(d.from) || d.from > (d.date as string))
+        return "invalid_date";
+      if (typeof d.login !== "string" || !LOGIN.test(d.login))
+        return "invalid_member";
+      if (typeof d.done !== "boolean") return "invalid_fields";
+      const text = normalizeLine(d.text, FIELD_MAX);
+      if (text === null) return "text_too_long";
+      if (!text) return "invalid_fields";
+      return {
+        op: "later",
+        date: d.date as string,
+        from: d.from,
+        login: d.login,
+        text,
+        done: d.done,
+      };
+    }
     case "settings": {
       if (!validRev(d.rev, 0)) return "invalid_fields";
       if (
@@ -385,6 +426,51 @@ export function lastTeacher(days: DailyDay[]) {
       .filter((m) => m.text.trim())
       .map((m) => ({ id: m.id, text: m.text })),
   };
+}
+/**
+ * 前の記録の日に「あとで話す」に拾われ、まだ「話した」の付いていない項目（#340）。新しい順の日を受け、
+ * 同じ人の同じ文は最初に言った日（いちばん古い日）にまとめる。並びは古い日から。拾い方は画面と同じ laterItems。
+ * 関係する人（with）は呼び名が要るので画面で付ける。
+ */
+export function laterCarry(days: DailyDay[], roster: string[]) {
+  const seen = new Map<
+    string,
+    { from: string; login: string; text: string; closed: boolean }
+  >();
+  const members = roster.map((login) => ({ login, names: [] as string[] }));
+  for (const day of days) {
+    const done = new Set(
+      (day.laterDone ?? []).map((l) => l.login + "\n" + l.text),
+    );
+    for (const item of laterItems(members, day.entries) as {
+      login: string;
+      text: string;
+    }[]) {
+      const key = item.login + "\n" + item.text;
+      const prior = seen.get(key);
+      // 新しい日から見ていき、話し終えた日より古い同じ項目は数えない（その日に話し終えている）。
+      if (prior?.closed) continue;
+      if (done.has(key)) {
+        seen.set(key, {
+          ...(prior ?? item),
+          from: prior?.from ?? "",
+          closed: true,
+        });
+        continue;
+      }
+      // 話し終えていない間は、最初に言った日（いちばん古い日）を残す。
+      seen.set(key, {
+        login: item.login,
+        text: item.text,
+        from: day.date,
+        closed: false,
+      });
+    }
+  }
+  return [...seen.values()]
+    .filter((c) => c.from)
+    .map(({ from, login, text }) => ({ from, login, text }))
+    .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
 }
 const emptyDay = (date: string): DailyDay => ({
   date,
@@ -564,7 +650,7 @@ export class DailyScrumStore {
     const expired = date < addDays(jstDate(this.now()), -RETENTION_DAYS);
     const day = expired ? emptyDay(date) : await this.day(date);
     const history = expired
-      ? { promises: {}, carry: {}, lastTeacher: null }
+      ? { promises: {}, carry: {}, lastTeacher: null, laterCarry: [] }
       : await this.history(date, day, live, roster);
     return json({
       ok: true,
@@ -576,6 +662,7 @@ export class DailyScrumStore {
       promises: history.promises,
       carry: history.carry,
       lastTeacher: history.lastTeacher,
+      laterCarry: history.laterCarry,
       previous: prev
         ? {
             date: prev.date,
@@ -617,6 +704,7 @@ export class DailyScrumStore {
           .map(({ login, ...rest }) => [login, rest]),
       ),
       lastTeacher: lastTeacher(older),
+      laterCarry: laterCarry(older.slice(0, LATER_CARRY_DAYS), roster),
     };
   }
 
@@ -838,6 +926,29 @@ export class DailyScrumStore {
           };
         puts.push(["day:" + op.date, restored]);
         deletes.push("clear-backup");
+      }
+    } else if (op.op === "later") {
+      // 「話した」の印（#340）は、項目を言った日（from）に置く。持ち越しはその日の印を見て消える。
+      if (!roster.includes(op.login)) return fail("invalid_member");
+      if (op.from < addDays(today, -RETENTION_DAYS))
+        return fail("date_out_of_range");
+      if (!(await this.dates()).includes(op.from))
+        return fail("later_not_found", 404);
+      const day = await this.day(op.from);
+      const rest = (day.laterDone ?? []).filter(
+        (l) => !(l.login === op.login && l.text === op.text),
+      );
+      const next = op.done
+        ? [...rest, { login: op.login, text: op.text, by: user, at }]
+        : rest;
+      if (next.length > LATER_DONE_MAX) {
+        status = 409;
+        body = { ok: false, error: "later_full" };
+      } else {
+        if (next.length) day.laterDone = next;
+        else delete day.laterDone;
+        puts.push(["day:" + op.from, day]);
+        body = { ok: true, from: op.from, laterDone: next };
       }
     } else {
       if (op.op === "entry" && !roster.includes(op.login))

@@ -26,6 +26,7 @@ function server(
     shared = undefined as undefined | { day: unknown },
     defaultAliases = {} as Record<string, string>,
     sheetMembers = [] as { login: string; name: string }[],
+    laterCarry = [] as { from: string; login: string; text: string }[],
     onWrite = undefined as
       undefined | ((body: Record<string, unknown>, result: unknown) => void),
     ai = undefined as
@@ -190,6 +191,35 @@ function server(
       duties[body.login] = { duties: body.duties, rev: cur.rev + 1 };
       return route.fulfill({ json: { ok: true, duties: duties[body.login] } });
     }
+    if (body.op === "later") {
+      // 本物の DO と同じく、印は言った日（from）に置く。この試験では今日の日だけを持つので、前の日の印は持ち越しから外す。
+      if (body.from === day.date) {
+        const d = day as { laterDone?: object[] };
+        const rest = (
+          (d.laterDone ?? []) as { login: string; text: string }[]
+        ).filter((l) => !(l.login === body.login && l.text === body.text));
+        d.laterDone = body.done
+          ? [
+              ...rest,
+              { login: body.login, text: body.text, by: "member:alice", at: 1 },
+            ]
+          : rest;
+        return route.fulfill({
+          json: { ok: true, from: body.from, laterDone: d.laterDone },
+        });
+      }
+      laterCarry = laterCarry.filter(
+        (c) =>
+          !(
+            c.from === body.from &&
+            c.login === body.login &&
+            c.text === body.text
+          ),
+      );
+      return route.fulfill({
+        json: { ok: true, from: body.from, laterDone: [] },
+      });
+    }
     if (body.op === "settings") {
       settings = {
         rev: settings.rev + 1,
@@ -295,6 +325,7 @@ function server(
         features,
         defaultAliases,
         sheetMembers,
+        laterCarry,
       },
     });
   }
@@ -651,11 +682,97 @@ test("あとで話す: 発表の「あとで共有・相談したい」を講評
     .fill("発表資料を作る\nあとで構成を共有したい");
   await teacher.click();
   await expect(box.locator(".later-item")).toHaveCount(2);
-  await box.getByRole("button", { name: "alice" }).click();
+  await box.locator(".later-who", { hasText: "alice" }).click();
   await expect(page.locator('#phases [data-phase="alice"]')).toHaveAttribute(
     "aria-current",
     "step",
   );
+});
+
+test("あとで話す（#340）: 「話した」を押すまで次の登校日に持ち越し、押し間違いは戻せる。結果不明は自動で送り直さない", async ({
+  page,
+}) => {
+  const { posts, control } = server(page, {
+    entries: {
+      alice: {
+        yesterday: "",
+        today: "LP の文言を直す（あとで bob と相談したい）",
+        blockers: "",
+        absent: false,
+        rev: 1,
+        by: "x",
+        at: 1,
+      },
+    },
+    laterCarry: [
+      { from: "2026-12-02", login: "carol", text: "構成をあとで共有したい" },
+      // 今日も同じことを言っていれば今日の行だけを出す。
+      {
+        from: "2026-12-02",
+        login: "alice",
+        text: "LP の文言を直す（あとで bob と相談したい）",
+      },
+    ],
+  });
+  await page.goto("/daily");
+  const teacher = page.locator('#phases [data-phase="teacher"]');
+  await expect(teacher).toContainText("あとで 2");
+  await teacher.click();
+  const box = page.getByRole("region", { name: "あとで話す" });
+  const carry = box.locator(".later-carry");
+  await expect(box.locator(".later-item")).toHaveCount(2);
+  await expect(carry.locator(".later-item")).toHaveCount(1);
+  await expect(carry).toContainText("構成をあとで共有したい");
+  await expect(carry).toContainText("12/2 から · 2 日目");
+
+  // 今日の項目に「話した」: 行は消さずに印を付け、数から外す。
+  const mine = box.getByRole("button", { name: /LP の文言.*を話した/ });
+  await mine.click();
+  await expect(
+    box.getByRole("button", { name: /LP の文言.*をまだ話していないに戻す/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(posts.at(-1)).toMatchObject({
+    op: "later",
+    date: "2026-12-03",
+    from: "2026-12-03",
+    login: "alice",
+    text: "LP の文言を直す（あとで bob と相談したい）",
+    done: true,
+  });
+  await expect(teacher).toContainText("あとで 1");
+  await expect(box.locator(".later-count").first()).toContainText(
+    "まだ 1 件 · 話した 1 件",
+  );
+  // 押し間違いは戻せる。
+  await box
+    .getByRole("button", { name: /LP の文言.*をまだ話していないに戻す/ })
+    .click();
+  await expect(mine).toHaveAttribute("aria-pressed", "false");
+  await expect(teacher).toContainText("あとで 2");
+
+  // 結果が分からないときは送り直さず、読み直すよう伝える。
+  control.failNext = "unknown";
+  const carried = carry.getByRole("button", { name: /構成をあとで.*を話した/ });
+  await carried.click();
+  await expect(page.locator("#problem")).toContainText(
+    "保存できたか分かりません",
+  );
+  const sent = posts.length;
+  await page.waitForTimeout(800);
+  expect(posts.length).toBe(sent);
+  await expect(carry.locator(".later-item")).toHaveCount(1);
+
+  // 持ち越しの項目に「話した」: 言った日に印を置き、持ち越しから消える。
+  await carried.click();
+  expect(posts.at(-1)).toMatchObject({
+    op: "later",
+    date: "2026-12-03",
+    from: "2026-12-02",
+    login: "carol",
+    done: true,
+  });
+  await expect(box.locator(".later-carry")).toHaveCount(0);
+  await expect(teacher).toContainText("あとで 1");
 });
 
 test("音声と AI はキーが無ければ出さない。キーがあればボタンを出す", async ({

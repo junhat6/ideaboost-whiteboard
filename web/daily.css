@@ -1133,9 +1133,10 @@ kbd {
   padding: 0;
   list-style: none;
 }
+/* 3 列目は「話した」（#340）。話した行は消さずに muted で残し、押し間違いを戻せるようにする。 */
 .later-item {
   display: grid;
-  grid-template-columns: 8em 1fr;
+  grid-template-columns: 8em 1fr auto;
   gap: 4px 12px;
   align-items: baseline;
 }
@@ -1154,6 +1155,26 @@ kbd {
   grid-column: 2;
   color: var(--muted);
   font-size: 14px;
+}
+.later-done[aria-pressed="true"] {
+  border-color: var(--status-green);
+  color: var(--status-green);
+}
+.later-item.done .later-who,
+.later-item.done .later-text {
+  color: var(--muted);
+}
+.later-carry {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.later-carry-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 8px;
+  font-size: 16px;
 }
 .later-empty {
   margin: 0;
