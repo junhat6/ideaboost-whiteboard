@@ -53,6 +53,8 @@ export interface DailySettings {
   rev: number;
   order: string[];
   members: Record<string, DailyMember>;
+  // 聞き取り用の用語（#341）。チームの固有名詞・略語を音声認識の keyterms と AI の整えに渡す。無ければ省く。
+  terms?: string[];
 }
 interface RequestRecord {
   digest: string;
@@ -73,6 +75,10 @@ export const AI_MEMOS_MAX = 20;
 export const DROPPED_MAX = 30;
 export const NAME_MAX = 40;
 export const ALIASES_MAX = 120;
+// 用語の数と 1 語の長さ（#341）。教室のマイクの中継は語彙を 30 語で切る（worker/daily-live.ts）ので、6 人の 1 つ目の
+// 呼び名と合わせて 30 語に収まる 24 語にする。1 語 20 字は ElevenLabs のリアルタイムの keyterms の古い上限に合わせた。
+export const TERMS_MAX = 24;
+export const TERM_MAX = 20;
 /** 人ごとの第一責任（担当・命題）。日をまたいで残る。 */
 export const DUTIES_MAX = 3;
 export const DUTY_MAX = 60;
@@ -185,6 +191,7 @@ type Op =
       rev: number;
       order: string[];
       members: Record<string, DailyMember>;
+      terms?: string[];
     }
   | { op: "duties"; login: string; rev: number; duties: string[] }
   | { op: "clear"; date: string }
@@ -336,11 +343,24 @@ export function parseOp(data: unknown): Op | string {
           ...(aliases ? { aliases } : {}),
         };
       }
+      // 用語（#341）。送られなければ（用語を知らない古い画面からの保存）、今の用語を残す。
+      let terms: string[] | undefined;
+      if (d.terms !== undefined) {
+        if (!Array.isArray(d.terms) || d.terms.length > TERMS_MAX)
+          return "invalid_fields";
+        terms = [];
+        for (const raw of d.terms) {
+          const term = normalizeLine(raw, TERM_MAX);
+          if (term === null) return "text_too_long";
+          if (term && !terms.includes(term)) terms.push(term);
+        }
+      }
       return {
         op: "settings",
         rev: d.rev,
         order: d.order as string[],
         members,
+        ...(terms ? { terms } : {}),
       };
     }
   }
@@ -753,10 +773,12 @@ export class DailyScrumStore {
         status = 409;
         body = { ok: false, error: "daily_conflict", settings };
       } else {
+        const terms = op.terms ?? settings.terms ?? [];
         const next: DailySettings = {
           rev: settings.rev + 1,
           order: op.order,
           members: op.members,
+          ...(terms.length ? { terms } : {}),
         };
         puts.push(["settings", next]);
         body = { ok: true, settings: next };

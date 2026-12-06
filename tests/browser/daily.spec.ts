@@ -195,6 +195,7 @@ function server(
         rev: settings.rev + 1,
         order: body.order,
         members: body.members,
+        ...(body.terms?.length ? { terms: body.terms } : {}),
       };
       return route.fulfill({ json: { ok: true, settings } });
     }
@@ -1466,6 +1467,18 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
     "Alice Example さんの画面に合わせています",
   );
   await expect(viewer.locator("#stage-title")).toHaveText("Alice Example");
+  // 今日の音声入力を始めた進行役の画面だけ、時間も計り始める（#344）。見ている画面では計らない。
+  await expect(page.locator("#clock-toggle")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("#clock-note")).toHaveText(
+    "音声入力に合わせて計り始めました（枠 15 分）",
+  );
+  await expect(viewer.locator("#clock-toggle")).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
 
   // 字幕（聞こえている言葉）は、確定前の文字から流れる。
   const say = async (message_type: string, text: string) =>
@@ -1726,4 +1739,156 @@ test("今日の分をクリア: 確かめてから今日の全員の記入・欠
     "欠席",
   );
   expect(posts.at(-1)).toMatchObject({ op: "clear-undo", date: "2026-12-03" });
+});
+
+test("講評の番の「Discord 用にコピー」で、その日のまとめを Discord に貼れる形でコピーする（#338）", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  server(page, {
+    entries: {
+      alice: {
+        yesterday: "PR #12 を出した",
+        today: "発表資料\nあとで bob と相談したい",
+        blockers: "",
+        absent: false,
+        rev: 2,
+        by: "",
+        at: 0,
+      },
+      bob: {
+        yesterday: "",
+        today: "",
+        blockers: "",
+        absent: true,
+        rev: 1,
+        by: "",
+        at: 0,
+      },
+    },
+  });
+  await page.goto("/daily");
+  await page.locator("#memo-input").fill("発表は金曜");
+  await page.getByRole("button", { name: "追加" }).click();
+  await page.locator('#phases [data-phase="teacher"]').click();
+  // 全体の連絡の番には出さない（終わりの講評の番だけ）。
+  await page.locator("#memo-input").fill("結論から話す");
+  await page.getByRole("button", { name: "追加" }).click();
+  const copy = page.getByRole("button", { name: "Discord 用にコピー" });
+  await copy.click();
+  await expect(page.locator(".discord-status")).toHaveText(
+    "コピーしました。Discord に貼ってください。",
+  );
+  await expect(
+    page.getByRole("button", { name: "✓ コピー済み · もう一度" }),
+  ).toBeVisible();
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text).toBe(
+    [
+      "## 12/3（木） デイリー",
+      "**全体の連絡・共有事項**\n- 発表は金曜",
+      "**Alice Example**\n- 昨日\n  - PR #12 を出した\n- 今日\n  - 発表資料\n  - あとで bob と相談したい",
+      "**carol**\n- （記入なし）",
+      "**欠席**: bob",
+      "**あとで話す**\n- Alice Example: あとで bob と相談したい",
+      "**先生からの講評**\n- 結論から話す",
+      "-# AI が整えた内容です。名前や言葉の聞き違いがあるかもしれません。",
+    ].join("\n\n"),
+  );
+  // 中身が変わったら「コピー済み」を外す。
+  await page.locator("#memo-input").fill("資料は共有フォルダへ");
+  await page.getByRole("button", { name: "追加" }).click();
+  await expect(copy).toBeVisible();
+  await page.locator('#phases [data-phase="general"]').click();
+  await expect(page.locator(".discord-copy")).toHaveCount(0);
+});
+
+test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保存され、音声認識の語彙と AI の整えに渡り、上限を超えると保存しない", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  const { posts, aiCalls } = server(page, {
+    features: { ai: true, voice: true, github: false },
+    ai: (body) =>
+      body.mode === "tidy"
+        ? {
+            json: {
+              ok: true,
+              mode: "tidy",
+              result: {
+                yesterday: "テックユニットの打ち合わせ",
+                today: "",
+                blockers: "",
+              },
+            },
+          }
+        : undefined,
+  });
+  await page.goto("/daily");
+  await page.getByRole("button", { name: "並び・呼び名" }).click();
+  const terms = page.getByLabel("聞き取りの用語");
+  // 21 字の語は保存せず、理由を出して欄へ戻す。
+  await terms.fill("あ".repeat(21));
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#order-terms-error")).toContainText(
+    "20 字を超えています",
+  );
+  await expect(terms).toBeFocused();
+  expect(posts.filter((p) => p.op === "settings")).toHaveLength(0);
+
+  // 25 語は保存しない（教室のマイクの中継の 30 語に、6 人の呼び名と合わせて収まる 24 語まで）。
+  const words = [
+    "テックユニット",
+    "LP",
+    ...Array.from({ length: 22 }, (_, i) => `用語${i + 1}`),
+  ];
+  await terms.fill([...words, "多すぎる語"].join("\n"));
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#order-terms-error")).toHaveText(
+    "用語は 24 語までです（今 25 語）。",
+  );
+  expect(posts.filter((p) => p.op === "settings")).toHaveLength(0);
+
+  // 読点区切り・同じ語は 1 つにまとめる。
+  await terms.fill(words.join("\n") + "、テックユニット");
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#toast")).toHaveText(
+    "並び・呼び名・用語を保存しました。",
+  );
+  expect(posts.at(-1)).toMatchObject({ op: "settings", terms: words });
+  // 開き直すと保存した用語が入っている。
+  await page.getByRole("button", { name: "並び・呼び名" }).click();
+  await expect(terms).toHaveValue(words.join("\n"));
+  await page.getByRole("button", { name: "やめる" }).click();
+
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const url = await page.evaluate(
+    () => (window as unknown as Record<string, { url: string }>).__socket.url,
+  );
+  const keyterms = new URL(url).searchParams.getAll("keyterms");
+  // 24 語は呼び名と一緒に全部渡り、語彙は 50 語を超えない。
+  expect(keyterms).toEqual(expect.arrayContaining(words));
+  expect(keyterms.length).toBeLessThanOrEqual(50);
+  await sayer(page)(
+    "committed_transcript",
+    "昨日はテクニットの打ち合わせでした。",
+  );
+  await expect(page.locator("#f-yesterday")).toHaveValue(
+    "テックユニットの打ち合わせ",
+  );
+  expect(aiCalls.find((c) => c.mode === "tidy")).toMatchObject({
+    terms: words.join("\n"),
+  });
 });
