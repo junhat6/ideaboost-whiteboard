@@ -9,6 +9,7 @@ import {
   dailyRecord,
   parseTimer,
   roundView,
+  spokeMarks,
   timerView,
   withSpeaker,
 } from "./daily-timer.js";
@@ -72,8 +73,29 @@ function say(text) {
   note.hidden = !text;
 }
 
+// 左の進行の各人の行に「✓ 話した 1:42」を付ける（#337）。daily.js が描く行の属性だけを触り、行は作り直さない。
+// 属性は下の MutationObserver の対象外なので、付け直しで描き直しの輪にならない。計っていないときは外す。
+function markRail() {
+  const marks = timer
+    ? spokeMarks(
+        timer,
+        people().map((p) => p.value),
+      )
+    : new Map();
+  for (const row of document.querySelectorAll("#phases [data-phase]")) {
+    // CSS の attr() は自分の属性しか読めないので、印は名前の要素に持たせる。
+    const name = row.querySelector(".phase-name");
+    if (!name) continue;
+    const mark = marks.get(row.getAttribute("data-phase") || "") || "";
+    if ((name.getAttribute("data-spoke") || "") === mark) continue;
+    if (mark) name.setAttribute("data-spoke", mark);
+    else name.removeAttribute("data-spoke");
+  }
+}
+
 function paint() {
   const running = !!timer;
+  markRail();
   toggle.setAttribute("aria-pressed", String(running));
   toggle.textContent = running ? "止める" : "時間を計る";
   root.classList.toggle("running", running);
@@ -99,6 +121,7 @@ function paint() {
   $(".clock-total", display).textContent = view.total;
   const lap = $(".clock-lap", display);
   lap.hidden = !view.lap;
+  lap.classList.toggle("long", !!view.long);
   $(".clock-speaker", display).textContent = view.lap ? speaker : "";
   $(".clock-lap-time", display).textContent = view.lap || "";
   const roundLine = $(".clock-round", display);
@@ -198,7 +221,7 @@ document.addEventListener("keydown", (e) => {
   if (timer) void stop();
   else start();
 });
-// 人が変わったらすぐに数え直す（毎秒の更新を待たない）。
+// 人が変わったらすぐに数え直す（毎秒の更新を待たない）。描き直された行にも印を付け直す。
 new MutationObserver(() => timer && paint()).observe($("#phases"), {
   childList: true,
   subtree: true,
