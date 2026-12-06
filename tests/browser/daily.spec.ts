@@ -1466,6 +1466,18 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
     "Alice Example さんの画面に合わせています",
   );
   await expect(viewer.locator("#stage-title")).toHaveText("Alice Example");
+  // 今日の音声入力を始めた進行役の画面だけ、時間も計り始める（#344）。見ている画面では計らない。
+  await expect(page.locator("#clock-toggle")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("#clock-note")).toHaveText(
+    "音声入力に合わせて計り始めました（枠 15 分）",
+  );
+  await expect(viewer.locator("#clock-toggle")).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
 
   // 字幕（聞こえている言葉）は、確定前の文字から流れる。
   const say = async (message_type: string, text: string) =>
