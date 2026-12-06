@@ -30,6 +30,7 @@ import {
   schoolDaysUpTo,
   sprintOn,
 } from "./daily-school-days.js";
+import { discordDigest } from "./daily-discord.js";
 import {
   VOICE_MAX_MS,
   openMicrophone,
@@ -1915,6 +1916,103 @@ function memoStage(phase) {
     // 講評の番にも今日の全員を出す: 先生が一人ひとりの記入を見ながら講評でき、最後に話した人の行（いま終わった・
     // AI の整え）もそのまま見えて、管理簿へのコピーを講評の間に済ませられる。全体の連絡の番はまだ誰も話していないので出さない。
     phase === "teacher" ? todayTable() : null,
+    phase === "teacher" ? discordBox() : null,
+  );
+}
+
+// ---------- Discord 用のまとめ（#338） ----------
+// デイリーの終わり（講評の番）に、その日のまとめを Discord に貼れる文で 1 回でコピーする。チームは文字起こしと
+// AI の要約を手で Discord に貼っていたため。発表中の人の操作は増やさない（押すのは講評の後の進行役か記録係）。
+// 中身は保存済みの記入（書いている途中なら手元の下書き）と、全体の連絡・講評のメモ、あとで話す。AI は呼ばない。
+// AI が整えている人がいる間は押せない（Granola の Send to Slack と同じく、整え終わる前の内容を貼らせない）。
+// 2000 字を超えたら、押すたびに続きを 1 通ずつコピーする。自動投稿（Webhook）はしない。
+const discordCopied = { key: "", next: 0 };
+function discordParts() {
+  const absent = absentSet();
+  const members = state.roster.map((login) => {
+    const e = entryOf(login) || {};
+    const d = state.drafts.get(state.date + "|" + login);
+    return {
+      name: memberName(login),
+      absent: absent.has(login),
+      ...{ yesterday: e.yesterday, today: e.today, blockers: e.blockers },
+      ...(d ? d.fields : {}),
+    };
+  });
+  const memos = (phase) => (state.day?.memos?.[phase] || []).map((m) => m.text);
+  return discordDigest({
+    date: state.date,
+    weekday: weekday(state.date),
+    general: memos("general"),
+    members,
+    later: laterList().map((l) => ({
+      name: memberName(l.login),
+      text: l.text,
+    })),
+    teacher: memos("teacher"),
+  });
+}
+function discordBox() {
+  if (!state.day) return null;
+  const busy = phaseKeys().filter(
+    (key) => state.tidy.get(state.date + "|" + key)?.running,
+  );
+  const parts = discordParts();
+  const key = state.date + "|" + parts.join("\u0000");
+  // 中身が変わったら 1 通目からやり直す。
+  if (discordCopied.key !== key) {
+    discordCopied.key = key;
+    discordCopied.next = 0;
+  }
+  const n = discordCopied.next,
+    total = parts.length,
+    done = n >= total;
+  const label = done
+    ? "✓ コピー済み · もう一度"
+    : total > 1
+      ? n
+        ? `続きをコピー（${n + 1}/${total}）`
+        : `Discord 用にコピー（1/${total}）`
+      : "Discord 用にコピー";
+  const status = el(
+    "p",
+    { class: "discord-status", role: "status" },
+    busy.length
+      ? `AI が整えています（${busy.map(phaseTitle).join("・")}）。整え終わったらコピーできます。`
+      : done
+        ? total > 1
+          ? `${total} 通に分けてコピーしました。順に貼ってください。`
+          : "コピーしました。Discord に貼ってください。"
+        : total > 1
+          ? `2000 字を超えるので ${total} 通に分けます。押すたびに 1 通ずつコピーします。`
+          : "全体の連絡・各人の昨日 / 今日・あとで話す・講評を、Discord に貼れる形でコピーします。",
+  );
+  return el(
+    "section",
+    { class: "discord-copy", "aria-labelledby": "discord-copy-title" },
+    el("h3", { id: "discord-copy-title" }, "終わったら Discord へ"),
+    el(
+      "button",
+      {
+        type: "button",
+        class: done ? "" : "primary",
+        disabled: busy.length > 0,
+        onclick: async () => {
+          const i = done ? 0 : n;
+          try {
+            await navigator.clipboard.writeText(parts[i]);
+          } catch {
+            return toast(
+              "コピーできませんでした。ブラウザのクリップボードの許可を確かめてください。",
+            );
+          }
+          discordCopied.next = i + 1;
+          render();
+        },
+      },
+      label,
+    ),
+    status,
   );
 }
 // 「あとで話す」（#287）: 今日の記入のうち「あとで共有・相談したい」と言ったことを、講評の前にまとめて出す。
