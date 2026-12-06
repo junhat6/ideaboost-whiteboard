@@ -2767,6 +2767,7 @@ async function runTidy(key, login, force) {
     body: {
       mode: "tidy",
       name: memberName(login),
+      terms: teamTerms().join("\n"),
       transcript: lines.join("\n").slice(-TIDY_TRANSCRIPT_MAX),
       plan: state.previous?.plans?.[login] || "",
       activity: activityText(login).slice(0, 2000),
@@ -2891,6 +2892,7 @@ async function runMemoTidy(key, phase, force) {
     body: {
       mode: "memo",
       phase,
+      terms: teamTerms().join("\n"),
       transcript: lines.join("\n").slice(-TIDY_TRANSCRIPT_MAX),
       current: humans
         .map((m) => m.text.replace(/\s+/g, " "))
@@ -3162,16 +3164,25 @@ async function startVoice() {
   });
 }
 // 呼び名を語彙として渡し、「〇〇が話します」を聞き取りやすくする（名前は文字起こしと同じ送り先にだけ渡る）。
-function voiceKeyterms() {
-  const terms = [];
+// チームの用語（#341）も渡す。各人の 1 つ目の呼び名 → 用語 → 残りの呼び名の順に並べ、上限（自分のマイクは 50 語、
+// 教室のマイクの中継は 30 語）で後ろから切る。用語は 24 語までなので、6 人なら中継でも用語は削られず、削られるのは
+// 2 つ目以降の呼び名になる（番は手で送るので、名前の聞き分けより固有名詞を優先する）。
+function voiceKeyterms(limit = VOICE_TERMS_MAX) {
+  const first = [],
+    rest = [];
   for (const login of state.roster)
-    for (const n of callNames({
+    callNames({
       name: memberName(login),
       aliases: state.settings.members?.[login]?.aliases,
-    }).slice(0, 3))
-      terms.push(n);
-  return terms;
+    })
+      .slice(0, 3)
+      .forEach((n, i) => (i ? rest : first).push(n));
+  return [...new Set([...first, ...teamTerms(), ...rest])].slice(0, limit);
 }
+// ElevenLabs のリアルタイムの keyterms は 50 語までの版がある（超えると接続が拒まれうる）。
+const VOICE_TERMS_MAX = 50;
+const teamTerms = () =>
+  Array.isArray(state.settings.terms) ? state.settings.terms : [];
 function voiceStarted(text) {
   voice.startedAt = Date.now();
   const button = $("#voice-toggle");
@@ -3630,7 +3641,7 @@ function claimHost() {
     tab: live.tab,
     // 教室のマイクで聞き取るときは、その回の印と語彙を添える（名乗り直しでも同じ印で続ける）。
     ...(voice.remote
-      ? { listen: voice.session, terms: voiceKeyterms().slice(0, 30) }
+      ? { listen: voice.session, terms: voiceKeyterms(30) }
       : {}),
   });
 }
@@ -3782,6 +3793,8 @@ function openOrder() {
     name: state.settings.members?.[login]?.name || "",
     aliases: state.settings.members?.[login]?.aliases || "",
   }));
+  $("#order-terms").value = (state.settings.terms || []).join("\n");
+  termsError("");
   $("#order-form").hidden = false;
   $("#edit-order").setAttribute("aria-pressed", "true");
   renderOrder();
@@ -3847,8 +3860,36 @@ function moveOrder(i, delta) {
     `#order-list li:nth-child(${i + delta + 1}) button[aria-label$="${delta < 0 ? "上へ" : "下へ"}"]`,
   )?.focus();
 }
+// 聞き取りの用語（#341）: 1 行 1 語（読点・カンマでも区切れる）。同じ語は 1 つにし、上限は DO と同じ。
+const TERMS_MAX = 24,
+  TERM_MAX = 20;
+function parseTerms(text) {
+  const out = [];
+  for (const raw of String(text || "").split(/[\n、,，]/)) {
+    const t = raw.trim();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+function termsError(text) {
+  const p = $("#order-terms-error");
+  p.textContent = text;
+  p.hidden = !text;
+}
 async function saveOrder(e) {
   e.preventDefault();
+  const terms = parseTerms($("#order-terms").value);
+  const long = terms.find((t) => [...t].length > TERM_MAX);
+  if (terms.length > TERMS_MAX || long) {
+    termsError(
+      long
+        ? `「${long}」が ${TERM_MAX} 字を超えています。短い言い方にしてください。`
+        : `用語は ${TERMS_MAX} 語までです（今 ${terms.length} 語）。`,
+    );
+    $("#order-terms").focus();
+    return;
+  }
+  termsError("");
   const members = Object.fromEntries(
     orderDraft.map((m) => [
       m.login,
@@ -3863,6 +3904,7 @@ async function saveOrder(e) {
       rev: state.settings.rev,
       order: orderDraft.map((m) => m.login),
       members,
+      terms,
     },
   });
   if (r.ok) {
@@ -3870,7 +3912,7 @@ async function saveOrder(e) {
     state.roster = orderDraft.map((m) => m.login);
     closeOrder();
     render();
-    toast("並びと呼び名を保存しました。");
+    toast("並び・呼び名・用語を保存しました。");
   } else if (r.data.error === "daily_conflict") {
     state.settings = r.data.settings;
     toast(

@@ -389,6 +389,32 @@ kbd {
   background: var(--surface);
   font-size: 14px;
 }
+/* 聞き取りの用語（#341）。並び・呼び名と同じ欄の下に置き、発表中に見る所には出さない。 */
+.terms-label {
+  display: block;
+  margin-top: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.order-form .terms-input {
+  width: 100%;
+  padding: 6px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  resize: vertical;
+}
+.terms-error {
+  margin: 4px 0 0;
+  color: var(--error);
+  font-size: 13px;
+}
+.terms-error[hidden] {
+  display: none;
+}
 .order-actions {
   display: flex;
   gap: 8px;

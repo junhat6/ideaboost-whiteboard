@@ -536,6 +536,49 @@ test("並び・呼び名は名簿の人だけ、rev で競合を検出する", a
   );
 });
 
+test("聞き取りの用語（#341）は並び・呼び名と一緒に保存し、送られなければ残し、上限と長さを守る", async () => {
+  const s = store();
+  const save = async (rev: number, extra: Record<string, unknown>) =>
+    s.fetch(
+      post({
+        requestId: id(),
+        op: "settings",
+        rev,
+        order: ["alice"],
+        members: {},
+        ...extra,
+      }),
+    );
+  const ok = await (
+    await save(0, { terms: [" テックユニット ", "テックユニット", "", "LP"] })
+  ).json();
+  // 前後の空白を落とし、同じ語と空の行は 1 つにまとめる。
+  assert.deepEqual(ok.settings.terms, ["テックユニット", "LP"]);
+  // 用語を知らない古い画面からの保存（terms なし）では消さない。
+  const kept = await (await save(1, {})).json();
+  assert.deepEqual(kept.settings.terms, ["テックユニット", "LP"]);
+  assert.deepEqual((await (await s.fetch(get())).json()).settings.terms, [
+    "テックユニット",
+    "LP",
+  ]);
+  // 空の配列で消せる（消した後は terms を持たない）。
+  const cleared = await (await save(2, { terms: [] })).json();
+  assert.equal(cleared.settings.terms, undefined);
+  const many = Array.from({ length: 25 }, (_, i) => `語${i}`);
+  assert.equal(
+    (await (await save(3, { terms: many })).json()).error,
+    "invalid_fields",
+  );
+  assert.equal(
+    (await (await save(3, { terms: ["あ".repeat(21)] })).json()).error,
+    "text_too_long",
+  );
+  assert.equal(
+    (await (await save(3, { terms: "LP" })).json()).error,
+    "invalid_fields",
+  );
+});
+
 test("AI・音声の 1 日の回数の上限は日ごとに数え直す", async () => {
   const s = store();
   assert.equal(await s.reserve("ai", "2026-12-03", 2), true);

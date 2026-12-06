@@ -140,6 +140,19 @@
             で発表の順を入れ替えます。別名（読点区切り）は、音声認識が名前を聞き取りやすくするのに使います。
           </p>
           <ol id="order-list"></ol>
+          <label class="terms-label" for="order-terms">聞き取りの用語</label>
+          <p id="order-terms-hint" class="hint">
+            サービス名・会社名・略語など、聞き違えやすいチームの言葉を 1 行に 1
+            語（24 語・1 語 20 字まで）。音声認識と AI
+            の整えの手がかりにします。メンバーの名前は要りません。
+          </p>
+          <textarea
+            id="order-terms"
+            class="terms-input"
+            rows="4"
+            aria-describedby="order-terms-hint order-terms-error"
+          ></textarea>
+          <p id="order-terms-error" class="terms-error" role="alert" hidden></p>
           <div class="order-actions">
             <button type="submit" class="primary">保存</button>
             <button type="button" id="order-cancel">やめる</button>

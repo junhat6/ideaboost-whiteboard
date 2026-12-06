@@ -431,13 +431,25 @@ export const MEMO_RULES = {
     "- 取り出すものが無ければ空の配列にします。",
   ],
 };
+// 聞き取り用の用語（#341）。音声認識が聞き違えやすいチームの固有名詞の正しい表記を、整えの手がかりにする。
+// 機械的な置換はせず、聞き違いと判断できるときだけ AI がこの表記に直す（Granola の用語と同じく、認識の手がかりに留める）。
+export const TERMS_RULE =
+  "- <terms> はチームでよく使う固有名詞・略語の正しい表記（1 行 1 語）です。文字起こしにこれと音が近い語があり、聞き違いと判断できるときは、この表記に直します。音が近いだけで別の意味の語は直しません。<terms> の語を、言っていない所に足しません。";
+const termsBlock = (d, block) =>
+  block("terms", String(d.terms ?? "").slice(0, 1000));
+
 function memoPrompt(d, block) {
   const phase = d.phase === "teacher" ? "teacher" : "general";
   return [
+    termsBlock(d, block),
     block("current", d.current),
     block("dropped", d.dropped),
     block("transcript", d.transcript),
-    [...MEMO_RULES[phase], ...MEMO_RULES.common].join("\n"),
+    [
+      ...MEMO_RULES[phase],
+      ...MEMO_RULES.common,
+      ...(d.terms ? [TERMS_RULE] : []),
+    ].join("\n"),
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -456,9 +468,10 @@ function tidyPrompt(d, block) {
     `<member>${cut(d.name ?? "", 40)}</member>`,
     block("plan", d.plan),
     block("activity", d.activity),
+    termsBlock(d, block),
     block("current", current),
     block("transcript", d.transcript),
-    TIDY_RULES,
+    TIDY_RULES + (d.terms ? "\n" + TERMS_RULE : ""),
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -707,6 +720,7 @@ export function createDailyHandler({
       "blockers",
       "current",
       "dropped",
+      "terms",
     ];
     if (mode === "memo" && d.phase !== "general" && d.phase !== "teacher")
       throw new DailyError(400, "invalid_phase");

@@ -195,6 +195,7 @@ function server(
         rev: settings.rev + 1,
         order: body.order,
         members: body.members,
+        ...(body.terms?.length ? { terms: body.terms } : {}),
       };
       return route.fulfill({ json: { ok: true, settings } });
     }
@@ -1801,4 +1802,93 @@ test("講評の番の「Discord 用にコピー」で、その日のまとめを
   await expect(copy).toBeVisible();
   await page.locator('#phases [data-phase="general"]').click();
   await expect(page.locator(".discord-copy")).toHaveCount(0);
+});
+
+test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保存され、音声認識の語彙と AI の整えに渡り、上限を超えると保存しない", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  const { posts, aiCalls } = server(page, {
+    features: { ai: true, voice: true, github: false },
+    ai: (body) =>
+      body.mode === "tidy"
+        ? {
+            json: {
+              ok: true,
+              mode: "tidy",
+              result: {
+                yesterday: "テックユニットの打ち合わせ",
+                today: "",
+                blockers: "",
+              },
+            },
+          }
+        : undefined,
+  });
+  await page.goto("/daily");
+  await page.getByRole("button", { name: "並び・呼び名" }).click();
+  const terms = page.getByLabel("聞き取りの用語");
+  // 21 字の語は保存せず、理由を出して欄へ戻す。
+  await terms.fill("あ".repeat(21));
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#order-terms-error")).toContainText(
+    "20 字を超えています",
+  );
+  await expect(terms).toBeFocused();
+  expect(posts.filter((p) => p.op === "settings")).toHaveLength(0);
+
+  // 25 語は保存しない（教室のマイクの中継の 30 語に、6 人の呼び名と合わせて収まる 24 語まで）。
+  const words = [
+    "テックユニット",
+    "LP",
+    ...Array.from({ length: 22 }, (_, i) => `用語${i + 1}`),
+  ];
+  await terms.fill([...words, "多すぎる語"].join("\n"));
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#order-terms-error")).toHaveText(
+    "用語は 24 語までです（今 25 語）。",
+  );
+  expect(posts.filter((p) => p.op === "settings")).toHaveLength(0);
+
+  // 読点区切り・同じ語は 1 つにまとめる。
+  await terms.fill(words.join("\n") + "、テックユニット");
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#toast")).toHaveText(
+    "並び・呼び名・用語を保存しました。",
+  );
+  expect(posts.at(-1)).toMatchObject({ op: "settings", terms: words });
+  // 開き直すと保存した用語が入っている。
+  await page.getByRole("button", { name: "並び・呼び名" }).click();
+  await expect(terms).toHaveValue(words.join("\n"));
+  await page.getByRole("button", { name: "やめる" }).click();
+
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const url = await page.evaluate(
+    () => (window as unknown as Record<string, { url: string }>).__socket.url,
+  );
+  const keyterms = new URL(url).searchParams.getAll("keyterms");
+  // 24 語は呼び名と一緒に全部渡り、語彙は 50 語を超えない。
+  expect(keyterms).toEqual(expect.arrayContaining(words));
+  expect(keyterms.length).toBeLessThanOrEqual(50);
+  await sayer(page)(
+    "committed_transcript",
+    "昨日はテクニットの打ち合わせでした。",
+  );
+  await expect(page.locator("#f-yesterday")).toHaveValue(
+    "テックユニットの打ち合わせ",
+  );
+  expect(aiCalls.find((c) => c.mode === "tidy")).toMatchObject({
+    terms: words.join("\n"),
+  });
 });
