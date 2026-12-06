@@ -345,9 +345,10 @@ export function parseOp(data: unknown): Op | string {
       if (typeof d.login !== "string" || !LOGIN.test(d.login))
         return "invalid_member";
       if (typeof d.done !== "boolean") return "invalid_fields";
-      const text = normalizeLine(d.text, FIELD_MAX);
+      // 記入と同じ整え方にする（タブを残す）。印は拾った行と文字どおりに照らし合わせるため。
+      const text = normalizeMultiline(d.text, FIELD_MAX);
       if (text === null) return "text_too_long";
-      if (!text) return "invalid_fields";
+      if (!text || text.includes("\n")) return "invalid_fields";
       return {
         op: "later",
         date: d.date as string,
@@ -433,9 +434,11 @@ export function lastTeacher(days: DailyDay[]) {
  * 関係する人（with）は呼び名が要るので画面で付ける。
  */
 export function laterCarry(days: DailyDay[], roster: string[]) {
+  // from: 最初に言った日（「M/D から」の表示用）。last: まだ閉じていない、いちばん新しく言った日（「話した」の印を置く日）。
+  // 印はその日以前の同じ項目をまとめて閉じるので、何日も続けて言った項目も 1 回押せば消える。
   const seen = new Map<
     string,
-    { from: string; login: string; text: string; closed: boolean }
+    { from: string; last: string; login: string; text: string; closed: boolean }
   >();
   const members = roster.map((login) => ({ login, names: [] as string[] }));
   for (const day of days) {
@@ -452,24 +455,27 @@ export function laterCarry(days: DailyDay[], roster: string[]) {
       if (prior?.closed) continue;
       if (done.has(key)) {
         seen.set(key, {
-          ...(prior ?? item),
+          login: item.login,
+          text: item.text,
           from: prior?.from ?? "",
+          last: prior?.last ?? "",
           closed: true,
         });
         continue;
       }
-      // 話し終えていない間は、最初に言った日（いちばん古い日）を残す。
+      // 話し終えていない間は、最初に言った日（いちばん古い日）を from に残す。
       seen.set(key, {
         login: item.login,
         text: item.text,
         from: day.date,
+        last: prior?.last ?? day.date,
         closed: false,
       });
     }
   }
   return [...seen.values()]
     .filter((c) => c.from)
-    .map(({ from, login, text }) => ({ from, login, text }))
+    .map(({ from, last, login, text }) => ({ from, last, login, text }))
     .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
 }
 const emptyDay = (date: string): DailyDay => ({
@@ -935,6 +941,17 @@ export class DailyScrumStore {
       if (!(await this.dates()).includes(op.from))
         return fail("later_not_found", 404);
       const day = await this.day(op.from);
+      // 印を付けるのは、その日の保存済みの記入から拾った項目だけ（下書きや関係ない文で枠を使わせない）。外すのはいつでも。
+      if (
+        op.done &&
+        !(
+          laterItems(
+            roster.map((login) => ({ login, names: [] })),
+            day.entries,
+          ) as { login: string; text: string }[]
+        ).some((it) => it.login === op.login && it.text === op.text)
+      )
+        return fail("later_not_found", 404);
       const rest = (day.laterDone ?? []).filter(
         (l) => !(l.login === op.login && l.text === op.text),
       );

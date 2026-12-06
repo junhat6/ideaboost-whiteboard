@@ -2131,8 +2131,12 @@ function teacherNote(login) {
 const laterDoneOn = (day) =>
   new Set((day?.laterDone || []).map((l) => l.login + "\n" + l.text));
 const laterBusy = new Set();
-async function markLater(from, it, done) {
-  const key = from + "|" + it.login + "\n" + it.text;
+// このタブで「話した」を押した持ち越しの項目（開いている日ごと）。読み直すと持ち越しから消えるが、
+// 押し間違いを戻せるよう、この画面では「✓ 話した」の行として残す。
+const laterClosed = new Map();
+const laterKey = (it) => it.login + "\n" + it.text;
+async function markLater(at, it, done) {
+  const key = at + "|" + laterKey(it);
   if (laterBusy.has(key) || otherHost()) return;
   laterBusy.add(key);
   render();
@@ -2143,7 +2147,7 @@ async function markLater(from, it, done) {
       requestId: requestId(),
       op: "later",
       date,
-      from,
+      from: at,
       login: it.login,
       text: it.text,
       done,
@@ -2152,12 +2156,34 @@ async function markLater(from, it, done) {
   laterBusy.delete(key);
   if (r.ok) {
     if (state.date === date) {
-      if (from === date && state.day) state.day.laterDone = r.data.laterDone;
-      else if (done)
-        state.laterCarry = state.laterCarry.filter(
-          (c) =>
-            !(c.from === from && c.login === it.login && c.text === it.text),
+      if (at === date && state.day) {
+        // 応答の一覧で置き換えず、この 1 件だけを反映する（続けて押した応答が逆順に届いても戻らない）。
+        const rest = (state.day.laterDone || []).filter(
+          (l) => laterKey(l) !== laterKey(it),
         );
+        state.day.laterDone = done
+          ? [...rest, { login: it.login, text: it.text }]
+          : rest;
+      } else {
+        const closed = laterClosed.get(date) || new Map();
+        if (done)
+          closed.set(laterKey(it), {
+            from: it.from,
+            last: at,
+            login: it.login,
+            text: it.text,
+          });
+        else closed.delete(laterKey(it));
+        laterClosed.set(date, closed);
+        if (
+          !done &&
+          !state.laterCarry.some((c) => laterKey(c) === laterKey(it))
+        )
+          state.laterCarry = [
+            ...state.laterCarry,
+            { from: it.from, last: at, login: it.login, text: it.text },
+          ];
+      }
     }
     render();
   } else {
@@ -2166,31 +2192,46 @@ async function markLater(from, it, done) {
     problem(message(r.data.error || "service_unavailable"), !!r.data.ambiguous);
   }
 }
-// 前回からの持ち越し: 前の記録の日に拾われ、まだ「話した」の付いていない項目。今日も同じことを言っていれば
-// 今日の行だけを出す。何日目かは、言った日から開いている日までの記録の日の数。
 // 左のバーの講評の行の「あとで n」: 今日のまだ話していない項目と持ち越しの数。
 function laterOpenCount() {
   const done = laterDoneOn(state.day);
   return (
-    laterList().filter((it) => !done.has(it.login + "\n" + it.text)).length +
-    laterCarried().length
+    laterList().filter((it) => !done.has(laterKey(it))).length +
+    laterCarried().filter((c) => !c.done).length
   );
 }
+// 保存済みの記入から拾った今日の項目（「話した」を押せるのはこれだけ。下書きの文は保存されてから）。
+function laterSaved() {
+  if (!state.day) return new Set();
+  const entries = {};
+  for (const login of state.roster) entries[login] = entryOf(login) || {};
+  return new Set(laterItems(callMembers(), entries).map(laterKey));
+}
+// 前回からの持ち越し: 前の記録の日に拾われ、まだ「話した」の付いていない項目。今日も同じことを言っていれば
+// 今日の行だけを出す。何日目かは、最初に言った日から開いている日までの記録の日の数。
+// 印は、まだ閉じていない一番新しく言った日（last）に置く（その日以前の同じ項目がまとめて閉じる）。
 function laterCarried() {
-  const today = new Set(laterList().map((it) => it.login + "\n" + it.text));
+  const today = new Set(laterList().map(laterKey));
   const members = callMembers();
-  return (state.laterCarry || [])
+  const closed = laterClosed.get(state.date) || new Map();
+  const open = (state.laterCarry || []).filter((c) => !closed.has(laterKey(c)));
+  return [
+    ...open.map((c) => ({ ...c, done: false })),
+    ...[...closed.values()].map((c) => ({ ...c, done: true })),
+  ]
     .filter((c) => c.from < state.date && state.roster.includes(c.login))
-    .filter((c) => !today.has(c.login + "\n" + c.text))
+    .filter((c) => !today.has(laterKey(c)))
+    .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
     .map((c) => ({
       ...c,
+      last: c.last || c.from,
       with: mentioned(c.text, members).filter((l) => l !== c.login),
       days: (state.dates || []).filter((d) => d > c.from && d <= state.date)
         .length,
     }));
 }
-function laterRow(it, from, done, extra) {
-  const busy = laterBusy.has(from + "|" + it.login + "\n" + it.text);
+function laterRow(it, from, done, extra, unsaved = false) {
+  const busy = laterBusy.has(from + "|" + laterKey(it));
   const viewer = otherHost();
   return el(
     "li",
@@ -2212,8 +2253,12 @@ function laterRow(it, from, done, extra) {
         class: "small later-done",
         "aria-pressed": String(done),
         "aria-label": `${memberName(it.login)}の「${it.text}」を${done ? "まだ話していないに戻す" : "話した"}`,
-        disabled: busy || viewer,
-        title: viewer ? "進行役の画面で押してください" : null,
+        disabled: busy || viewer || unsaved,
+        title: viewer
+          ? "進行役の画面で押してください"
+          : unsaved
+            ? "記入が保存されてから押せます"
+            : null,
         onclick: () => markLater(from, it, !done),
       },
       busy ? "保存中…" : done ? "✓ 話した" : "話した",
@@ -2238,7 +2283,10 @@ function laterBox() {
   const items = laterList();
   const done = laterDoneOn(state.day);
   const carried = laterCarried();
-  const open = items.filter((it) => !done.has(it.login + "\n" + it.text));
+  const saved = laterSaved();
+  const open = items.filter((it) => !done.has(laterKey(it)));
+  const carryOpen = carried.filter((c) => !c.done).length;
+  const said = items.length - open.length + carried.length - carryOpen;
   return el(
     "section",
     { class: "later-box", "aria-labelledby": "later-title" },
@@ -2250,10 +2298,8 @@ function laterBox() {
         "span",
         { class: "later-count" },
         items.length || carried.length
-          ? `まだ ${open.length + carried.length} 件` +
-              (items.length - open.length
-                ? ` · 話した ${items.length - open.length} 件`
-                : "")
+          ? `まだ ${open.length + carryOpen} 件` +
+              (said ? ` · 話した ${said} 件` : "")
           : "",
       ),
     ),
@@ -2262,7 +2308,13 @@ function laterBox() {
           "ul",
           { class: "later-items" },
           ...items.map((it) =>
-            laterRow(it, state.date, done.has(it.login + "\n" + it.text)),
+            laterRow(
+              it,
+              state.date,
+              done.has(laterKey(it)),
+              "",
+              !saved.has(laterKey(it)),
+            ),
           ),
         )
       : el(
@@ -2278,7 +2330,7 @@ function laterBox() {
             "h3",
             { class: "later-carry-title" },
             "前回からの持ち越し",
-            el("span", { class: "later-count" }, `${carried.length} 件`),
+            el("span", { class: "later-count" }, `${carryOpen} 件`),
           ),
           el(
             "ul",
@@ -2286,8 +2338,8 @@ function laterBox() {
             ...carried.map((c) =>
               laterRow(
                 c,
-                c.from,
-                false,
+                c.last,
+                c.done,
                 `${shortDate(c.from)} から · ${c.days + 1} 日目`,
               ),
             ),

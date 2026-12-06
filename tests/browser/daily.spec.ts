@@ -705,7 +705,12 @@ test("あとで話す（#340）: 「話した」を押すまで次の登校日�
       },
     },
     laterCarry: [
-      { from: "2026-12-02", login: "carol", text: "構成をあとで共有したい" },
+      {
+        from: "2026-12-01",
+        last: "2026-12-02",
+        login: "carol",
+        text: "構成をあとで共有したい",
+      },
       // 今日も同じことを言っていれば今日の行だけを出す。
       {
         from: "2026-12-02",
@@ -723,7 +728,7 @@ test("あとで話す（#340）: 「話した」を押すまで次の登校日�
   await expect(box.locator(".later-item")).toHaveCount(2);
   await expect(carry.locator(".later-item")).toHaveCount(1);
   await expect(carry).toContainText("構成をあとで共有したい");
-  await expect(carry).toContainText("12/2 から · 2 日目");
+  await expect(carry).toContainText("12/1 から · 3 日目");
 
   // 今日の項目に「話した」: 行は消さずに印を付け、数から外す。
   const mine = box.getByRole("button", { name: /LP の文言.*を話した/ });
@@ -762,7 +767,8 @@ test("あとで話す（#340）: 「話した」を押すまで次の登校日�
   expect(posts.length).toBe(sent);
   await expect(carry.locator(".later-item")).toHaveCount(1);
 
-  // 持ち越しの項目に「話した」: 言った日に印を置き、持ち越しから消える。
+  // 持ち越しの項目に「話した」: 一番新しく言った日に印を置く（それより前の同じ項目もまとめて閉じる）。
+  // 読み直すと持ち越しから消えるが、この画面では押し間違いを戻せるよう「✓ 話した」で残す。
   await carried.click();
   expect(posts.at(-1)).toMatchObject({
     op: "later",
@@ -771,8 +777,29 @@ test("あとで話す（#340）: 「話した」を押すまで次の登校日�
     login: "carol",
     done: true,
   });
-  await expect(box.locator(".later-carry")).toHaveCount(0);
   await expect(teacher).toContainText("あとで 1");
+  const undo = carry.getByRole("button", {
+    name: /構成をあとで.*をまだ話していないに戻す/,
+  });
+  await expect(undo).toHaveAttribute("aria-pressed", "true");
+  await undo.click();
+  expect(posts.at(-1)).toMatchObject({ from: "2026-12-02", done: false });
+  await expect(carried).toHaveAttribute("aria-pressed", "false");
+  await expect(teacher).toContainText("あとで 2");
+
+  // 保存されていない下書きの「あとで」は、保存されるまで押せない。
+  await page.locator('#phases [data-phase="bob"]').click();
+  await page.route("**/api/daily", (route) =>
+    route.request().method() === "POST" &&
+    route.request().postDataJSON().op === "entry"
+      ? new Promise(() => {})
+      : route.fallback(),
+  );
+  await page.getByLabel("今日やること").fill("資料をあとで共有したい");
+  await teacher.click();
+  await expect(
+    box.getByRole("button", { name: /資料をあとで共有したい.*を話した/ }),
+  ).toBeDisabled();
 });
 
 test("音声と AI はキーが無ければ出さない。キーがあればボタンを出す", async ({
