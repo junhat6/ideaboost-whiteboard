@@ -14,6 +14,7 @@
 .clock-lap[hidden],
 .clock-round[hidden],
 .clock-note[hidden],
+.clock-lap:not(.long) .clock-lap-long,
 .daily-clock:not(.over) .clock-over,
 .daily-clock.over .clock-limit {
   display: none;
@@ -68,6 +69,16 @@
 .clock-lap-time {
   font-size: 20px;
 }
+/* 1 人の番が目安の 2 分を超えたら（#337）、番の経過を status-yellow にして「目安 2分」の文言を添える。
+   赤（15 分の超過）より弱くし、責める色にしない。音・自動の番送りはしない。 */
+.clock-lap.long .clock-lap-time,
+.clock-lap-long {
+  color: var(--status-yellow);
+}
+.clock-lap-long {
+  font-size: 12px;
+  font-weight: 600;
+}
 .clock-round {
   flex: 1 1 100%;
   min-width: 0;
@@ -91,4 +102,16 @@
   margin: 0;
   color: var(--muted);
   font-size: 13px;
+}
+/* 左の進行で話し終えた人の行（#337）。login の行の代わりに「✓ 話した 1:42」を status-green で出し、行の高さを変えない。
+   Jira のスタンドアップの緑のチェックと同じく、誰がもう話したかを左の並びだけで読めるようにする。計っている間だけ。 */
+.phase-name[data-spoke] .login {
+  display: none;
+}
+.phase-name[data-spoke]::after {
+  content: attr(data-spoke);
+  color: var(--status-green);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }

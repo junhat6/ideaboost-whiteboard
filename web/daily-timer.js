@@ -9,6 +9,9 @@ export const DAILY_LIMIT_MS = 15 * 60 * 1000;
 // この時間以上話していれば「話した」に数える（#145）。A を連打して通り過ぎた人は数えない。
 export const SPOKEN_MIN_MS = 10 * 1000;
 const MAX_AGE_MS = 12 * 3600 * 1000;
+// 1 人の番の目安（#337）。15 分の枠を全体の連絡・6 人・講評で分けたおおよそで、Jira のスタンドアップの 1 人 2 分と同じ。
+// 超えたら番の経過の色と文言を変えるだけで、音は鳴らさず、番も自動では送らない（番の切り替えは人が手で行う）。
+export const TURN_TARGET_MS = 2 * 60 * 1000;
 
 /** @typedef {{start: number, speaker: string, speakerStart: number, spoken: Record<string, number>}} Timer */
 
@@ -95,6 +98,23 @@ export function roundView(timer, people) {
 }
 
 /**
+ * 左の進行に付ける「話した」の印（#337）。話し終えた人（SPOKEN_MIN_MS 以上）にだけ、話した時間の合計を添える。
+ * 今話している人には付けない（経過は時計の側に出る）。
+ * @param {Timer} timer
+ * @param {string[]} logins
+ * @returns {Map<string, string>}
+ */
+export function spokeMarks(timer, logins) {
+  const marks = new Map();
+  for (const login of logins) {
+    const ms = timer.spoken[login] || 0;
+    if (login !== timer.speaker && ms >= SPOKEN_MIN_MS)
+      marks.set(login, `✓ 話した ${clockText(ms)}`);
+  }
+  return marks;
+}
+
+/**
  * @param {Timer} timer
  * @param {number} now
  * @param {string} speakerName 読み上げ用の名前（「全員」のときは使わない）
@@ -103,14 +123,19 @@ export function timerView(timer, now, speakerName = "") {
   const elapsed = Math.max(0, now - timer.start),
     over = elapsed >= DAILY_LIMIT_MS,
     total = clockText(elapsed),
-    lap = timer.speaker ? clockText(now - timer.speakerStart) : null;
+    lapMs = timer.speaker ? Math.max(0, now - timer.speakerStart) : null,
+    lap = lapMs === null ? null : clockText(lapMs),
+    long = lapMs !== null && lapMs >= TURN_TARGET_MS;
   const label =
     `デイリーの経過 ${total}` +
     (over
       ? `（15分を ${clockText(elapsed - DAILY_LIMIT_MS)} 超過）`
       : "（枠 15分）") +
-    (lap ? `、${speakerName || timer.speaker} ${lap}` : "");
-  return { total, over, lap, label };
+    (lap
+      ? `、${speakerName || timer.speaker} ${lap}` +
+        (long ? "（目安の 2分を超えました）" : "")
+      : "");
+  return { total, over, lap, long, label };
 }
 
 // 止めたときに残す記録（#156）。1 分未満は押し間違いとして残さない（null）。名前は入れず、数だけ。

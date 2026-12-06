@@ -90,14 +90,22 @@ test("再読み込みで話していた人を選び直して続け、15 分を�
       JSON.stringify({
         start: Date.now() - 16 * 60 * 1000,
         speaker: "bob",
-        speakerStart: Date.now() - 30 * 1000,
+        speakerStart: Date.now() - 150 * 1000,
         spoken: { alice: 20_000 },
       }),
     ),
   );
   await page.reload();
   await expect(current(page)).toHaveAttribute("data-phase", "bob");
-  await expect(clock(page).locator(".clock-lap-time")).toHaveText(/^0:3\d$/);
+  await expect(clock(page).locator(".clock-lap-time")).toHaveText(/^2:3\d$/);
+  // 1 人の目安（2 分）を超えたら文言を添える（#337）。番は自動で送らない。
+  await expect(clock(page).locator(".clock-lap-long")).toHaveText("目安 2分");
+  await expect(current(page)).toHaveAttribute("data-phase", "bob");
+  // 話し終えた人の行にだけ「話した」の印（#337）。今話している bob・まだの carol には付けない。
+  await expect(
+    page.locator('#phases [data-phase="alice"] .phase-name'),
+  ).toHaveAttribute("data-spoke", "✓ 話した 0:20");
+  await expect(page.locator("#phases [data-spoke]")).toHaveCount(1);
   await expect(clock(page)).toHaveClass(/over/);
   await expect(clock(page).locator(".clock-over")).toHaveText("超過");
   await expect(page.locator("#clock-display")).toHaveAttribute(
@@ -111,6 +119,8 @@ test("再読み込みで話していた人を選び直して続け、15 分を�
 
   await page.locator("#clock-toggle").click();
   await expect(page.locator("#clock-display")).toBeHidden();
+  // 止めたら印を外す（計っている間だけの表示）。
+  await expect(page.locator("#phases [data-spoke]")).toHaveCount(0);
   await expect(page.locator("#clock-note")).toHaveText(
     /^16:\d\d で終了（話した 2\/3 人）。Sprint の記録に残しました$/,
   );
