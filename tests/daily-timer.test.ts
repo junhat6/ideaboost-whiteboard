@@ -5,6 +5,7 @@ import {
   clockText,
   parseTimer,
   roundView,
+  spokeMarks,
   timerView,
   withSpeaker,
 } from "../web/daily-timer.js";
@@ -126,4 +127,26 @@ test("話した記録は壊れた値・経過より長い値だけ捨て、再�
     parseTimer({ start, speaker: "", spoken: [1] }, now)?.spoken,
     {},
   );
+});
+
+test("1 人の番が目安の 2 分を超えたら long にし、話し終えた人だけに「話した」の印を付ける（#337）", () => {
+  let timer = withSpeaker(
+    { start, speaker: "", speakerStart: start, spoken: {} },
+    "alice",
+    start,
+  );
+  assert.equal(timerView(timer, start + 2 * min - 1000).long, false);
+  const long = timerView(timer, start + 2 * min, "アリス");
+  assert.equal(long.long, true);
+  assert.match(long.label, /アリス 2:00（目安の 2分を超えました）$/);
+  // 全体の連絡（番の人なし）では目安を当てない。
+  assert.equal(
+    timerView(withSpeaker(timer, "", start + 3 * min), start + 9 * min).long,
+    false,
+  );
+  timer = withSpeaker(timer, "bob", start + 102_000);
+  timer = withSpeaker(timer, "carol", start + 102_000 + 9000);
+  const marks = spokeMarks(timer, ["alice", "bob", "carol"]);
+  // bob は 9 秒で通り過ぎただけ、carol は今話している。
+  assert.deepEqual([...marks], [["alice", "✓ 話した 1:42"]]);
 });
