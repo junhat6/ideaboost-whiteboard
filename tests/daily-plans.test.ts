@@ -16,6 +16,10 @@ import {
   PROMISE_OVERDUE_DAYS,
   sprintDone,
   SPRINT_DONE_MAX,
+  sprintTeacher,
+  sprintThreads,
+  SPRINT_LONG_COUNT,
+  SPRINT_TEACHER_MAX,
 } from "../web/daily-plans.js";
 
 // みんなのやること（#288 の一部）: 人ごとの最後の「今日やること」と、続けて言っている回数。
@@ -233,7 +237,8 @@ test("番で付いた印と翌日の持ち越しが食い違わない: まだ触
   const plan =
     "企業に連絡する\n台本を書く（金曜まで）\n#41 レビュー対応\n会場を探す";
   const entry = {
-    yesterday: "企業に連絡した（3 社にメール、1 社から返信）\n#41 指摘を直して出した",
+    yesterday:
+      "企業に連絡した（3 社にメール、1 社から返信）\n#41 指摘を直して出した",
     today: "台本を書く（残り半分）",
   };
   const marks = Object.fromEntries(
@@ -579,6 +584,121 @@ test("view=done は Sprint の開始日の翌日から基準日までの記録�
     "?view=plans&from=2026-11-30",
     "?from=2026-11-30",
     "?view=done&from=2026-11-30&from=2026-11-29&date=2026-12-02",
+  ])
+    assert.equal((await s.fetch(read(q))).status, 400, q);
+});
+
+// スプリントのまとめ（#339）: AI を使わずに出す材料。
+test("Sprint の続いていること: 最後の記入の予定のうち SPRINT_LONG_COUNT 回以上続けて言ったもの。出てこなくなったこと: 後の記入のどこにも無い予定", () => {
+  const e = (today: string, yesterday = "", absent = false) => ({
+    today,
+    yesterday,
+    absent,
+  });
+  const days = [
+    {
+      date: "2026-12-01",
+      entries: {
+        alice: e("#12 ログインを直す\n会場を探す\n資料を作る"),
+        bob: e("API の設計"),
+      },
+    },
+    {
+      date: "2026-12-02",
+      entries: {
+        alice: e("#12 ログインを直す（残り半分）\n資料を作る"),
+        bob: e("", "", true),
+      },
+    },
+    // 記録の日の順は問わない。
+    {
+      date: "2026-12-04",
+      entries: { alice: e("#12 ログインを直す", "資料を作った") },
+    },
+    { date: "2026-12-03", entries: { alice: e("#12 のテストを書く") } },
+  ];
+  const [alice, bob] = sprintThreads(days, ["alice", "bob"]);
+  assert.equal(SPRINT_LONG_COUNT, 3);
+  // #12 は 12/1〜12/4 の 4 回（言い方の違い・括弧の補足は同じ項目）。
+  assert.deepEqual(alice.continuing, [
+    { text: "#12 ログインを直す", refs: [12], count: 4, since: "2026-12-01" },
+  ]);
+  // 「会場を探す」は 12/1 に言った後どこにも出てこない。「資料を作る」は 12/4 の昨日やったことに出てくる。
+  assert.deepEqual(
+    alice.dropped.map((d: { text: string; date: string }) => [d.text, d.date]),
+    [["会場を探す", "2026-12-01"]],
+  );
+  // bob は 12/1 の後に記入が無い（欠席）ので、出てこなくなったとは言わない。
+  assert.deepEqual(bob, { login: "bob", continuing: [], dropped: [], more: 0 });
+});
+
+test("Sprint の講評: 講評のメモを日の順に、空を除き SPRINT_TEACHER_MAX 件まで", () => {
+  const memo = (text: string) => ({ id: "m", text, rev: 1, by: "x", at: 1 });
+  const got = sprintTeacher([
+    {
+      date: "2026-12-02",
+      memos: { teacher: [memo("見積もりを先に"), memo("  ")] },
+    },
+    {
+      date: "2026-12-01",
+      memos: { teacher: [memo("PR を小さく")], general: [memo("連絡")] },
+    },
+    { date: "2026-12-03", memos: {} },
+  ]);
+  assert.deepEqual(got, [
+    { date: "2026-12-01", items: ["PR を小さく"] },
+    { date: "2026-12-02", items: ["見積もりを先に"] },
+  ]);
+  const many = sprintTeacher([
+    {
+      date: "2026-12-01",
+      memos: {
+        teacher: Array.from({ length: 40 }, (_, i) => memo("講評 " + i)),
+      },
+    },
+  ]);
+  assert.equal(many[0].items.length, SPRINT_TEACHER_MAX);
+});
+
+test("view=done は Sprint の最終日（last）までの今日やること・講評から threads と teacher を返す。last の誤りは断る", async () => {
+  const s = new DailyScrumStore(
+    new MemoryLedger(),
+    () => "m_test00000001",
+    () => NOW,
+  );
+  await write(s, "2026-11-30", "bob", { today: "会場を探す" });
+  await write(s, "2026-12-01", "bob", {
+    today: "資料を作る",
+    yesterday: "会議の準備",
+  });
+  // 最終日の次の登校日: 「昨日やったこと」だけを読み、「今日やること」は次の Sprint の分。
+  await write(s, "2026-12-02", "bob", {
+    today: "次の Sprint の予定",
+    yesterday: "資料を作った",
+  });
+  const body = await (
+    await s.fetch(
+      read("?view=done&from=2026-11-30&date=2026-12-02&last=2026-12-01"),
+    )
+  ).json();
+  assert.equal(body.last, "2026-12-01");
+  assert.deepEqual(body.dates, ["2026-12-01", "2026-12-02"]);
+  const bob = body.threads.find((t: { login: string }) => t.login === "bob");
+  // 会場を探す は 12/1 の記入のどこにも無い。資料を作る は最終日の予定（後の記入が Sprint の中に無い）なので出さない。
+  assert.deepEqual(
+    bob.dropped.map((d: { text: string }) => d.text),
+    ["会場を探す"],
+  );
+  assert.equal(
+    JSON.stringify(body.threads).includes("次の Sprint の予定"),
+    false,
+  );
+  assert.deepEqual(body.teacher, []);
+  for (const q of [
+    "?view=done&from=2026-11-30&date=2026-12-02&last=2026-11-29",
+    "?view=done&from=2026-11-30&date=2026-12-02&last=2026-12-03",
+    "?view=done&from=2026-11-30&date=2026-12-02&last=x",
+    "?view=plans&last=2026-12-01",
   ])
     assert.equal((await s.fetch(read(q))).status, 400, q);
 });

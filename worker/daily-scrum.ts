@@ -11,6 +11,8 @@ import {
   duePromises,
   PLANS_LOOKBACK,
   sprintDone,
+  sprintTeacher,
+  sprintThreads,
   SPRINT_DONE_DAYS,
 } from "../web/daily-plans.js";
 import { parseSchoolCalendar } from "../web/daily-school-days.js";
@@ -617,10 +619,14 @@ export class DailyScrumStore {
     const date = url.searchParams.get("date") ?? jstDate(this.now());
     const view = url.searchParams.get("view");
     const from = url.searchParams.get("from");
+    // last: スプリントの最終日（#339）。「今日やること」と講評はこの日まで（date はその次の登校日まで「昨日やったこと」を読む）。
+    const last = url.searchParams.get("last") ?? date;
     if (
       keys.some(
         (k) =>
-          k !== "date" && k !== "view" && !(k === "from" && view === "done"),
+          k !== "date" &&
+          k !== "view" &&
+          !((k === "from" || k === "last") && view === "done"),
       ) ||
       new Set(keys).size !== keys.length ||
       (view !== null && view !== "plans" && view !== "done") ||
@@ -629,7 +635,10 @@ export class DailyScrumStore {
         (from === null ||
           !validDate(from) ||
           from >= date ||
-          addDays(from, SPRINT_DONE_DAYS) < date))
+          addDays(from, SPRINT_DONE_DAYS) < date ||
+          !validDate(last) ||
+          last < from ||
+          last > date))
     )
       return fail("invalid_query");
     const [settings, dates] = await Promise.all([
@@ -639,7 +648,7 @@ export class DailyScrumStore {
     const live = this.liveDates(dates);
     if (view === "plans") return this.plans(date, live, roster, settings);
     if (view === "done")
-      return this.done(from as string, date, live, roster, settings);
+      return this.done(from as string, date, last, live, roster, settings);
     // 前日のつながり: この日より前で、誰かが「今日やること」を言った最後の日（メモだけ・全員欠席の日は飛ばす）。
     let prev: DailyDay | null = null;
     for (const d of [...live]
@@ -758,23 +767,33 @@ export class DailyScrumStore {
   private async done(
     from: string,
     date: string,
+    last: string,
     live: string[],
     roster: string[],
     settings: DailySettings,
   ) {
     const order = orderedRoster(roster, settings.order);
-    const inRange = live.filter((d) => d > from && d <= date);
-    const days = await Promise.all(inRange.map((d) => this.day(d)));
+    const read = live.filter((d) => d >= from && d <= date);
+    const all = await Promise.all(read.map((d) => this.day(d)));
+    const inRange = read.filter((d) => d > from);
+    // スプリントの中の日（初日から最終日まで）: 続いていること・出てこなくなったこと・講評（#339）。
+    const within = all.filter((d) => d.date <= last);
     return json({
       ok: true,
       view: "done",
       from,
       date,
+      last,
       today: jstDate(this.now()),
       roster: order,
       settings,
       dates: inRange,
-      done: sprintDone(days, order),
+      done: sprintDone(
+        all.filter((d) => d.date > from),
+        order,
+      ),
+      threads: sprintThreads(within, order),
+      teacher: sprintTeacher(within),
     });
   }
 

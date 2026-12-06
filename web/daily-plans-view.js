@@ -24,7 +24,8 @@ let peopleLoaded = false,
   epoch = 0,
   shown = "",
   watch = 0,
-  mode = "plans";
+  mode = "plans",
+  shownDone = "";
 const TITLES = { plans: "みんなのやること", done: "この Sprint でやったこと" };
 
 const shortDate = (date) => {
@@ -260,6 +261,8 @@ async function currentSprint() {
   return {
     sprint: s,
     start: jstDay(s.startAt),
+    // 最終日（endAt の前の日）。「今日やること」と講評はこの日まで（#339）。
+    last: s.endAt === null ? null : shiftDate(jstDay(s.endAt), -1),
     // endAt は排他的な終わり。その日の「昨日やったこと」は最終日の仕事なので含める。
     end: s.endAt === null ? null : jstDay(s.endAt),
   };
@@ -284,6 +287,7 @@ async function calendarSprint(base) {
   return {
     sprint: { title: s.name },
     start: s.first,
+    last: s.last,
     // 最終日の仕事は次の登校日の「昨日やったこと」に出るので、そこまで含める。
     end: nearSchoolDay(cal, s.last, 1) ?? s.last,
   };
@@ -307,7 +311,254 @@ function doneMarkdown(data, sprint) {
     if (p.more) out.push(`- ほか ${p.more} 項目`);
     out.push("");
   }
+  const threads = data.threads || [];
+  const cont = threads.flatMap((t) =>
+    t.continuing.map(
+      (it) =>
+        `- ${nameOf(t.login, data)}: ${it.text}（${shortDate(it.since)} から ${it.count} 回）`,
+    ),
+  );
+  if (cont.length) out.push("## 続いていること", "", ...cont, "");
+  const gone = threads.flatMap((t) =>
+    t.dropped.map(
+      (it) =>
+        `- ${nameOf(t.login, data)}: ${it.text}（${shortDate(it.date)} に言った後、出てこない）`,
+    ),
+  );
+  if (gone.length)
+    out.push("## 言ったのに出てこなくなったこと", "", ...gone, "");
+  const teacher = (data.teacher || []).flatMap((d) =>
+    d.items.map((t) => `- ${shortDate(d.date)}: ${t}`),
+  );
+  if (teacher.length) out.push("## 講評で言われたこと", "", ...teacher, "");
   return out.join("\n").trimEnd() + "\n";
+}
+
+// ---- スプリントのまとめ（#339）----
+// 期間の記録から AI を使わずに出した材料（上の Markdown と同じ）を、押したときに 1 回だけ AI に読ませ、
+// レビューとレトロの冒頭で読む短いまとめにする。結果は保存せず、この画面を開いている間だけ覚える
+// （同じ期間で開き直しても AI を呼び直さない。1 日の上限を守るため）。失敗しても面は置き換えず、理由と「作り直す」だけを出す。
+const AI_TITLES = [
+  ["overview", "概要"],
+  ["highlights", "進んだこと"],
+  ["concerns", "続いている・止まって見えること"],
+  ["retro", "レトロで話すこと"],
+];
+const AI_ERRORS = {
+  ai_not_configured: "AI はまだ有効になっていません（管理者の設定待ち）。",
+  ai_daily_limit: "今日の AI の回数の上限に達しました。明日また使えます。",
+  ai_busy: "AI が混み合っています。少し待ってから作り直してください。",
+  ai_incomplete: "AI の結果を受け取れませんでした。作り直してください。",
+  ai_failed: "AI のまとめに失敗しました。作り直してください。",
+  ai_budget_unavailable:
+    "AI の利用量を確かめられませんでした。少し待ってから作り直してください。",
+  entry_required: "まとめる記録がまだありません。",
+  input_too_long: "記録が長すぎてまとめられません。",
+  rate_limited: "続けて操作しすぎです。少し待ってください。",
+};
+const SPRINT_MATERIAL_MAX = 16000;
+const summaries = new Map(); // 期間（from|date）→ { state: "busy"|"ok"|"error", result?, error? }
+
+function sprintMaterial(data, sprint) {
+  const text = doneMarkdown(data, sprint);
+  return [...text].length > SPRINT_MATERIAL_MAX
+    ? [...text].slice(0, SPRINT_MATERIAL_MAX).join("")
+    : text;
+}
+
+function summaryMarkdown(result) {
+  const out = ["## AI のまとめ", ""];
+  for (const [key, title] of AI_TITLES) {
+    const items = result?.[key] || [];
+    if (!items.length) continue;
+    out.push(`### ${title}`, ...items.map((t) => `- ${t}`), "");
+  }
+  return out.join("\n");
+}
+
+async function summarize(key, data, sprint) {
+  if (summaries.get(key)?.state === "busy") return;
+  summaries.set(key, { state: "busy" });
+  renderDone(data, sprint);
+  let entry;
+  try {
+    const r = await fetch("api/daily/ai", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        mode: "sprint",
+        name: sprint.title,
+        material: sprintMaterial(data, sprint),
+      }),
+    });
+    const body = await r.json().catch(() => null);
+    entry =
+      r.ok && body?.ok === true && body.result
+        ? { state: "ok", result: body.result }
+        : { state: "error", error: body?.error || "ai_failed" };
+  } catch {
+    entry = { state: "error", error: "ai_failed" };
+  }
+  summaries.set(key, entry);
+  // 待っている間に別の期間・別の面へ移っていれば描き直さない（覚えておき、戻ったときに出す）。
+  if (mode === "done" && !panel.hidden && shownDone === key)
+    renderDone(data, sprint);
+}
+
+function summaryBox(data, sprint) {
+  if (!data.features?.ai) return null;
+  const key = `${data.from}|${data.date}`;
+  const got = summaries.get(key);
+  const button = (label) => {
+    const b = node(
+      "button",
+      { type: "button", class: "plans-copy", disabled: got?.state === "busy" },
+      label,
+    );
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      summarize(key, data, sprint);
+    });
+    return b;
+  };
+  const body =
+    got?.state === "ok"
+      ? AI_TITLES.filter(([k]) => got.result?.[k]?.length).map(([k, title]) =>
+          node(
+            "div",
+            { class: "plans-ai-part" },
+            node("h3", {}, title),
+            node(
+              "ul",
+              { class: "plans-items" },
+              ...got.result[k].map((t) =>
+                node(
+                  "li",
+                  {},
+                  node("span", { class: "plans-text" }, ...lineWithRefs(t)),
+                ),
+              ),
+            ),
+          ),
+        )
+      : got?.state === "error"
+        ? [
+            node(
+              "p",
+              { class: "plans-ai-error", role: "alert" },
+              AI_ERRORS[got.error] ||
+                `うまくいきませんでした（${got.error}）。`,
+            ),
+          ]
+        : [];
+  return node(
+    "section",
+    { class: "plans-ai", "aria-labelledby": "plans-ai-title" },
+    node(
+      "div",
+      { class: "plans-ai-head" },
+      node("h3", { id: "plans-ai-title" }, "AI のまとめ（レビュー・レトロ用）"),
+      got?.state === "busy"
+        ? node(
+            "span",
+            { class: "plans-copied", role: "status" },
+            "まとめています…",
+          )
+        : button(got ? "作り直す" : "AI でまとめる"),
+    ),
+    ...body,
+    got
+      ? null
+      : node(
+          "p",
+          { class: "plans-note" },
+          "下の「やったこと」「続いていること」「出てこなくなったこと」「講評」を AI に読ませ、短いまとめにします。押したときに 1 回だけ AI を使います（デイリーの AI の 1 日の上限の中）。",
+        ),
+  );
+}
+
+// 人ごとの「続いていること」と「出てこなくなったこと」（#339）。AI を使わず、持ち越しと同じ照らし合わせ。
+function threadsOf(data, login) {
+  const t = (data.threads || []).find((x) => x.login === login);
+  if (!t || (!t.continuing.length && !t.dropped.length)) return null;
+  return node(
+    "div",
+    { class: "plans-dropped" },
+    t.continuing.length
+      ? node("p", { class: "plans-dropped-head" }, "続いていること")
+      : null,
+    t.continuing.length
+      ? node(
+          "ul",
+          { class: "plans-items plans-thread" },
+          ...t.continuing.map((it) =>
+            node(
+              "li",
+              {},
+              node("span", { class: "plans-text" }, ...lineWithRefs(it.text)),
+              node(
+                "span",
+                { class: "plans-count" },
+                `${shortDate(it.since)} から ${it.count} 回`,
+              ),
+            ),
+          ),
+        )
+      : null,
+    t.dropped.length
+      ? node(
+          "p",
+          {
+            class: "plans-dropped-head",
+            title:
+              "「今日やること」で言った後、その人の後の記入の「今日やること」にも「昨日やったこと」にも見つからなかった項目です（言い方と #番号の照らし合わせ）。終わったのに言わなかっただけのこともあります。",
+          },
+          "言ったのに出てこなくなったこと",
+        )
+      : null,
+    t.dropped.length
+      ? node(
+          "ul",
+          { class: "plans-dropped-items" },
+          ...t.dropped.map((it) =>
+            node(
+              "li",
+              {},
+              node("span", { class: "plans-text" }, ...lineWithRefs(it.text)),
+              node("span", { class: "plans-day" }, shortDate(it.date)),
+            ),
+          ),
+          t.more
+            ? node("li", { class: "plans-more" }, `ほか ${t.more} 項目`)
+            : null,
+        )
+      : null,
+  );
+}
+
+function teacherBox(data) {
+  const days = data.teacher || [];
+  if (!days.length) return null;
+  return node(
+    "section",
+    { class: "plans-teacher", "aria-labelledby": "plans-teacher-title" },
+    node("h3", { id: "plans-teacher-title" }, "講評で言われたこと"),
+    node(
+      "ul",
+      { class: "plans-items" },
+      ...days.flatMap((d) =>
+        d.items.map((t) =>
+          node(
+            "li",
+            {},
+            node("span", { class: "plans-text" }, ...lineWithRefs(t)),
+            node("span", { class: "plans-day" }, shortDate(d.date)),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 function renderDone(data, sprint) {
@@ -320,7 +571,11 @@ function renderDone(data, sprint) {
   const copied = node("span", { class: "plans-copied", role: "status" });
   copy.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(doneMarkdown(data, sprint));
+      const ai = summaries.get(`${data.from}|${data.date}`);
+      await navigator.clipboard.writeText(
+        (ai?.state === "ok" ? summaryMarkdown(ai.result) + "\n" : "") +
+          doneMarkdown(data, sprint),
+      );
       copied.textContent = "コピーしました";
     } catch {
       copied.textContent = "コピーできませんでした";
@@ -367,8 +622,12 @@ function renderDone(data, sprint) {
             { class: "plans-none" },
             `${span} の記録に「昨日やったこと」がありません`,
           ),
+      threadsOf(data, p.login),
     ),
   );
+  shownDone = `${data.from}|${data.date}`;
+  // 描き直しでスクロールが先頭に戻らないようにする（AI のまとめの結果を出すときなど）。
+  const top = panel.scrollTop;
   panel.replaceChildren(
     head(),
     node(
@@ -377,8 +636,11 @@ function renderDone(data, sprint) {
       `${sprint.title} のデイリー（${span}）で「昨日やったこと」として言った項目。同じ項目はまとめて言った日と回数を添えます（言い方と #番号で照らし合わせ、AI は使いません）。Sprint の初日の「昨日やったこと」は前の Sprint の仕事なので含めません。`,
     ),
     node("div", { class: "plans-actions" }, copy, copied),
+    summaryBox(data, sprint),
     node("ol", { class: "plans-list" }, ...rows),
+    teacherBox(data),
   );
+  panel.scrollTop = top;
 }
 
 async function loadDone(mine, date) {
@@ -394,9 +656,14 @@ async function loadDone(mine, date) {
     return message(
       `開いている日（${shortDate(base)}）は ${cur.sprint.title}（${shortDate(cur.start)} から）の 2 日目より前なので、この Sprint の「昨日やったこと」はまだありません。`,
     );
-  const r = await fetch(`api/daily?view=done&from=${cur.start}&date=${to}`, {
-    cache: "no-store",
-  });
+  // 最終日より後の日（次の登校日）は「昨日やったこと」だけを読む。その日の「今日やること」・講評は次の Sprint の分。
+  const last =
+    cur.last && cur.last >= cur.start && cur.last < to ? cur.last : "";
+  const r = await fetch(
+    `api/daily?view=done&from=${cur.start}&date=${to}` +
+      (last ? `&last=${last}` : ""),
+    { cache: "no-store" },
+  );
   const data = await r.json().catch(() => null);
   if (mine !== epoch || panel.hidden) return;
   if (

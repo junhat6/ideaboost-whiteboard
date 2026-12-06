@@ -273,3 +273,147 @@ test("今の Sprint が無いときは期間を推測せず、記録も読まな
   );
   expect(done).toEqual([]);
 });
+
+// スプリントのまとめ（#339）: AI を使わない材料（続いていること・出てこなくなったこと・講評）と、押したときだけの AI のまとめ。
+test("この Sprint でやったこと に続いていること・出てこなくなったこと・講評を出し、AI のまとめは押したときに 1 回だけ。失敗しても面を置き換えない", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  daily(page);
+  await page.route("**/api/daily?view=done**", (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        view: "done",
+        from: "2026-11-30",
+        date: "2026-12-03",
+        last: "2026-12-03",
+        today: "2026-12-03",
+        roster: ["alice", "bob"],
+        settings: { rev: 1, order: [], members: { alice: { name: "ありす" } } },
+        dates: ["2026-12-01", "2026-12-03"],
+        done: [
+          {
+            login: "alice",
+            days: 1,
+            items: [
+              {
+                text: "#12 ログインを直した",
+                refs: [12],
+                first: "2026-12-01",
+                last: "2026-12-01",
+                times: 1,
+              },
+            ],
+            more: 0,
+          },
+          { login: "bob", days: 0, items: [], more: 0 },
+        ],
+        threads: [
+          {
+            login: "alice",
+            continuing: [
+              {
+                text: "LP の文言を直す",
+                refs: [],
+                count: 4,
+                since: "2026-11-30",
+              },
+            ],
+            dropped: [{ text: "会場を探す", refs: [], date: "2026-12-01" }],
+            more: 0,
+          },
+          { login: "bob", continuing: [], dropped: [], more: 0 },
+        ],
+        teacher: [{ date: "2026-12-01", items: ["PR を小さく分ける"] }],
+        features: { ai: true, voice: false, github: false },
+      },
+    }),
+  );
+  await page.route("**/api/current-sprint", (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        status: "current",
+        currentSprint: {
+          number: 7,
+          title: "Sprint 7",
+          startAt: "2026-11-29T15:00:00Z",
+          endAt: "2026-12-07T15:00:00Z",
+          goal: null,
+        },
+      },
+    }),
+  );
+  const ai: Record<string, unknown>[] = [];
+  let fail = true;
+  await page.route("**/api/daily/ai", (route) => {
+    ai.push(route.request().postDataJSON());
+    if (fail)
+      return route.fulfill({
+        status: 429,
+        json: { ok: false, error: "ai_daily_limit" },
+      });
+    return route.fulfill({
+      json: {
+        ok: true,
+        mode: "sprint",
+        result: {
+          overview: ["#12 のログインが直った"],
+          highlights: ["ログインの修正"],
+          concerns: ["LP の文言が 4 回続いている"],
+          retro: ["続いた予定は途中で分けられたか"],
+        },
+      },
+    });
+  });
+  await page.goto("/daily");
+  await expect(page.locator("#date")).toHaveValue("2026-12-03");
+  await page.locator("body").press("r");
+  const panel = page.locator("#plans-panel");
+  const alice = panel.locator('[data-login="alice"]');
+  await expect(alice).toContainText("続いていること");
+  await expect(alice).toContainText("LP の文言を直す11/30 から 4 回");
+  await expect(alice).toContainText("言ったのに出てこなくなったこと");
+  await expect(alice).toContainText("会場を探す12/1");
+  await expect(
+    panel.getByRole("region", { name: "講評で言われたこと" }),
+  ).toContainText("PR を小さく分ける");
+  // 開いただけでは AI を呼ばない。
+  const box = panel.getByRole("region", { name: /AI のまとめ/ });
+  await expect(box).toContainText("押したときに 1 回だけ");
+  expect(ai).toEqual([]);
+
+  // 失敗: 理由と「作り直す」だけを出し、材料の面はそのまま。
+  await box.getByRole("button", { name: "AI でまとめる" }).click();
+  await expect(box.getByRole("alert")).toContainText("上限に達しました");
+  await expect(alice).toContainText("会場を探す");
+  expect(ai).toHaveLength(1);
+  expect(ai[0]).toMatchObject({ mode: "sprint", name: "Sprint 7" });
+  expect(String(ai[0].material)).toContain("## 続いていること");
+  expect(String(ai[0].material)).toContain(
+    "- ありす: 会場を探す（12/1 に言った後、出てこない）",
+  );
+  expect(String(ai[0].material)).toContain(
+    "## 講評で言われたこと\n\n- 12/1: PR を小さく分ける",
+  );
+
+  fail = false;
+  await box.getByRole("button", { name: "作り直す" }).click();
+  await expect(box).toContainText("続いている・止まって見えること");
+  await expect(box).toContainText("LP の文言が 4 回続いている");
+  await expect(box.getByRole("link", { name: "#12" })).toBeVisible();
+  expect(ai).toHaveLength(2);
+
+  // 開き直しても同じ期間なら AI を呼び直さない。コピーには AI のまとめも入る。
+  await page.locator("body").press("r");
+  await expect(panel).toBeHidden();
+  await page.locator("body").press("r");
+  await expect(box).toContainText("LP の文言が 4 回続いている");
+  expect(ai).toHaveLength(2);
+  await panel.getByRole("button", { name: "Markdown でコピー" }).click();
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text).toMatch(/^## AI のまとめ\n\n### 概要\n- #12 のログインが直った/);
+  expect(text).toContain("## この Sprint でやったこと");
+});
