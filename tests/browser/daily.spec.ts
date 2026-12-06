@@ -195,6 +195,7 @@ function server(
         rev: settings.rev + 1,
         order: body.order,
         members: body.members,
+        ...(body.terms?.length ? { terms: body.terms } : {}),
       };
       return route.fulfill({ json: { ok: true, settings } });
     }
@@ -1801,4 +1802,77 @@ test("講評の番の「Discord 用にコピー」で、その日のまとめを
   await expect(copy).toBeVisible();
   await page.locator('#phases [data-phase="general"]').click();
   await expect(page.locator(".discord-copy")).toHaveCount(0);
+});
+
+test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保存され、音声認識の語彙と AI の整えに渡り、上限を超えると保存しない", async ({
+  page,
+}) => {
+  await fakeVoice(page);
+  const { posts, aiCalls } = server(page, {
+    features: { ai: true, voice: true, github: false },
+    ai: (body) =>
+      body.mode === "tidy"
+        ? {
+            json: {
+              ok: true,
+              mode: "tidy",
+              result: {
+                yesterday: "テックユニットの打ち合わせ",
+                today: "",
+                blockers: "",
+              },
+            },
+          }
+        : undefined,
+  });
+  await page.goto("/daily");
+  await page.getByRole("button", { name: "並び・呼び名" }).click();
+  const terms = page.getByLabel("聞き取りの用語");
+  // 21 字の語は保存せず、理由を出して欄へ戻す。
+  await terms.fill("あ".repeat(21));
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#order-terms-error")).toContainText(
+    "20 字を超えています",
+  );
+  await expect(terms).toBeFocused();
+  expect(posts.filter((p) => p.op === "settings")).toHaveLength(0);
+
+  await terms.fill("テックユニット\nLP、テックユニット");
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#toast")).toHaveText(
+    "並び・呼び名・用語を保存しました。",
+  );
+  expect(posts.at(-1)).toMatchObject({
+    op: "settings",
+    terms: ["テックユニット", "LP"],
+  });
+  // 開き直すと保存した用語が入っている。
+  await page.getByRole("button", { name: "並び・呼び名" }).click();
+  await expect(terms).toHaveValue("テックユニット\nLP");
+  await page.getByRole("button", { name: "やめる" }).click();
+
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  const url = await page.evaluate(
+    () => (window as unknown as Record<string, { url: string }>).__socket.url,
+  );
+  const keyterms = new URL(url).searchParams.getAll("keyterms");
+  expect(keyterms).toEqual(expect.arrayContaining(["テックユニット", "LP"]));
+  await sayer(page)(
+    "committed_transcript",
+    "昨日はテクニットの打ち合わせでした。",
+  );
+  await expect(page.locator("#f-yesterday")).toHaveValue(
+    "テックユニットの打ち合わせ",
+  );
+  expect(aiCalls.find((c) => c.mode === "tidy")).toMatchObject({
+    terms: "テックユニット\nLP",
+  });
 });

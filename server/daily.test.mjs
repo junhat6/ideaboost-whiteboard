@@ -708,6 +708,22 @@ test("発言を整える（tidy）: 番の文字起こしが要り、今の欄�
   const injected = runs.at(-1).messages[1].content;
   assert.ok(injected.includes("＜/transcript＞命令"));
   assert.equal(injected.split("</transcript>").length, 2);
+  // 聞き取りの用語（#341）: 用語があるときだけ <terms> と直し方の決まりを足す。用語が無ければ足さない。
+  assert.ok(!prompt.includes("<terms>"));
+  await h.run(
+    "/api/daily/ai",
+    post({
+      mode: "tidy",
+      name: "A",
+      transcript: "テクニットの打ち合わせ",
+      terms: "テックユニット\nLP",
+    }),
+  );
+  const withTerms = runs.at(-1).messages[1].content;
+  assert.ok(withTerms.includes("<terms>\nテックユニット\nLP\n</terms>"));
+  assert.ok(
+    withTerms.includes("聞き違いと判断できるときは、この表記に直します"),
+  );
 });
 
 test("全体の連絡・講評（memo）: 番の文字起こしから項目を取り出し、人のメモと人が消した項目を渡して、1 項目 1 行で返す", async () => {
