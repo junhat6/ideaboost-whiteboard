@@ -144,7 +144,7 @@ function startTick() {
   tick = setInterval(paint, 1000);
 }
 
-function start() {
+function start(note = "計り始めました（枠 15 分）") {
   const now = Date.now();
   timer = {
     start: now,
@@ -156,7 +156,7 @@ function start() {
   restoring = "";
   store();
   startTick();
-  say("計り始めました（枠 15 分）");
+  say(note);
   paint();
 }
 
@@ -203,6 +203,10 @@ async function stop() {
 }
 
 toggle.addEventListener("click", () => (timer ? void stop() : start()));
+// 進行役の画面で今日の音声入力が始まったら（#344）、止まっていれば計り始める。計っている間は何もしない。
+document.addEventListener("daily-voice-started", () => {
+  if (!timer) start("音声入力に合わせて計り始めました（枠 15 分）");
+});
 document.addEventListener("keydown", (e) => {
   if (
     e.key?.toLowerCase() !== "d" ||

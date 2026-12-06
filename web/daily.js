@@ -3186,6 +3186,10 @@ function voiceStarted(text) {
   );
   renderMicChoice();
   refreshStageParts();
+  // 今日のデイリーで音声入力を始めたら、時間も計り始める（#344、daily-clock.js が受ける）。押すボタンを 1 つ減らし、
+  // 時計の押し忘れで「話した」の印（#337）が出ないことを防ぐ。止めるのは今までどおり人で、音声を止めても時計は止めない。
+  if (state.date === state.today)
+    document.dispatchEvent(new CustomEvent("daily-voice-started"));
 }
 function heardPartial(text) {
   if (!voice.anchor && (text || "").trim())
