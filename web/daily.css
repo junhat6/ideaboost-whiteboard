@@ -1268,3 +1268,25 @@ kbd {
   color: var(--muted);
   font-size: 12px;
 }
+/* 終わったら Discord へ（#338）。講評の番の「今日の全員」の下に 1 行で置く。押すたびに 1 通ずつコピーし、
+   AI が整えている間は押せない理由を横に出す。発表中に見る所（3 欄・字幕）には置かない。 */
+.discord-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.discord-copy h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.discord-status {
+  flex: 1 1 320px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}

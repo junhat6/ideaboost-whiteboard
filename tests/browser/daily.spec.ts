@@ -1727,3 +1727,66 @@ test("今日の分をクリア: 確かめてから今日の全員の記入・欠
   );
   expect(posts.at(-1)).toMatchObject({ op: "clear-undo", date: "2026-12-03" });
 });
+
+test("講評の番の「Discord 用にコピー」で、その日のまとめを Discord に貼れる形でコピーする（#338）", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  server(page, {
+    entries: {
+      alice: {
+        yesterday: "PR #12 を出した",
+        today: "発表資料\nあとで bob と相談したい",
+        blockers: "",
+        absent: false,
+        rev: 2,
+        by: "",
+        at: 0,
+      },
+      bob: {
+        yesterday: "",
+        today: "",
+        blockers: "",
+        absent: true,
+        rev: 1,
+        by: "",
+        at: 0,
+      },
+    },
+  });
+  await page.goto("/daily");
+  await page.locator("#memo-input").fill("発表は金曜");
+  await page.getByRole("button", { name: "追加" }).click();
+  await page.locator('#phases [data-phase="teacher"]').click();
+  // 全体の連絡の番には出さない（終わりの講評の番だけ）。
+  await page.locator("#memo-input").fill("結論から話す");
+  await page.getByRole("button", { name: "追加" }).click();
+  const copy = page.getByRole("button", { name: "Discord 用にコピー" });
+  await copy.click();
+  await expect(page.locator(".discord-status")).toHaveText(
+    "コピーしました。Discord に貼ってください。",
+  );
+  await expect(
+    page.getByRole("button", { name: "✓ コピー済み · もう一度" }),
+  ).toBeVisible();
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text).toBe(
+    [
+      "## 12/3（木） デイリー",
+      "**全体の連絡・共有事項**\n- 発表は金曜",
+      "**Alice Example**\n- 昨日\n  - PR #12 を出した\n- 今日\n  - 発表資料\n  - あとで bob と相談したい",
+      "**carol**\n- （記入なし）",
+      "**欠席**: bob",
+      "**あとで話す**\n- Alice Example: あとで bob と相談したい",
+      "**先生からの講評**\n- 結論から話す",
+      "-# AI が整えた内容です。名前や言葉の聞き違いがあるかもしれません。",
+    ].join("\n\n"),
+  );
+  // 中身が変わったら「コピー済み」を外す。
+  await page.locator("#memo-input").fill("資料は共有フォルダへ");
+  await page.getByRole("button", { name: "追加" }).click();
+  await expect(copy).toBeVisible();
+  await page.locator('#phases [data-phase="general"]').click();
+  await expect(page.locator(".discord-copy")).toHaveCount(0);
+});
