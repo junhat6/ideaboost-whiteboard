@@ -564,7 +564,7 @@ test("聞き取りの用語（#341）は並び・呼び名と一緒に保存し�
   // 空の配列で消せる（消した後は terms を持たない）。
   const cleared = await (await save(2, { terms: [] })).json();
   assert.equal(cleared.settings.terms, undefined);
-  const many = Array.from({ length: 31 }, (_, i) => `語${i}`);
+  const many = Array.from({ length: 25 }, (_, i) => `語${i}`);
   assert.equal(
     (await (await save(3, { terms: many })).json()).error,
     "invalid_fields",

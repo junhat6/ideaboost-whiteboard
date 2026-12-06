@@ -75,9 +75,9 @@ export const AI_MEMOS_MAX = 20;
 export const DROPPED_MAX = 30;
 export const NAME_MAX = 40;
 export const ALIASES_MAX = 120;
-// 用語の数と 1 語の長さ（#341）。音声認識（ElevenLabs のリアルタイム）の keyterms は 50 語・1 語 20 字までの版があるので、
-// 呼び名（6 人×最大 3）と合わせても収まる 30 語・20 字にする。Granola のワークスペースの用語（50 語）より少し絞る。
-export const TERMS_MAX = 30;
+// 用語の数と 1 語の長さ（#341）。教室のマイクの中継は語彙を 30 語で切る（worker/daily-live.ts）ので、6 人の 1 つ目の
+// 呼び名と合わせて 30 語に収まる 24 語にする。1 語 20 字は ElevenLabs のリアルタイムの keyterms の古い上限に合わせた。
+export const TERMS_MAX = 24;
 export const TERM_MAX = 20;
 /** 人ごとの第一責任（担当・命題）。日をまたいで残る。 */
 export const DUTIES_MAX = 3;

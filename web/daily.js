@@ -3164,9 +3164,10 @@ async function startVoice() {
   });
 }
 // 呼び名を語彙として渡し、「〇〇が話します」を聞き取りやすくする（名前は文字起こしと同じ送り先にだけ渡る）。
-// チームの用語（#341）も渡す。教室のマイクの中継は 30 語までなので、各人の 1 つ目の呼び名 → 用語 → 残りの呼び名の順に並べ、
-// 削られるのは後ろの呼び名にする（番は手で送るので、名前より固有名詞の聞き取りを優先する）。
-function voiceKeyterms() {
+// チームの用語（#341）も渡す。各人の 1 つ目の呼び名 → 用語 → 残りの呼び名の順に並べ、上限（自分のマイクは 50 語、
+// 教室のマイクの中継は 30 語）で後ろから切る。用語は 24 語までなので、6 人なら中継でも用語は削られず、削られるのは
+// 2 つ目以降の呼び名になる（番は手で送るので、名前の聞き分けより固有名詞を優先する）。
+function voiceKeyterms(limit = VOICE_TERMS_MAX) {
   const first = [],
     rest = [];
   for (const login of state.roster)
@@ -3176,8 +3177,10 @@ function voiceKeyterms() {
     })
       .slice(0, 3)
       .forEach((n, i) => (i ? rest : first).push(n));
-  return [...new Set([...first, ...teamTerms(), ...rest])];
+  return [...new Set([...first, ...teamTerms(), ...rest])].slice(0, limit);
 }
+// ElevenLabs のリアルタイムの keyterms は 50 語までの版がある（超えると接続が拒まれうる）。
+const VOICE_TERMS_MAX = 50;
 const teamTerms = () =>
   Array.isArray(state.settings.terms) ? state.settings.terms : [];
 function voiceStarted(text) {
@@ -3638,7 +3641,7 @@ function claimHost() {
     tab: live.tab,
     // 教室のマイクで聞き取るときは、その回の印と語彙を添える（名乗り直しでも同じ印で続ける）。
     ...(voice.remote
-      ? { listen: voice.session, terms: voiceKeyterms().slice(0, 30) }
+      ? { listen: voice.session, terms: voiceKeyterms(30) }
       : {}),
   });
 }
@@ -3858,7 +3861,7 @@ function moveOrder(i, delta) {
   )?.focus();
 }
 // 聞き取りの用語（#341）: 1 行 1 語（読点・カンマでも区切れる）。同じ語は 1 つにし、上限は DO と同じ。
-const TERMS_MAX = 30,
+const TERMS_MAX = 24,
   TERM_MAX = 20;
 function parseTerms(text) {
   const out = [];

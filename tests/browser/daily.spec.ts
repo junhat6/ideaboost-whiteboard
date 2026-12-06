@@ -1840,7 +1840,24 @@ test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保�
   await expect(terms).toBeFocused();
   expect(posts.filter((p) => p.op === "settings")).toHaveLength(0);
 
-  await terms.fill("テックユニット\nLP、テックユニット");
+  // 25 語は保存しない（教室のマイクの中継の 30 語に、6 人の呼び名と合わせて収まる 24 語まで）。
+  const words = [
+    "テックユニット",
+    "LP",
+    ...Array.from({ length: 22 }, (_, i) => `用語${i + 1}`),
+  ];
+  await terms.fill([...words, "多すぎる語"].join("\n"));
+  await page
+    .locator("#order-form")
+    .getByRole("button", { name: "保存" })
+    .click();
+  await expect(page.locator("#order-terms-error")).toHaveText(
+    "用語は 24 語までです（今 25 語）。",
+  );
+  expect(posts.filter((p) => p.op === "settings")).toHaveLength(0);
+
+  // 読点区切り・同じ語は 1 つにまとめる。
+  await terms.fill(words.join("\n") + "、テックユニット");
   await page
     .locator("#order-form")
     .getByRole("button", { name: "保存" })
@@ -1848,13 +1865,10 @@ test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保�
   await expect(page.locator("#toast")).toHaveText(
     "並び・呼び名・用語を保存しました。",
   );
-  expect(posts.at(-1)).toMatchObject({
-    op: "settings",
-    terms: ["テックユニット", "LP"],
-  });
+  expect(posts.at(-1)).toMatchObject({ op: "settings", terms: words });
   // 開き直すと保存した用語が入っている。
   await page.getByRole("button", { name: "並び・呼び名" }).click();
-  await expect(terms).toHaveValue("テックユニット\nLP");
+  await expect(terms).toHaveValue(words.join("\n"));
   await page.getByRole("button", { name: "やめる" }).click();
 
   await page.locator('#phases [data-phase="alice"]').click();
@@ -1864,7 +1878,9 @@ test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保�
     () => (window as unknown as Record<string, { url: string }>).__socket.url,
   );
   const keyterms = new URL(url).searchParams.getAll("keyterms");
-  expect(keyterms).toEqual(expect.arrayContaining(["テックユニット", "LP"]));
+  // 24 語は呼び名と一緒に全部渡り、語彙は 50 語を超えない。
+  expect(keyterms).toEqual(expect.arrayContaining(words));
+  expect(keyterms.length).toBeLessThanOrEqual(50);
   await sayer(page)(
     "committed_transcript",
     "昨日はテクニットの打ち合わせでした。",
@@ -1873,6 +1889,6 @@ test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保�
     "テックユニットの打ち合わせ",
   );
   expect(aiCalls.find((c) => c.mode === "tidy")).toMatchObject({
-    terms: "テックユニット\nLP",
+    terms: words.join("\n"),
   });
 });
