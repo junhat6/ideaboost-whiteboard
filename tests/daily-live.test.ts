@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   DailyLiveHub,
   HOST_TIMEOUT_MS,
+  MIC_IDLE_TIMEOUT_MS,
   type LiveSocket,
   type LiveState,
 } from "../worker/daily-live.ts";
@@ -345,6 +346,46 @@ test("教室のマイク: 進行役が始めた回の間だけ聞き取らせ、
   h.alarm();
   assert.deepEqual(viewer.last(), { t: "mic", mic: null });
   assert.equal(mic.closed, true, "途絶えた接続は閉じて、つなぎ直させる");
+});
+
+test("教室のマイク: 生存通知に返事をし、つなぎ直し中も聞き取り中と同じく見張る。黙った待機中の接続は外す", () => {
+  const { h, state, join, say, tick } = hub();
+  const viewer = join("member:bob");
+  const mic = join("device:classroom-mic");
+  // 返事が途絶えたら、教室のマイクは自分でつなぎ直す（回線が黙って切れたことに気づく）。
+  say(mic, { t: "beat" });
+  assert.deepEqual(mic.last(), { t: "ack" });
+
+  const host = join("member:alice");
+  say(host, { t: "claim", tab: "tab00001", listen: "sess0001" });
+  say(mic, {
+    t: "mic-state",
+    state: "reconnecting",
+    session: "sess0001",
+    error: "recognizer_closed",
+  });
+  assert.deepEqual(viewer.last(), {
+    t: "mic",
+    mic: {
+      state: "reconnecting",
+      session: "sess0001",
+      error: "recognizer_closed",
+    },
+  });
+  // つなぎ直し中に生存通知が途絶えたら、聞き取り中と同じく外す。
+  tick(HOST_TIMEOUT_MS + 1);
+  say(host, { t: "beat" });
+  state.alarmAt = 0;
+  h.alarm();
+  assert.equal(mic.closed, true);
+  assert.deepEqual(viewer.last("mic"), { t: "mic", mic: null });
+
+  // 待機中のまま黙っている接続（close が届かない切れ方）は、つないだ画面に「つながっていない」と見せて外す。
+  const idle = join("device:classroom-mic");
+  tick(MIC_IDLE_TIMEOUT_MS + 1);
+  const late = join("member:carol");
+  assert.equal((late.last("hello") as { mic: unknown }).mic, null);
+  assert.equal(idle.closed, true);
 });
 
 test("教室のマイクはつなぎ直すと古い接続を閉じ、今日の前後だけにつなげる", () => {

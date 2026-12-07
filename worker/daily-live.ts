@@ -40,10 +40,17 @@ interface Seat {
   micError?: string;
   terms?: string[]; // 教室のマイクの音声認識に渡す呼び名（聞き取りやすくする語彙。進行役の画面が送る）
 }
-type MicState = "idle" | "listening" | "error";
-const MIC_STATES = new Set<MicState>(["idle", "listening", "error"]);
+type MicState = "idle" | "listening" | "reconnecting" | "error";
+const MIC_STATES = new Set<MicState>([
+  "idle",
+  "listening",
+  "reconnecting",
+  "error",
+]);
 
 export const HOST_TIMEOUT_MS = 30_000; // これだけ生存通知が無い進行役は、いないものとして代われる
+/** 待機中の教室のマイク（20 秒おきに生存通知）がこれだけ黙っていたら、切れたものとして外す。 */
+export const MIC_IDLE_TIMEOUT_MS = 70_000;
 const MESSAGE_MAX = 4096;
 const SEATS_PER_DATE = 40;
 const CAPTION_LINES = 3;
@@ -124,6 +131,7 @@ export class DailyLiveHub {
       phase: null,
       tab: "",
     };
+    this.pruneMic(date);
     this.state.acceptWebSocket(ws, [date]);
     ws.serializeAttachment(seat);
     this.send(ws, {
@@ -194,6 +202,8 @@ export class DailyLiveHub {
           current.serializeAttachment(prior);
         }
         this.dropStale(seat.date);
+        if (this.pruneMic(seat.date))
+          this.broadcast(seat.date, { t: "mic", mic: this.micView(seat.date) });
         seat.host = true;
         seat.beat = now;
         seat.tab = tab;
@@ -269,8 +279,10 @@ export class DailyLiveHub {
       case "beat": {
         seat.beat = now;
         ws.serializeAttachment(seat);
-        if (seat.micState === "listening")
+        if (this.micBusy(seat))
           void this.state.ensureAlarm(now + HOST_TIMEOUT_MS + 1000);
+        // 返事をする。回線が黙って切れたことに、教室のマイクの側が気づけるように（返事が途絶えたらつなぎ直す）。
+        this.send(ws, { t: "ack" });
         return;
       }
       case "mic-state": {
@@ -279,7 +291,7 @@ export class DailyLiveHub {
         seat.micState = state;
         seat.micSession = token(m.session) || undefined;
         seat.micError =
-          (state === "error" || state === "idle") &&
+          (state === "error" || state === "idle" || state === "reconnecting") &&
           typeof m.error === "string" &&
           ERROR_CODE.test(m.error)
             ? m.error
@@ -288,7 +300,7 @@ export class DailyLiveHub {
               : undefined;
         seat.beat = now;
         ws.serializeAttachment(seat);
-        if (state === "listening")
+        if (this.micBusy(seat))
           void this.state.ensureAlarm(now + HOST_TIMEOUT_MS + 1000);
         this.broadcast(seat.date, { t: "mic", mic: this.micView(seat.date) });
         return;
@@ -345,7 +357,7 @@ export class DailyLiveHub {
     const mics = new Set<string>();
     for (const ws of this.state.getWebSockets()) {
       const seat = seatOf(ws);
-      if (seat?.mic && seat.micState === "listening") {
+      if (seat?.mic && this.micBusy(seat)) {
         // 聞き取り中のマイク役の生存通知が途絶えた: いないものとして進行役に知らせる。
         if (this.stale(seat)) {
           Object.assign(seat, { mic: false, micState: undefined });
@@ -435,11 +447,37 @@ export class DailyLiveHub {
         }
       : null;
   }
+  /** 聞き取り中・つなぎ直し中（生存通知を 10 秒おきに送り、30 秒途絶えたら外す）。 */
+  private micBusy(seat: Seat) {
+    return seat.micState === "listening" || seat.micState === "reconnecting";
+  }
   private liveMic(date: string) {
     return (
-      this.state.getWebSockets(MIC_TAG + date).find((ws) => seatOf(ws)?.mic) ??
-      null
+      this.state.getWebSockets(MIC_TAG + date).find((ws) => {
+        const s = seatOf(ws);
+        return s?.mic && this.now() - s.beat <= MIC_IDLE_TIMEOUT_MS;
+      }) ?? null
     );
+  }
+  /**
+   * 待機中のまま黙っている教室のマイクを外す（回線が黙って切れ、close が届かない）。人の画面がつないだとき・
+   * 進行役が名乗ったときに確かめる（待機中のために alarm を鳴らし続けない）。外したら true。
+   */
+  private pruneMic(date: string) {
+    let pruned = false;
+    for (const ws of this.state.getWebSockets(MIC_TAG + date)) {
+      const s = seatOf(ws);
+      if (!s?.mic || this.now() - s.beat <= MIC_IDLE_TIMEOUT_MS) continue;
+      s.mic = false;
+      ws.serializeAttachment(s);
+      pruned = true;
+      try {
+        ws.close(4000, "stale");
+      } catch {
+        /* 閉じ済み */
+      }
+    }
+    return pruned;
   }
   /** 今の進行役が教室のマイクで聞き取らせている回の印と語彙（無ければ session: null）。 */
   private listening(date: string) {

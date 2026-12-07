@@ -5,7 +5,8 @@ K 教室の Fedora に常駐し、デイリー（/daily）の進行役の画面�
 [ADR 028 の追記「教室のマイク」](../../docs/adr/028-daily-scrum.md)。
 
 - 依存は Node 22 以上と `parec`（pipewire-pulse）だけ。npm のパッケージは使わない。
-- 言葉と音は保存しない。journal に出すのは状態（connected / starting / listening / stopped …）だけ。
+- 言葉と音は保存しない。journal に出すのは状態（connected / starting / listening / reconnecting / relay silent / stopped …）だけ。
+- 回の途中で音声認識かマイクの読み取りが切れたら、同じ回の中で自分でつなぎ直す（続けて 5 回まで）。中継から 50 秒返事が無ければ、中継へつなぎ直す（ADR 028 の追記「教室のマイクが途中で切れる」）。
 - 同じマイクを読むほかの処理（meeting-logger の録音）の設定は変えない（読むだけの 1 本のストリーム）。
 
 ## 置き方（agent が ssh で行う。教室の PC の画面には触らない）
