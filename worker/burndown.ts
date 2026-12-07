@@ -66,6 +66,19 @@ export const cancelledBurnTask = (t: BurnTask) =>
   t.status === "見送り" ||
   (t.state === "CLOSED" &&
     ["NOT_PLANNED", "DUPLICATE"].includes(t.stateReason ?? ""));
+// 見送り（2026-12-07、先生の指摘）。Status 見送りか not planned で閉じた作業は「終わった」のではない。
+// 取消（cancelled）として残り・全体から外すのは従来どおり（保存済みの summary と照合するため意味を変えない）で、
+// 別に deferredHours として数え、画面のバーンダウンでは残りに足して「うち見送り」と示す。duplicate は重複なので入れない。
+export const deferredBurnTask = (t: BurnTask) =>
+  t.status === "見送り" ||
+  (t.state === "CLOSED" && t.stateReason === "NOT_PLANNED");
+const deferredHoursOf = (tasks: BurnTask[]) =>
+  tasks
+    .filter(deferredBurnTask)
+    .reduce(
+      (sum, t) => sum + (t.estimate !== null && t.estimate > 0 ? t.estimate : 0),
+      0,
+    );
 export const completedBurnTask = (t: BurnTask) =>
   !cancelledBurnTask(t) &&
   (t.status === "完了" ||
@@ -226,6 +239,8 @@ export function summarizeBurn(tasks: BurnTask[], excludedChildren = 0) {
     estimated: active.filter((t) => t.estimate !== null).length,
     total: active.length,
     cancelled: tasks.length - active.length,
+    deferred: tasks.filter(deferredBurnTask).length,
+    deferredHours: deferredHoursOf(tasks),
   };
 }
 // 古い snapshot も同じ正本判定を検証する。不完全な記録を空の集合にしない。
@@ -303,16 +318,32 @@ export function rebaseBurn(basis: BurnTask[] | null, snapshot: unknown) {
     byId.get(task.id)?.complete ? 0 : task.estimate!;
   return {
     remainingHours: weighted.reduce((sum, task) => sum + remaining(task), 0),
+    // 基準の見送りの見積。観測の時点によらず「終わっていない」量として画面が残りに足す。
+    deferredHours: deferredHoursOf(basis),
     unknownTasks: 0,
     assumedIncompleteTasks: missing,
     reason: null,
     // ボードで表示中のPBIだけを合計できるよう、同じ投影をPBI別にも返す。
-    byPbi: burnByPbi(active, (tasks) => ({
-      remainingHours: tasks
-        .filter((task) => task.estimate !== null && task.estimate > 0)
-        .reduce((sum, task) => sum + remaining(task), 0),
-      assumedIncompleteTasks: tasks.filter((task) => !byId.has(task.id)).length,
-    })),
+    byPbi: (() => {
+      const byPbi = burnByPbi(active, (tasks) => ({
+        remainingHours: tasks
+          .filter((task) => task.estimate !== null && task.estimate > 0)
+          .reduce((sum, task) => sum + remaining(task), 0),
+        assumedIncompleteTasks: tasks.filter((task) => !byId.has(task.id))
+          .length,
+        deferredHours: 0,
+      }));
+      const deferred = burnByPbi(basis.filter(deferredBurnTask), (tasks) =>
+        deferredHoursOf(tasks),
+      );
+      if (byPbi === null || deferred === null) return byPbi;
+      for (const [pbi, hours] of Object.entries(deferred))
+        byPbi[pbi] = {
+          ...(byPbi[pbi] ?? { remainingHours: 0, assumedIncompleteTasks: 0 }),
+          deferredHours: hours,
+        };
+      return byPbi;
+    })(),
   };
 }
 
