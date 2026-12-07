@@ -223,6 +223,10 @@
         async loadOpenWork() {
           return request("/api/open-work");
         },
+        // Idea Boost の利用の数（ADR 030）。PostHog の送り先が送った日ごとの数。読めなければ 503。
+        async loadGoalCounts() {
+          return request("/api/goal-counts");
+        },
         // 前回のベロシティ（終わった Sprint の完了 PBI の SP 合計）。読めなければ 503。
         async loadVelocity() {
           return request("/api/velocity");

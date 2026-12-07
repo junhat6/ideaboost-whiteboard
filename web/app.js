@@ -1464,7 +1464,7 @@ function paintSprintBars() {
     bars.className = "sprint-bars";
     bars.setAttribute("aria-hidden", "true");
     bars.innerHTML =
-      '<span class="sprint-goal-line"></span>' +
+      '<span class="sprint-goal-line"></span><span class="sprint-usage-line" hidden></span>' +
       ["elapsed", "consumed"]
         .map(
           (kind) =>
@@ -1508,9 +1508,14 @@ function paintSprintBars() {
   const goalNode = bars.querySelector(".sprint-goal-line");
   goalNode.hidden = !goal;
   goalNode.textContent = goal ? `ゴール：${goal}` : "";
+  const usage = goalUsage();
+  const usageNode = bars.querySelector(".sprint-usage-line");
+  usageNode.hidden = !usage;
+  usageNode.textContent = usage?.text ?? "";
   bars.hidden = elapsedRate === null && consumedRate === null;
   const parts = [
     goal && `Sprint のゴール ${goal}`,
+    usage?.label,
     elapsed && `経過 ${elapsed.label}（学校日）`,
     consumed &&
       `消化 ${Math.round(consumedRate * 100)}%（残り ${hoursText(consumed.remaining)}h / 全体 ${hoursText(consumed.total)}h${consumed.deferred ? `、うち見送り ${hoursText(consumed.deferred)}h は残りに数える` : ""}${consumed.unestimated ? `、未見積 ${consumed.unestimated}件を含まない` : ""}）`,
@@ -1522,6 +1527,69 @@ function paintSprintBars() {
       ? `バーンダウンを開く。${parts.join("。")}`
       : "バーンダウンを開く",
   );
+}
+// Idea Boost の利用の数（2026-12-08、PDCA の C、ADR 030）。ゴールの下に直近 7 日の「作成・招待・完了」を 1 行で出し、
+// ゴールに向けて使われ方が動いたかを、PostHog を開かずに見られるようにする。数は PostHog の送り先が Worker へ送った
+// 日ごとの数（運営チームの端末と確認用の流入は除外済み）。人の操作は要らない。読めない・未設定のときは出さない。
+let goalCountsData = null,
+  goalCountsAdapter = null,
+  goalCountsUntil = 0,
+  goalCountsFlight = null;
+const validGoalDay = (d) =>
+  d &&
+  /^\d{4}-\d{2}-\d{2}$/.test(d.day) &&
+  ["start", "join", "done"].every(
+    (k) => Number.isSafeInteger(d[k]) && d[k] >= 0,
+  );
+async function refreshGoalCounts() {
+  const source = adapter;
+  if (!source?.loadGoalCounts || snapshotPending) return;
+  if (goalCountsAdapter !== source) {
+    goalCountsAdapter = source;
+    goalCountsData = null;
+    goalCountsUntil = 0;
+  }
+  if (goalCountsFlight || Date.now() < goalCountsUntil) return;
+  goalCountsFlight = (async () => {
+    let data = null;
+    try {
+      data = await source.loadGoalCounts();
+    } catch {
+      data = null;
+    }
+    if (source !== adapter) return;
+    goalCountsData =
+      data?.ok === true &&
+      Array.isArray(data.days) &&
+      data.days.length >= 7 &&
+      data.days.every(validGoalDay)
+        ? data
+        : null;
+    goalCountsUntil = Date.now() + 10 * 60_000;
+    paintSprintBars();
+  })().finally(() => {
+    goalCountsFlight = null;
+  });
+}
+function goalUsage() {
+  if (goalCountsAdapter !== adapter || !goalCountsData) return null;
+  const week = goalCountsData.days.slice(-7);
+  const sum = (k) => week.reduce((n, d) => n + d[k], 0);
+  const since =
+    typeof goalCountsData.since === "string" &&
+    goalCountsData.since > week[0].day
+      ? goalCountsData.since
+      : null;
+  // 記録が無い（送り先がまだ 1 件も送っていない）間は 0 と断定しない。
+  if (!goalCountsData.since) return null;
+  const range = since
+    ? `${Number(since.slice(5, 7))}/${Number(since.slice(8))}〜`
+    : "7日";
+  const [s, j, d] = [sum("start"), sum("join"), sum("done")];
+  return {
+    text: `利用 ${range} 作成 ${s}・招待 ${j}・完了 ${d}`,
+    label: `Idea Boost の利用（${since ? `${range}今日まで` : "直近 7 日"}、運営チームを除く）: ルーム作成 ${s} 回・招待を開いた ${j} 回・完了 ${d} 回`,
+  };
 }
 function paintBoardTotals() {
   paintBoardVelocityCut();
@@ -2258,6 +2326,7 @@ async function guessWorkWithAi() {
 }
 async function refreshCurrentSprint(force = false) {
   void refreshOpenWork();
+  void refreshGoalCounts();
   const source = adapter;
   if (!source?.loadCurrentSprint || snapshotPending) return;
   if (currentSprintAdapter !== source) {

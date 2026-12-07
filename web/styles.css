@@ -4115,6 +4115,15 @@ input[type="checkbox"] {
   font-size: 12px;
   text-align: left;
 }
+/* 利用の数（ADR 030）。ゴールの下の 1 行。数字だけなので muted の等幅数字にし、ゴールより目立たせない。 */
+.sprint-usage-line {
+  max-width: 300px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.sprint-usage-line[hidden],
 .sprint-bars[hidden],
 .sprint-goal-line[hidden],
 .sprint-bar[hidden] {

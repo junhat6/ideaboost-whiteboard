@@ -4,6 +4,7 @@ import { handleMcp, MCP_BODY_MAX } from "./mcp";
 import { handleMeetings } from "../server/meetings.mjs";
 import { handleDaily, dailyJstDate } from "../server/daily.mjs";
 import { handleWorkTrace } from "./work-trace";
+import { handleGoalIngest, INGEST_PATH } from "./goal-counts";
 import { aiAvailable } from "../server/ai.mjs";
 import { parseSchoolCalendar } from "../web/daily-school-days.js";
 export interface Env extends AuthConfig {
@@ -82,6 +83,11 @@ export interface Env extends AuthConfig {
   SCHOOL_CALENDAR?: string;
   /** 作業の跡（PR の推定の直し・振り返りの 3 行、2026-12-07）。無ければ /api/work-trace は 503。 */
   WORK_TRACE?: DurableObjectNamespace<import("./entry").WorkTraceCoordinator>;
+  /**
+   * PostHog の送り先（Hog function）が利用の数を送る受け口の合言葉（secret、32 文字以上）。無ければ受け口は 404。
+   * 値は 1Password の Automation 保管庫と wrangler secret にだけ置く（ADR 030）。
+   */
+  POSTHOG_INGEST_SECRET?: string;
   /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
   GEMINI_API_KEY?: string;
   /** ElevenLabs の API キー（secret）。Worker の外へ出さず、音声認識の一時トークンだけを発行する。無ければ音声は閉じる。 */
@@ -393,6 +399,21 @@ export function createWorker(
     async fetch(request: Request, env: Env): Promise<Response> {
       appVersion = env.CF_VERSION_METADATA?.id ?? "";
       try {
+        // PostHog の送り先からの利用の数（ADR 030）。PostHog は Access の内側に入れないので、認証の前に、この 1 つの
+        // path の POST だけを合言葉で受ける。できるのは日ごとの数を 1 つ増やすことだけ（読めない・ほかの経路へ進めない）。
+        // 公開モードでは置かない（チームモードの本番だけ）。
+        if (
+          new URL(request.url).pathname === INGEST_PATH &&
+          env.AUTH_MODE !== "public-temporary"
+        ) {
+          const ns = env.WORK_TRACE;
+          if (!ns) throw new AccessError(404, "not_found");
+          return secure(
+            await handleGoalIngest(request, env, () =>
+              ns.getByName("engineer-first/idea-boost:work-trace"),
+            ),
+          );
+        }
         let user;
         if (env.AUTH_MODE === "public-temporary") {
           const url = new URL(request.url);
@@ -413,7 +434,11 @@ export function createWorker(
           url.pathname = url.pathname.slice(env.PUBLIC_PATH.length);
           request = new Request(url, request);
           // デイリースクラムの発言は私的データ。匿名の公開モードでは画面も API も存在しない経路と同じにする（ADR 028）。
-          if (isDailyPath(url.pathname) || isWorkTracePath(url.pathname))
+          if (
+            isDailyPath(url.pathname) ||
+            isWorkTracePath(url.pathname) ||
+            url.pathname === "/api/goal-counts"
+          )
             throw new AccessError(404, "not_found");
           // 無効な付箋の経路は DO も GitHub も呼ばず 404 で終わる。画面が読み込みごとに
           // 1 回確かめるだけなので、共有の public-read 枠を使わせない。
@@ -620,6 +645,23 @@ export function createWorker(
               "engineer-first/idea-boost:observations-v1",
             ).fetch(internal),
           );
+        }
+        if (new URL(request.url).pathname === "/api/goal-counts") {
+          // 利用の数の読み取り（ADR 030）。ログイン済みの人だけ。日ごとの数だけで、人を特定できる値は持っていない。
+          if (request.method !== "GET")
+            return secure(new Response(null, { status: 405 }));
+          if (new URL(request.url).search)
+            throw new AccessError(400, "invalid_query");
+          if (!env.WORK_TRACE || !env.POSTHOG_INGEST_SECRET)
+            throw new AccessError(503, "goal_counts_not_configured");
+          const store = env.WORK_TRACE.getByName(
+            "engineer-first/idea-boost:work-trace",
+          );
+          const [days, first] = await Promise.all([
+            store.recentGoals(14),
+            store.firstGoalDay(),
+          ]);
+          return secure(Response.json({ ok: true, days, since: first }));
         }
         if (isWorkTracePath(new URL(request.url).pathname)) {
           if (!env.WORK_TRACE)
