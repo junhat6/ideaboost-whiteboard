@@ -1389,7 +1389,9 @@ function sprintElapsed() {
       return {
         done: off ? s.day : s.day - 1,
         total: s.total,
-        label: off ? `休み（${s.day}/${s.total} 日まで）` : `${s.day} 日目 / ${s.total}`,
+        label: off
+          ? `休み（${s.day}/${s.total} 日まで）`
+          : `${s.day} 日目 / ${s.total}`,
       };
   }
   // カレンダーが無い・範囲外: Sprint の期間（JST、終わりは排他的）の平日を学校日とみなす。
@@ -1411,7 +1413,9 @@ function sprintElapsed() {
   return {
     done,
     total: days.length,
-    label: on ? `${done + 1} 日目 / ${days.length}` : `${done}/${days.length} 日`,
+    label: on
+      ? `${done + 1} 日目 / ${days.length}`
+      : `${done}/${days.length} 日`,
   };
 }
 function sprintGoalLine() {
@@ -1462,11 +1466,11 @@ function paintSprintBars() {
     bars.innerHTML =
       '<span class="sprint-goal-line"></span>' +
       ["elapsed", "consumed"]
-      .map(
-        (kind) =>
-          `<span class="sprint-bar" data-kind="${kind}"><span class="sprint-bar-label">${kind === "elapsed" ? "経過" : "消化"}</span><span class="sprint-bar-track"><i></i></span><span class="sprint-bar-value"></span></span>`,
-      )
-      .join("");
+        .map(
+          (kind) =>
+            `<span class="sprint-bar" data-kind="${kind}"><span class="sprint-bar-label">${kind === "elapsed" ? "経過" : "消化"}</span><span class="sprint-bar-track"><i></i></span><span class="sprint-bar-value"></span></span>`,
+        )
+        .join("");
     button.append(bars);
   }
   // カレンダーは現在の Sprint があるときだけ読む（無い画面で要求を増やさない）。
@@ -1488,16 +1492,15 @@ function paintSprintBars() {
     const bar = bars.querySelector(`[data-kind="${kind}"]`);
     bar.hidden = rate === null;
     if (rate === null) return;
-    bar.querySelector("i").style.width = `${Math.round(Math.max(0, Math.min(1, rate)) * 100)}%`;
+    bar.querySelector("i").style.width =
+      `${Math.round(Math.max(0, Math.min(1, rate)) * 100)}%`;
     bar.querySelector(".sprint-bar-value").textContent = text;
   };
   set("elapsed", elapsedRate, elapsed?.label ?? "");
   set(
     "consumed",
     consumedRate,
-    consumed
-      ? `${Math.round(consumedRate * 100)}%`
-      : "",
+    consumed ? `${Math.round(consumedRate * 100)}%` : "",
   );
   bars.dataset.behind = String(behind);
   // Sprint のゴールは milestone の説明の最初の 1 行。書かれていなければ出さない。
@@ -1515,7 +1518,9 @@ function paintSprintBars() {
   ].filter(Boolean);
   button.setAttribute(
     "aria-label",
-    parts.length ? `バーンダウンを開く。${parts.join("。")}` : "バーンダウンを開く",
+    parts.length
+      ? `バーンダウンを開く。${parts.join("。")}`
+      : "バーンダウンを開く",
   );
 }
 function paintBoardTotals() {
@@ -1983,6 +1988,7 @@ async function refreshOpenWork() {
     openWorkData = validOpenWork(data) ? data : null;
     openWorkUntil = Date.now() + 5 * 60_000;
     paintOpenWork();
+    void refreshWorkTrace();
   })().finally(() => {
     openWorkFlight = null;
   });
@@ -1996,6 +2002,7 @@ function paintOpenWork() {
     (cell) => cell.querySelector(".status-dot.doing"),
   );
   const prs = openWorkAdapter === adapter ? (openWorkData?.prs ?? []) : [];
+  paintWorkGuessChips();
   let chip = head?.querySelector(".open-work-chip");
   if (!head || !prs.length) {
     chip?.remove();
@@ -2016,16 +2023,66 @@ function paintOpenWork() {
     "aria-label",
     `Issue に紐づかない作業中の PR ${prs.length} 件${openWorkData.truncated ? "（ほかにもある可能性）" : ""}。一覧を開く`,
   );
-  if ($("#open-work-dialog")?.open) renderOpenWorkList();
+  // 選んでいる最中の「直す…」は描き直さない（選び途中で閉じない）。
+  if (
+    $("#open-work-dialog")?.open &&
+    !document.activeElement?.matches?.("[data-work-link]")
+  )
+    renderOpenWorkList();
 }
 function renderOpenWorkList() {
   const prs = openWorkData?.prs ?? [];
+  const guesses = workGuesses(),
+    links = workLinks(),
+    editable = workTraceEditable();
+  const pbis = state.lanes.filter(
+    (l) => l.type === "PBI" && Number.isSafeInteger(l.number) && l.number > 0,
+  );
+  // 描き直しても、押していた行の同じ部品（リンク・直す）にフォーカスを戻す。
+  const active = document.activeElement,
+    focusedRow = $("#open-work-list").contains(active)
+      ? active.closest(".open-work-item")?.dataset.pr
+      : null,
+    focusedPart = active?.matches?.("[data-work-link]") ? "select" : "a";
   $("#open-work-list").innerHTML = prs
-    .map(
-      (p) =>
-        `<a class="list-item open-work-item" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer"><strong>#${esc(p.number)} ${esc(p.title)}${p.draft ? ' <span class="open-work-draft">Draft</span>' : ""}</strong><span>${p.author ? `${esc(p.author.login)} · ` : ""}${p.branch ? `${esc(p.branch)} · ` : ""}${esc(openWorkAge(p.updatedAt))}</span></a>`,
-    )
+    .map((p) => {
+      const g = guesses.get(p.number),
+        lane = g && state.lanes.find((l) => l.id === g.lane),
+        link = Object.hasOwn(links, String(p.number))
+          ? links[String(p.number)]
+          : null;
+      const guess = lane
+        ? `<span class="open-work-guess-text"><span class="open-work-guess-tag" data-kind="${g.reason === "human" ? "human" : "guess"}">${g.reason === "human" ? "結び付け" : "推定"}</span> #${esc(lane.number)} ${esc(lane.title)} <span class="open-work-guess-why">（${esc(WORK_GUESS_REASONS[g.reason] || "")}）</span></span>`
+        : `<span class="open-work-guess-text is-none">${link?.by === "human" ? "どの PBI にも結び付けない（人が直した）" : link?.by === "ai" ? "推定なし（AI でも見つからない）" : "推定なし"}</span>`;
+      const select = editable
+        ? `<select class="open-work-fix" data-work-link="${esc(p.number)}" aria-label="#${esc(p.number)} の結び付け先を直す"${workLinkBusy ? " disabled" : ""}><option value="">直す…</option>${pbis
+            .filter((l) => l.number !== lane?.number)
+            .map(
+              (l) =>
+                `<option value="${esc(l.number)}">#${esc(l.number)} ${esc(l.title.slice(0, 40))}</option>`,
+            )
+            .join(
+              "",
+            )}${link?.by === "human" && link.pbi === null ? "" : '<option value="none">結び付けない</option>'}</select>`
+        : "";
+      return `<div class="list-item open-work-item" data-pr="${esc(p.number)}"><a class="open-work-link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer"><strong>#${esc(p.number)} ${esc(p.title)}${p.draft ? ' <span class="open-work-draft">Draft</span>' : ""}</strong><span>${p.author ? `${esc(p.author.login)} · ` : ""}${p.branch ? `${esc(p.branch)} · ` : ""}${esc(openWorkAge(p.updatedAt))}</span></a><div class="open-work-guess">${guess}${select}</div></div>`;
+    })
     .join("");
+  if (focusedRow)
+    $("#open-work-list")
+      .querySelector(
+        `.open-work-item[data-pr="${CSS.escape(focusedRow)}"] ${focusedPart}`,
+      )
+      ?.focus();
+  const ask = workGuessCandidates(),
+    button = $("#open-work-ai");
+  if (button) {
+    button.hidden = !(editable && workTrace?.ai && ask > 0);
+    button.disabled = workLinkBusy;
+    button.textContent = `推定の無い ${ask} 件を AI で推定`;
+  }
+  const status = $("#open-work-status");
+  if (status) status.textContent = workTraceMessage;
 }
 function openOpenWork() {
   let dialog = $("#open-work-dialog");
@@ -2034,13 +2091,170 @@ function openOpenWork() {
     dialog.id = "open-work-dialog";
     dialog.className = "open-work-dialog";
     dialog.setAttribute("aria-labelledby", "open-work-heading");
-    dialog.innerHTML = `<div class="open-work-top"><h2 id="open-work-heading">Issue なしの PR</h2><button type="button" class="close-dialog" aria-label="閉じる">×</button></div><p class="open-work-help">Issue に紐づいていない、作業中（オープン）の PR です。GitHub から自動で集めています。PR の本文に「closes #番号」を書くか、Development で Issue を紐づけると、ここから消えてボードの付箋に PR の印が付きます。</p><div id="open-work-list"></div>`;
+    dialog.innerHTML = `<div class="open-work-top"><h2 id="open-work-heading">Issue なしの PR</h2><button type="button" class="close-dialog" aria-label="閉じる">×</button></div><p class="open-work-help">Issue に紐づいていない、作業中（オープン）の PR です。GitHub から自動で集め、PR の本文・ブランチ名・コミットの番号と、作者の作業中の PBI から、どの PBI の作業かを推定して行に「推定」を出します。外れていたら「直す…」で選び直せます（ボードの中だけの記録で、GitHub の Issue は変えません）。PR の本文に「closes #番号」を書くか Development で Issue を紐づけると、ここから消えて付箋に PR の印が付きます。</p><div class="open-work-tools"><button type="button" id="open-work-ai" hidden></button><span id="open-work-status" role="status"></span></div><div id="open-work-list"></div>`;
     dialog.querySelector(".close-dialog").onclick = () => dialog.close();
+    dialog.addEventListener("change", (e) => {
+      const select = e.target.closest?.("[data-work-link]");
+      if (select && select.value) void saveWorkLink(select);
+    });
+    dialog.querySelector("#open-work-ai").onclick = () =>
+      void guessWorkWithAi();
     document.body.append(dialog);
   }
+  workTraceMessage = "";
   renderOpenWorkList();
   dialog.showModal();
-  (dialog.querySelector(".open-work-item") || dialog.querySelector(".close-dialog")).focus();
+  (
+    dialog.querySelector(".open-work-link") ||
+    dialog.querySelector(".close-dialog")
+  ).focus();
+  // ほかの人の直しも見えるよう、開くたびに読み直す（書き込み中は読み直さない）。
+  if (!workLinkBusy) void refreshWorkTrace(true);
+}
+// PR → PBI の推定（2026-12-07、PDCA の P を人の入力なしで回す）。決め方は web/work-guess.js（Worker と同じ）。
+// 人が直した結び付けと、押したときだけ動く AI の推定は、ボードの中だけの記録（/api/work-trace、GitHub には書かない）。
+// 規則で決まる推定は保存せず、毎回 GitHub の今の値から決め直す。公開モードでは記録を読まず、規則の推定だけ出す。
+const WORK_GUESS_REASONS = {
+  human: "人が直した",
+  body: "PR の本文の番号",
+  branch: "ブランチ名の番号",
+  commit: "コミットの番号",
+  chain: "本文が指す PR と同じ",
+  assignee: "作者の作業中の PBI",
+  ai: "AI の推定",
+};
+let workGuessModule = null,
+  workTrace = null,
+  workTraceAdapter = null,
+  workTraceFlight = null,
+  workLinkBusy = false,
+  workTraceMessage = "";
+function validWorkTrace(data) {
+  return (
+    data?.ok === true &&
+    data.links &&
+    typeof data.links === "object" &&
+    !Array.isArray(data.links)
+  );
+}
+async function refreshWorkTrace(force = false) {
+  const source = adapter;
+  if (!source || !(openWorkData?.prs ?? []).length) return;
+  try {
+    workGuessModule ||= await import("./work-guess.js");
+  } catch {
+    return;
+  }
+  if (source !== adapter) return;
+  if (
+    source.loadWorkTrace &&
+    !workTraceFlight &&
+    (force || workTraceAdapter !== source)
+  ) {
+    workTraceFlight = source
+      .loadWorkTrace()
+      .then((data) => {
+        if (source !== adapter || workLinkBusy || !validWorkTrace(data)) return;
+        workTrace = { links: data.links, ai: data.ai === true };
+        workTraceAdapter = source;
+      })
+      .catch(() => {
+        // 読めなければ規則の推定だけを出す（直す・AI は出さない）。
+      })
+      .finally(() => {
+        workTraceFlight = null;
+        paintOpenWork();
+      });
+  }
+  paintOpenWork();
+}
+const workLinks = () =>
+  workTraceAdapter === adapter && workTrace ? workTrace.links : {};
+const workTraceEditable = () =>
+  !!adapter?.saveWorkLink && workTraceAdapter === adapter && !!workTrace;
+function workGuesses() {
+  const prs = openWorkAdapter === adapter ? (openWorkData?.prs ?? []) : [];
+  if (!workGuessModule || !prs.length || snapshotPending) return new Map();
+  return workGuessModule.guessWork(prs, state.lanes, state.tasks, workLinks());
+}
+function workGuessCandidates() {
+  const prs = openWorkAdapter === adapter ? (openWorkData?.prs ?? []) : [];
+  if (!workGuessModule || !prs.length) return 0;
+  return workGuessModule.unguessed(prs, state.lanes, state.tasks, workLinks())
+    .length;
+}
+// 推定した PR を PBI 行に「PR n（推定）」で見せる。押すと一覧を開く。たたんだ行・発表中は出さない。
+function paintWorkGuessChips() {
+  for (const old of $("#board").querySelectorAll(".pr-guess-chip"))
+    old.remove();
+  const byLane = new Map();
+  for (const [number, g] of workGuesses())
+    byLane.set(g.lane, [...(byLane.get(g.lane) || []), [number, g.reason]]);
+  for (const [laneId, found] of byLane) {
+    const numbers = found.map(([n]) => n),
+      guessed = found.some(([, reason]) => reason !== "human");
+    const context = $("#board").querySelector(
+      `[data-pbi-row="${CSS.escape(laneId)}"] .pbi-context`,
+    );
+    if (!context) continue;
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "pr-guess-chip";
+    chip.dataset.openWork = "";
+    chip.textContent = `PR ${numbers.length}${guessed ? "（推定）" : ""}`;
+    chip.setAttribute(
+      "aria-label",
+      `この PBI の作業${guessed ? "と推定した" : "として結び付けた"}、Issue なしの PR ${numbers.length} 件（${numbers.map((n) => "#" + n).join("、")}）。一覧を開く`,
+    );
+    context.querySelector(".pbi-assignees")?.before(chip);
+  }
+}
+async function saveWorkLink(select) {
+  const source = adapter,
+    pr = Number(select.dataset.workLink),
+    pbi = select.value === "none" ? null : Number(select.value);
+  if (!source?.saveWorkLink || workLinkBusy) return;
+  workLinkBusy = true;
+  workTraceMessage = "保存しています…";
+  renderOpenWorkList();
+  try {
+    const data = await source.saveWorkLink(pr, pbi);
+    if (source === adapter && validWorkTrace(data)) {
+      workTrace = { links: data.links, ai: data.ai === true };
+      workTraceAdapter = source;
+      workTraceMessage = `#${pr} を${pbi === null ? "どの PBI にも結び付けない" : ` #${pbi} に結び付ける`}よう直しました。`;
+    }
+  } catch (e) {
+    // 結果が分からないときも自動では送り直さない（開き直して確かめてもらう）。
+    workTraceMessage = e.message;
+  } finally {
+    workLinkBusy = false;
+    if (source === adapter) paintOpenWork();
+    if ($("#open-work-dialog")?.open) renderOpenWorkList();
+  }
+}
+async function guessWorkWithAi() {
+  const source = adapter;
+  if (!source?.guessWorkLinks || workLinkBusy) return;
+  workLinkBusy = true;
+  workTraceMessage = "AI で推定しています…";
+  renderOpenWorkList();
+  try {
+    const data = await source.guessWorkLinks();
+    if (source === adapter && validWorkTrace(data)) {
+      workTrace = { links: data.links, ai: data.ai === true };
+      workTraceAdapter = source;
+      workTraceMessage = data.asked
+        ? `${data.asked} 件を AI で推定しました。外れていたら「直す…」で選び直せます。`
+        : "AI に聞く PR はありませんでした。";
+    }
+  } catch (e) {
+    workTraceMessage = e.message;
+  } finally {
+    workLinkBusy = false;
+    if (source === adapter) paintOpenWork();
+    if ($("#open-work-dialog")?.open) renderOpenWorkList();
+  }
 }
 async function refreshCurrentSprint(force = false) {
   void refreshOpenWork();
@@ -2841,7 +3055,7 @@ function weekdayHoursSince(since, now = Date.now()) {
     JST = 9 * HOUR;
   let hours = 0;
   // 日単位で足す（1 日の中は時間で）。99 日を超えたら打ち切る。
-  for (let t = start; t < now; ) {
+  for (let t = start; t < now;) {
     const local = new Date(t + JST),
       dayEnd =
         Date.UTC(
@@ -3434,20 +3648,20 @@ function render() {
           folded.has(l.id)
             ? `<div class="cell fold-cell" role="cell"><button type="button" class="lane-unfold" data-unfold-lane="${esc(l.id)}" aria-expanded="false" aria-label="${esc(l.title)} を開く（タスク ${done} 件すべて完了）"><span class="fold-done">すべて完了 · ${done} 件</span><span class="fold-open" aria-hidden="true">開く ▾</span></button></div>`
             : `${columns
-          .map((s) => {
-            const list = own.filter((t) => statusColumn(t.status) === s);
-            const overflow = list.length > capacity;
-            const pages = [];
-            for (let i = 0; i < list.length; i += capacity)
-              pages.push(list.slice(i, i + capacity));
-            const content = overflow
-              ? `<div class="cell-viewport" tabindex="0" aria-label="${esc(l.title)} / ${s} の付箋" data-cell-key="${esc(cellKey(l.id, s))}" data-total="${list.length}" data-capacity="${capacity}">${pages.map((items) => `<div class="task-grid cell-page" data-count="${capacity}">${items.map(card).join("")}</div>`).join("")}</div><div class="cell-navigation"><span class="cell-range"></span><button data-cell-step="-1" aria-label="前の${capacity}件" data-tooltip="前の${capacity}件 · Page Up">↑</button><button data-cell-step="1" aria-label="次の${capacity}件" data-tooltip="次の${capacity}件 · Page Down">↓</button></div>`
-              : `<div class="task-grid" data-count="${list.length}">${list.map(card).join("")}</div>`;
-            return `<div class="cell task-cell" role="cell" data-lane="${esc(l.id)}" data-status="${s}">${content}</div>`;
-          })
-          .join(
-            "",
-          )}<div class="cell goal-cell" role="cell">${l.id === present ? presentedGoalButton(l) : goalButton(l)}</div>`
+                .map((s) => {
+                  const list = own.filter((t) => statusColumn(t.status) === s);
+                  const overflow = list.length > capacity;
+                  const pages = [];
+                  for (let i = 0; i < list.length; i += capacity)
+                    pages.push(list.slice(i, i + capacity));
+                  const content = overflow
+                    ? `<div class="cell-viewport" tabindex="0" aria-label="${esc(l.title)} / ${s} の付箋" data-cell-key="${esc(cellKey(l.id, s))}" data-total="${list.length}" data-capacity="${capacity}">${pages.map((items) => `<div class="task-grid cell-page" data-count="${capacity}">${items.map(card).join("")}</div>`).join("")}</div><div class="cell-navigation"><span class="cell-range"></span><button data-cell-step="-1" aria-label="前の${capacity}件" data-tooltip="前の${capacity}件 · Page Up">↑</button><button data-cell-step="1" aria-label="次の${capacity}件" data-tooltip="次の${capacity}件 · Page Down">↓</button></div>`
+                    : `<div class="task-grid" data-count="${list.length}">${list.map(card).join("")}</div>`;
+                  return `<div class="cell task-cell" role="cell" data-lane="${esc(l.id)}" data-status="${s}">${content}</div>`;
+                })
+                .join(
+                  "",
+                )}<div class="cell goal-cell" role="cell">${l.id === present ? presentedGoalButton(l) : goalButton(l)}</div>`
         }</div>`;
       })
       .join("");
@@ -10507,6 +10721,7 @@ async function openSprintReview() {
   button.setAttribute("aria-expanded", "true");
   // PR（#326）は開いた後に読む（閉じたまとめのために読み続けない）。
   void loadReviewPrs(reviewModel);
+  void loadRetro(sprint.milestone);
   sprintCarry.message = "";
   sprintCarry.error = false;
   renderSprintCarry();
@@ -10531,9 +10746,165 @@ async function openSprintReview() {
     reviewModule.renderAdded($("#sprint-review-body"), model);
   }
 }
+// 跡から 3 行（2026-12-07、PDCA の A を人の入力なしで回す）。まとめ（reviewModel）の完了・残り・滞留・途中で
+// 抜けたタスクの数と題だけを送り、AI が「効いたこと・効かなかったこと・次に試すこと」を 3 行で返す。
+// 押したときだけ作り、Sprint ごとに保存して同じ日は作り直さない（サーバーも保存済みを返す）。名前・login・
+// チームが書いた理由と反省は送らない。人は各行に「試す / 見送る」を付けるだけ。ログイン必須の時だけ出す。
+const RETRO_LABELS = ["効いたこと", "効かなかったこと", "次に試すこと"];
+let retroState = { milestone: null, source: null, ready: false };
+function validRetro(r) {
+  return (
+    r &&
+    typeof r.day === "string" &&
+    Array.isArray(r.lines) &&
+    r.lines.length === 3 &&
+    r.lines.every((l) => typeof l === "string") &&
+    Array.isArray(r.verdicts)
+  );
+}
+function retroFacts(m) {
+  const planned = m.pbis.filter((p) => !p.canceled);
+  const left = { moved: 0, cancelled: 0, out: 0 };
+  for (const i of m.left?.items ?? [])
+    if (Object.hasOwn(left, i.kind)) left[i.kind]++;
+  return {
+    sprint: m.sprint || "",
+    goal: (m.sprintGoal || "").split("\n")[0].slice(0, 200),
+    pbis: planned.slice(0, 10).map((p) => ({
+      title: p.title.slice(0, 120),
+      done: !!p.done,
+      taskDone: p.taskDone,
+      taskTotal: p.taskTotal,
+    })),
+    completedSp: m.spKnown && m.plannedSp ? m.completedSp : null,
+    plannedSp: m.spKnown && m.plannedSp ? m.plannedSp : null,
+    remaining: planned
+      .flatMap((p) => p.remaining)
+      .slice(0, 15)
+      .map((t) => ({ title: t.title.slice(0, 120), status: t.status || "" })),
+    stalls: (m.stalls?.items ?? []).slice(0, 10).map((i) => ({
+      title: i.title.slice(0, 120),
+      status: i.status,
+      days: i.days,
+    })),
+    left,
+    added: m.added?.tasks ?? 0,
+  };
+}
+async function loadRetro(milestone) {
+  const source = adapter;
+  retroState = { milestone, source, ready: false };
+  renderRetro();
+  if (!source?.loadRetro || !Number.isSafeInteger(milestone) || milestone < 1)
+    return;
+  let data = null;
+  try {
+    data = await source.loadRetro(milestone);
+  } catch {
+    data = null;
+  }
+  if (retroState.source !== source || retroState.milestone !== milestone)
+    return;
+  if (data?.ok === true)
+    Object.assign(retroState, {
+      ready: true,
+      retro: validRetro(data.retro) ? data.retro : null,
+      today: typeof data.today === "string" ? data.today : "",
+      ai: data.ai === true,
+      busy: false,
+      message: "",
+    });
+  renderRetro();
+}
+function renderRetro() {
+  const section = $("#sprint-retro"),
+    r = retroState;
+  section.hidden =
+    !r.ready || r.source !== adapter || (!r.retro && !r.ai) || !reviewModel;
+  if (section.hidden) return;
+  const day = r.retro?.day ?? "";
+  $("#sprint-retro-lines").innerHTML = r.retro
+    ? r.retro.lines
+        .map((line, i) => {
+          const v = r.retro.verdicts[i] ?? null;
+          return `<li class="sprint-retro-line" data-verdict="${v ?? ""}"><span class="sprint-retro-label">${RETRO_LABELS[i]}</span><span class="sprint-retro-text">${esc(line)}</span><span class="sprint-retro-verdict"><button type="button" data-retro-verdict="${i}:adopt" aria-pressed="${v === "adopt"}"${r.busy ? " disabled" : ""}>試す</button><button type="button" data-retro-verdict="${i}:reject" aria-pressed="${v === "reject"}"${r.busy ? " disabled" : ""}>見送る</button></span></li>`;
+        })
+        .join("")
+    : "";
+  const make = $("#sprint-retro-make");
+  make.hidden = !r.ai || day === r.today;
+  make.disabled = r.busy || !reviewModel?.pbis.length;
+  make.textContent = r.retro ? "今日の跡でまとめ直す" : "3 行にまとめる";
+  $("#sprint-retro-status").textContent =
+    r.message ||
+    (r.retro
+      ? `${day.slice(5).replace("-", "/")} の跡から作成${day === r.today ? "（今日はもう作り直しません）" : ""}`
+      : "");
+}
+async function makeRetro() {
+  const r = retroState,
+    source = adapter;
+  if (!source?.makeRetro || r.busy || r.source !== source || !reviewModel)
+    return;
+  r.busy = true;
+  r.message = "AI でまとめています…";
+  renderRetro();
+  try {
+    const data = await source.makeRetro(r.milestone, retroFacts(reviewModel));
+    if (retroState !== r) return;
+    if (validRetro(data?.retro)) {
+      r.retro = data.retro;
+      r.today = data.today || r.today;
+    }
+    r.message = "";
+  } catch (e) {
+    // 結果が分からないときも自動では送り直さない。
+    if (retroState === r) r.message = e.message;
+  } finally {
+    if (retroState === r) {
+      r.busy = false;
+      renderRetro();
+    }
+  }
+}
+async function setRetroVerdict(button) {
+  const r = retroState,
+    source = adapter;
+  if (!source?.setRetroVerdict || r.busy || !r.retro) return;
+  const [index, verdict] = button.dataset.retroVerdict.split(":");
+  const i = Number(index),
+    next = r.retro.verdicts[i] === verdict ? null : verdict;
+  r.busy = true;
+  r.message = "";
+  renderRetro();
+  try {
+    const data = await source.setRetroVerdict(
+      r.milestone,
+      r.retro.day,
+      i,
+      next,
+    );
+    if (retroState === r && validRetro(data?.retro)) r.retro = data.retro;
+  } catch (e) {
+    if (retroState === r) r.message = e.message;
+  } finally {
+    if (retroState === r) {
+      r.busy = false;
+      renderRetro();
+      $(`#sprint-retro [data-retro-verdict="${index}:${verdict}"]`)?.focus();
+    }
+  }
+}
+$("#sprint-retro-make").addEventListener("click", () => void makeRetro());
+$("#sprint-retro-lines").addEventListener("click", (e) => {
+  const button = e.target.closest("[data-retro-verdict]");
+  if (button) void setRetroVerdict(button);
+});
 // 公開範囲の失効時は、まとめの表示も書きかけの理由・反省も残さない。
 function clearSprintReview() {
   reviewModel = null;
+  retroState = { milestone: null, source: null, ready: false };
+  $("#sprint-retro").hidden = true;
   reviewEntered = { adapter: null, sprint: "", until: 0, value: null };
   reviewPrCache = { adapter: null, items: new Map() };
   reviewNext = { model: null, promise: null, value: null };
