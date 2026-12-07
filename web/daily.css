@@ -370,11 +370,22 @@ kbd {
 }
 .rail-foot {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
 }
+/* 「次へ」を広く、押し間違いの戻りに「前へ」を横に。並び・呼び名は次の行（2026-12-07）。 */
 .rail-foot #phase-next {
-  flex: 1;
+  flex: 2 1 0;
+}
+.rail-foot #phase-prev {
+  flex: 1 1 0;
+}
+.rail-foot #edit-order {
+  flex: 1 1 100%;
+}
+.rail-foot kbd {
+  color: var(--text);
 }
 #edit-order[aria-pressed="true"] {
   background: var(--selected);

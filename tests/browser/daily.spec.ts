@@ -370,6 +370,40 @@ test("8 つのフェーズを左に並べ、キーボードと「次へ」で欠
   expect(box!.width / vw).toBeLessThan(0.25);
 });
 
+test("前へ・次へはボタンにキーを出し、矢印・J/K・PageUp/PageDown で動く。入力中は効かず、戻っても記入は消えない", async ({
+  page,
+}) => {
+  // 12/7 のデイリーで「次へをマウスで押すのが面倒、押し間違いで戻りたい」（オーナー）。
+  const { posts } = server(page);
+  await page.goto("/daily");
+  const title = page.locator("#stage-title");
+  await expect(page.locator("#phase-next kbd")).toHaveText("↓");
+  await expect(page.locator("#phase-prev kbd")).toHaveText("↑");
+  await page.locator("body").press("ArrowRight");
+  await expect(title).toHaveText("Alice Example");
+  await page.locator("#f-today").fill("発表資料を作る");
+  // 入力欄で打っている間は、矢印も文字も番を動かさない。
+  await page.locator("#f-today").press("ArrowRight");
+  await page.locator("#f-today").press("j");
+  await expect(title).toHaveText("Alice Example");
+  await expect(page.locator("#f-today")).toHaveValue("発表資料を作るj");
+  await page.locator("#f-today").fill("発表資料を作る");
+  await page.locator("#f-today").press("Escape");
+  await page.locator("body").press("PageDown");
+  await expect(title).toHaveText("bob");
+  // 押し間違えたら戻る。戻っても記入は消えない。
+  await page.getByRole("button", { name: /前へ/ }).click();
+  await expect(title).toHaveText("Alice Example");
+  await expect(page.locator("#f-today")).toHaveValue("発表資料を作る");
+  await page.locator("body").press("PageUp");
+  await expect(title).toHaveText("全体の連絡・共有事項");
+  await page.locator("body").press("ArrowLeft");
+  await expect(title).toHaveText("全体の連絡・共有事項");
+  await expect
+    .poll(() => posts.filter((p) => p.op === "entry").at(-1))
+    .toMatchObject({ login: "alice", fields: { today: "発表資料を作る" } });
+});
+
 test("記入は少し待って自動で保存し、前日の予定とのつながりと GitHub の案を出す", async ({
   page,
 }) => {
