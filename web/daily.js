@@ -3448,7 +3448,9 @@ function renderMicChoice() {
     ? "教室のマイク（つながっていません）"
     : live.mic.state === "listening"
       ? "教室のマイク（聞き取り中）"
-      : "教室のマイク（待機中）";
+      : live.mic.state === "reconnecting"
+        ? "教室のマイク（つなぎ直し中）"
+        : "教室のマイク（待機中）";
   select.value = choice;
   select.disabled = voice.active;
   select.dataset.mic = live.mic ? "on" : "off";
@@ -3487,7 +3489,10 @@ function startClassroomVoice() {
     if (
       voice.remote &&
       Date.now() - voice.remoteSince > MIC_ACK_MS &&
-      !(live.mic?.state === "listening" && live.mic.session === voice.session)
+      !(
+        ["listening", "reconnecting"].includes(live.mic?.state) &&
+        live.mic.session === voice.session
+      )
     )
       voiceState(
         live.mic
@@ -3508,6 +3513,9 @@ function onMicState(mic) {
         toast("教室のマイクとの接続が切れました。戻れば続きから聞き取ります。");
     } else if (mic.session === voice.session) {
       if (mic.state === "listening") voiceState("● 教室のマイクで聞き取り中");
+      // 教室のマイクの音声認識・マイクの読み取りが切れ、教室の PC が自分でつなぎ直している（人の操作は要らない）。
+      else if (mic.state === "reconnecting")
+        voiceState("● 教室のマイクをつなぎ直しています…");
       else if (mic.state === "error") stopVoice(micErrorMessage(mic.error));
       else if (mic.error === "time_limit")
         stopVoice("30 分たったので音声入力を止めました。");

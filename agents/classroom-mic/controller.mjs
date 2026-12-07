@@ -1,11 +1,26 @@
 // 教室のマイク（#266）の聞き取りの開始と停止の判断。入出力（中継・音声認識・録音）は deps から受け取る。
 // 守ること: 進行役が「教室のマイク」で音声入力を始めた回（session）の間だけマイクを開いて送る。
-// それ以外の間は録音の処理を起動しない（音を一切送らない）。1 回は 30 分まで。止まった回は自動でやり直さない。
+// それ以外の間は録音の処理を起動しない（音を一切送らない）。1 回は 30 分まで。
+// 回の途中で音声認識やマイクの読み取りが切れたら、同じ回の中で自動でつなぎ直す（2026-12-07、続けて 5 回まで）。
+// つなぎ直しの間の音は 5 秒まで貯めて、つながったら送る。時間切れ・回数の上限・設定の誤りで止まった回は自動でやり直さない。
 
 export const VOICE_MAX_MS = 30 * 60_000;
 /** 進行役の画面が切れたとき（止めたのではないとき）に、つなぎ直しを待つ時間。 */
 export const GRACE_MS = 45_000;
+/** 続けて失敗してよい回数（音声の一時トークンは 1 日の回数をチームで共有するので、無限には回さない）。 */
+export const RETRY_MAX = 5;
+const RETRY_BASE_MS = 1000;
+/** これだけ聞き取りが続いたら、失敗の数を数え直す。 */
+const STEADY_MS = 60_000;
+/** つなぎ直しの間に貯める音（100ms × 50 = 5 秒）。 */
+const BUFFER_CHUNKS = 50;
 const BEAT_MS = 10_000;
+/** つなぎ直しても直らない失敗（その回は止める）。 */
+const FATAL = new Set([
+  "voice_daily_limit",
+  "voice_not_configured",
+  "device_not_allowed",
+]);
 
 /**
  * @param {{
@@ -22,7 +37,10 @@ export function createController(deps) {
   const later = deps.setTimeout ?? setTimeout;
   const cancel = deps.clearTimeout ?? clearTimeout;
   const now = deps.now ?? Date.now;
-  /** @type {null | {session: string, rec: any, capture: any, limit: any, grace: any, beatAt: number, stopped: boolean}} */
+  /**
+   * @type {null | {session: string, terms: string[], rec: any, open: boolean, capture: any, limit: any, grace: any,
+   *   retry: any, failures: number, listeningSince: number, beatAt: number, buffer: Buffer[], stopped: boolean}}
+   */
   let cur = null;
   const done = new Set(); // 止まった回（時間切れ・失敗）。同じ回を自動でやり直さない。
 
@@ -35,6 +53,26 @@ export function createController(deps) {
     });
   }
 
+  function closeRec(c) {
+    const rec = c.rec;
+    c.rec = null;
+    c.open = false;
+    try {
+      rec?.close();
+    } catch {
+      /* 閉じている */
+    }
+  }
+  function stopCapture(c) {
+    const capture = c.capture;
+    c.capture = null;
+    try {
+      capture?.stop();
+    } catch {
+      /* 止まっている */
+    }
+  }
+
   function stop(state = "idle", error) {
     const c = cur;
     if (!c) return;
@@ -42,82 +80,149 @@ export function createController(deps) {
     c.stopped = true;
     cancel(c.limit);
     cancel(c.grace);
-    try {
-      c.capture?.stop();
-    } catch {
-      /* 止まっている */
-    }
-    try {
-      c.rec?.close();
-    } catch {
-      /* 閉じている */
-    }
+    cancel(c.retry);
+    stopCapture(c);
+    closeRec(c);
+    c.buffer = [];
     log(`stopped ${state}${error ? " " + error : ""}`);
     report(state, c.session, error);
   }
 
-  function fail(session, code) {
-    if (cur?.session !== session) return;
-    done.add(session);
+  /** 回を止める失敗（やり直さない）。 */
+  function fail(c, code) {
+    if (cur !== c) return;
+    done.add(c.session);
     stop("error", code);
   }
 
-  async function start(session, terms) {
-    stop("idle");
-    const c = {
-      session,
-      rec: null,
-      capture: null,
-      limit: null,
-      grace: null,
-      beatAt: 0,
-      stopped: false,
-    };
-    cur = c;
-    log("starting");
+  /** 音声認識・マイクの読み取りが切れた。回の中でつなぎ直す（続けての失敗が上限を超えたら止める）。 */
+  function drop(c, code, part) {
+    if (cur !== c || c.stopped) return;
+    if (part === "rec") closeRec(c);
+    else stopCapture(c);
+    // しばらく聞き取れていたなら、たまの切断として数え直す。
+    if (c.listeningSince && now() - c.listeningSince >= STEADY_MS)
+      c.failures = 0;
+    c.listeningSince = 0;
+    c.failures++;
+    if (c.failures > RETRY_MAX) return fail(c, code);
+    log(`reconnecting ${code} ${c.failures}`);
+    report("reconnecting", c.session, code);
+    if (c.retry) return; // もう一方のつなぎ直しを待っている
+    c.retry = later(
+      () => {
+        c.retry = null;
+        if (cur !== c) return;
+        if (!c.rec) void connectRec(c);
+        if (!c.capture && c.open) openCapture(c);
+      },
+      RETRY_BASE_MS * 2 ** (c.failures - 1),
+    );
+  }
+
+  function openCapture(c) {
+    if (c.capture || c.stopped) return;
+    c.capture = deps.startCapture({
+      onData: (pcm) => {
+        if (c.stopped) return;
+        if (c.open && c.rec) {
+          c.rec.send(pcm);
+          if (now() - c.beatAt >= BEAT_MS) {
+            c.beatAt = now();
+            deps.sendLive({ t: "beat" });
+          }
+        } else {
+          // 音声認識をつなぎ直している間の音は貯めておく（話の途中で切れても、つながれば続きから送る）。
+          c.buffer.push(pcm);
+          if (c.buffer.length > BUFFER_CHUNKS) c.buffer.shift();
+        }
+      },
+      onExit: () => drop(c, "mic_unavailable", "capture"),
+    });
+    listening(c);
+  }
+
+  function listening(c) {
+    if (!c.open || !c.capture || c.stopped) return;
+    c.listeningSince = now();
+    for (const pcm of c.buffer.splice(0)) c.rec.send(pcm);
+    log("listening");
+    report("listening", c.session);
+  }
+
+  async function connectRec(c) {
     let r;
     try {
       r = await deps.voiceToken();
     } catch {
       r = { ok: false, data: {} };
     }
-    if (c.stopped) return;
-    if (!r.ok)
-      return fail(session, safeCode(r.data?.error) || "voice_unavailable");
-    c.rec = deps.openRecognizer({
+    if (c.stopped || cur !== c) return;
+    if (!r.ok) {
+      const code = safeCode(r.data?.error) || "voice_unavailable";
+      if (FATAL.has(code)) return fail(c, code);
+      return drop(c, code, "rec");
+    }
+    const rec = deps.openRecognizer({
       token: r.data,
-      terms,
+      terms: c.terms,
       onPartial: (text) => {
-        if (!c.stopped)
-          deps.sendLive({ t: "heard", kind: "partial", text, session });
+        if (!c.stopped && c.rec === rec)
+          deps.sendLive({
+            t: "heard",
+            kind: "partial",
+            text,
+            session: c.session,
+          });
       },
       onCommitted: (text) => {
-        if (!c.stopped)
-          deps.sendLive({ t: "heard", kind: "commit", text, session });
+        if (!c.stopped && c.rec === rec)
+          deps.sendLive({
+            t: "heard",
+            kind: "commit",
+            text,
+            session: c.session,
+          });
       },
-      onFail: (code) => fail(session, code),
+      onFail: (code) => {
+        if (c.rec === rec) drop(c, code, "rec");
+      },
       onOpen: () => {
-        if (c.stopped) return;
-        // 音声認識につながってから、初めてマイクを開く。
-        c.capture = deps.startCapture({
-          onData: (pcm) => {
-            if (c.stopped) return;
-            c.rec.send(pcm);
-            if (now() - c.beatAt >= BEAT_MS) {
-              c.beatAt = now();
-              deps.sendLive({ t: "beat" });
-            }
-          },
-          onExit: () => fail(session, "mic_unavailable"),
-        });
-        c.limit = later(() => {
-          done.add(session);
-          stop("idle", "time_limit");
-        }, VOICE_MAX_MS);
-        log("listening");
-        report("listening", session);
+        if (c.stopped || c.rec !== rec) return;
+        c.open = true;
+        // 初めて音声認識につながってから、マイクを開く。30 分はそこから数える。
+        if (!c.limit)
+          c.limit = later(() => {
+            done.add(c.session);
+            stop("idle", "time_limit");
+          }, VOICE_MAX_MS);
+        if (c.capture) listening(c);
+        else openCapture(c);
       },
     });
+    c.rec = rec;
+  }
+
+  function start(session, terms) {
+    stop("idle");
+    const c = {
+      session,
+      terms,
+      rec: null,
+      open: false,
+      capture: null,
+      limit: null,
+      grace: null,
+      retry: null,
+      failures: 0,
+      listeningSince: 0,
+      beatAt: 0,
+      buffer: [],
+      stopped: false,
+    };
+    cur = c;
+    log("starting");
+    void connectRec(c);
   }
 
   return {
@@ -130,7 +235,7 @@ export function createController(deps) {
           return;
         }
         if (done.has(session)) return;
-        void start(session, Array.isArray(terms) ? terms : []);
+        start(session, Array.isArray(terms) ? terms : []);
         return;
       }
       if (!cur) return;
@@ -144,9 +249,11 @@ export function createController(deps) {
         }, GRACE_MS);
       }
     },
-    /** 中継につなぎ直したとき。聞き取り中なら、その状態を伝え直す。 */
+    /** 中継につなぎ直したとき。聞き取り中・つなぎ直し中なら、その状態を伝え直す。 */
     reconnected() {
-      if (cur?.capture) report("listening", cur.session);
+      if (!cur) return;
+      if (cur.open && cur.capture) report("listening", cur.session);
+      else if (cur.failures) report("reconnecting", cur.session);
     },
     stop,
     get session() {

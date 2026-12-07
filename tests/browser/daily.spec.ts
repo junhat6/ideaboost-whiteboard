@@ -1788,6 +1788,23 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
   });
   await expect(page.locator("#f-yesterday")).toHaveValue("企画書の修正");
   await expect(viewer.locator("#f-yesterday")).toHaveValue("企画書の修正");
+  // 教室の PC が音声認識をつなぎ直している間は、そう出す（音声入力は止めない）。戻れば聞き取り中に戻る。
+  room.say({
+    t: "mic-state",
+    state: "reconnecting",
+    session,
+    error: "recognizer_closed",
+  });
+  await expect(page.locator("#voice-state")).toHaveText(
+    "● 教室のマイクをつなぎ直しています…",
+  );
+  await expect(
+    page.getByRole("button", { name: "音声入力を止める" }),
+  ).toBeVisible();
+  room.say({ t: "mic-state", state: "listening", session });
+  await expect(page.locator("#voice-state")).toHaveText(
+    "● 教室のマイクで聞き取り中",
+  );
   // この PC のマイクは開かない。
   expect(
     await page.evaluate(
