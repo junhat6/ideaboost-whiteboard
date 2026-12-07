@@ -7288,6 +7288,118 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
   font-weight: 600;
 }
 
+/* 終わった PBI の行（2026-12-07）。子がすべて完了した行は 40px の 1 本のバーにたたみ、
+   空いた高さを動いている行へ渡す。PBI の題と進捗は左に残し、右は「すべて完了 · 開く」の 1 つのボタン。 */
+.board-row.is-folded .fold-cell {
+  grid-column: 2 / -1;
+  padding: 0;
+  display: flex;
+  background: var(--canvas);
+}
+.board-row.is-folded .pbi-cell {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding-block: 0;
+  overflow: hidden;
+}
+.board-row.is-folded .pbi-cell > .pbi-context {
+  display: none;
+}
+.board-row.is-folded .pbi-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-block: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.board-row.is-folded .pbi-title-text {
+  max-height: none !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-row.is-folded .lane-progress {
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
+}
+.board-row.is-folded .progress-track,
+.board-row.is-folded .lane-hours {
+  display: none;
+}
+.lane-unfold {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+.lane-unfold:hover {
+  background: var(--selected);
+  color: var(--ink);
+}
+.lane-unfold:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.fold-done::before {
+  content: "✓ ";
+  color: var(--done);
+}
+.lane-fold {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  padding: 1px 6px;
+  cursor: pointer;
+||||||| 781a5f2
+/* Done の付箋は脇役（2026-12-07）。終わった仕事が黄色いまま一番多く並ぶと、Doing・Wait が埋もれる。
+   塗りを灰に寄せ、文字を muted にし、セルの中で四辺 3px 小さくする。種類の手がかりは枠の色に残す。
+   Done なのに Open（#259）の橙の破線はこの後ろの規則より優先される（属性つきで詳細度が高い）。 */
+.task-cell[data-status="Done"] .task.type-task,
+.task-cell[data-status="Done"] .task.type-research,
+.task-cell[data-status="Done"] .task.type-unknown {
+  background: var(--done-fill);
+  color: var(--muted);
+  box-shadow: none;
+}
+.task-cell[data-status="Done"] .task .person,
+.task-cell[data-status="Done"] .task .task-top {
+  color: var(--muted);
+}
+.task-cell[data-status="Done"] .task .avatar,
+.task-cell[data-status="Done"] .task img {
+  opacity: 0.7;
+}
+.task-cell[data-status="Done"] .task-grid > .task {
+  margin: 3px;
+}
+:root {
+  --done-fill: #f1f3f6;
+}
+[data-theme="dark"] {
+  --done-fill: #2a2f38;
+}
+[data-theme="dark"] .task-cell[data-status="Done"] .task.type-task,
+[data-theme="dark"] .task-cell[data-status="Done"] .task.type-research,
+[data-theme="dark"] .task-cell[data-status="Done"] .task.type-unknown,
+[data-theme="dark"] .task-cell[data-status="Done"] .task .person,
+[data-theme="dark"] .task-cell[data-status="Done"] .task .task-top {
+  color: var(--muted);
+}
+
 /* 滞留（2026-12-07）。Doing・Wait で今の Status になってから土日を除いて 24 時間以上の付箋に「Nd」、
    48 時間以上は内側 2px の枠を強い色に（配置を変えないよう outline）。観測ベースの停滞（#97、Y）が
    出ている付箋では重ねない。 */
