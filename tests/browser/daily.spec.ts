@@ -1177,7 +1177,7 @@ test("開いたままの画面に新しい版が出たら「読み込み直す�
   await expect(page.locator("#update-note")).toBeHidden();
 });
 
-test("音声: 話している途中で次の人へ移っても、確定した発言は話し始めた人の番に入る。番は音声では動かない", async ({
+test("音声: 話している途中で次の人へ移ったら、押した時点までを前の人に、続きを移った先の人の字幕と欄に入れる。番は音声では動かない", async ({
   page,
 }) => {
   await fakeVoice(page);
@@ -1189,21 +1189,30 @@ test("音声: 話している途中で次の人へ移っても、確定した発
   await page.getByRole("button", { name: "音声入力" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
-  await say("partial_transcript", "今日やることは発表");
+  // 教室の雑音で無音の区切りが来ないまま、次の人が話し始める。
+  await say("partial_transcript", "今日やることは発表資料です");
   await page.getByRole("button", { name: /次へ/ }).click();
   await expect(page.locator("#stage-title")).toHaveText("bob");
-  // 移った先の字幕に、前の人の途中の文字を出さない。
-  await say("partial_transcript", "今日やることは発表資料");
-  await expect(page.locator(".caption-text .partial")).toHaveCount(0);
-  await say("committed_transcript", "今日やることは発表資料を作ります");
+  // 移った直後から、移った先の字幕に続きが出る（前の人の文字は出さない）。
+  await say("partial_transcript", "今日やることは発表資料です 昨日は企画書");
+  await expect(page.locator(".caption-text .partial")).toHaveText(
+    "昨日は企画書",
+  );
+  // 確定では句読点が入っても、押した時点で分ける。
+  await say(
+    "committed_transcript",
+    "今日やることは、発表資料です。昨日は企画書を直しました。",
+  );
   await expect
     .poll(() => aiCalls.filter((c) => c.mode === "tidy").map((c) => c.name))
-    .toContain("Alice Example");
+    .toEqual(expect.arrayContaining(["Alice Example", "bob"]));
   expect(
     aiCalls.find((c) => c.mode === "tidy" && c.name === "Alice Example")!
       .transcript,
-  ).toBe("今日やることは発表資料を作ります");
-  await expect(page.locator("#f-today")).toHaveValue("");
+  ).toBe("今日やることは発表資料です");
+  expect(
+    aiCalls.findLast((c) => c.mode === "tidy" && c.name === "bob")!.transcript,
+  ).toBe("昨日は企画書を直しました。");
   // 番は人が動かす。音声の「じゃあ次」「次は〇〇」では動かさない（オーナーの判断、ADR 028 改訂 3）。
   await say("committed_transcript", "はい。じゃあ次。");
   await say("committed_transcript", "で、次は、carol。carolさんお願いします");

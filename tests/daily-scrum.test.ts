@@ -1536,3 +1536,21 @@ test("既定の別名（secret）は settings に混ぜず defaultAliases とし
   for (const bad of [undefined, "{", "[]", JSON.stringify({ alice: 1 })])
     assert.deepEqual((await read(bad)).defaultAliases, {});
 });
+
+test("番を替えた時点での区切りの切り分けは、確定で句読点や空白が入っても同じ位置で分ける", async () => {
+  const { spokenLength, afterSpoken } =
+    await import("../web/daily-recognizer.js");
+  const before = "今日やることは発表資料です";
+  const n = spokenLength(before);
+  assert.equal(
+    afterSpoken("今日やることは発表資料です 昨日は企画書", n),
+    "昨日は企画書",
+  );
+  assert.equal(
+    afterSpoken("今日やることは、発表資料です。昨日は企画書を直しました。", n),
+    "昨日は企画書を直しました。",
+  );
+  // 確定が前の分より短い（言い直された）ときは、続きを作らない。
+  assert.equal(afterSpoken("今日は発表", n), "");
+  assert.equal(afterSpoken("、はい", 0), "はい");
+});

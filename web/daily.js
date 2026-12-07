@@ -33,7 +33,9 @@ import {
 import { discordDigest } from "./daily-discord.js";
 import {
   VOICE_MAX_MS,
+  afterSpoken,
   openMicrophone,
+  spokenLength,
   startRecognizer,
 } from "./daily-recognizer.js";
 
@@ -335,6 +337,7 @@ function selectPhase(key, { focus = false } = {}) {
   if (!phaseKeys().includes(key)) return;
   const prev = state.phase;
   if (prev !== key) {
+    cutSegment(key);
     stopFollowing();
     if (isHost()) sendLive({ t: "phase", phase: key });
   }
@@ -3256,7 +3259,10 @@ const voice = {
   stopTimer: null,
   phaseLock: false,
   lastField: new Map(), // `${date}|${phase}` → 前置きの無い続きを入れる欄（AI が使えないときの予備）
-  anchor: null, // 話し始めた時点の {date, phase}。確定した区切りはここへ入れる。
+  // 話し始めた時点の {date, phase, skip}。確定した区切りはここへ入れる。skip は、区切りの途中で番を替えたときに
+  // 前の人へ渡した先頭の文字数（句読点・空白を除く。同じ区切りの続きは、その後ろだけを今の人のものにする）。
+  anchor: null,
+  partial: "", // 今の区切りの確定前の文字（音声認識から届いたまま）
   composing: false, // 日本語入力の変換中
   pending: [], // 変換中に届いた確定（変換が終わってから流し込む）
 };
@@ -3380,14 +3386,36 @@ function voiceStarted(text) {
     document.dispatchEvent(new CustomEvent("daily-voice-started"));
 }
 function heardPartial(text) {
-  if (!voice.anchor && (text || "").trim())
-    voice.anchor = { date: state.date, phase: state.phase };
-  showPartial(state.phase, text || "");
+  voice.partial = text || "";
+  if (!voice.anchor && voice.partial.trim())
+    voice.anchor = { date: state.date, phase: state.phase, skip: 0 };
+  showPartial(state.phase, afterSpoken(voice.partial, voice.anchor?.skip ?? 0));
 }
 function heardCommitted(text) {
-  const anchor = voice.anchor ?? { date: state.date, phase: state.phase };
+  const anchor = voice.anchor ?? {
+    date: state.date,
+    phase: state.phase,
+    skip: 0,
+  };
   voice.anchor = null;
-  onCommitted(text || "", anchor);
+  voice.partial = "";
+  onCommitted(afterSpoken(text || "", anchor.skip), anchor);
+}
+/**
+ * 区切りの途中で番を替えた（話し続けていて、無音で区切られる前に「次へ」を押した）。
+ * それまでに聞こえた分は前の人の言葉として確定させ、同じ区切りの続きは移った先の人の字幕と欄に入れる。
+ * 区切りを待つと、教室の雑音で無音が来ない間は次の人の字幕が出ず、その人の最初の言葉が前の人の欄へ入るため。
+ */
+function cutSegment(phase) {
+  const a = voice.anchor;
+  if (!voice.active || !a || a.date !== state.date || a.phase === phase) return;
+  const heard = afterSpoken(voice.partial, a.skip);
+  voice.anchor = {
+    date: state.date,
+    phase,
+    skip: a.skip + spokenLength(heard),
+  };
+  if (heard.trim()) onCommitted(heard, a);
 }
 
 // ---------- 教室のマイク（#266） ----------
@@ -3510,6 +3538,7 @@ function stopVoice(note) {
     session: "",
     remoteTimer: null,
     anchor: null,
+    partial: "",
   });
   clearTimeout(voice.stopTimer);
   // 進行役を降りると、教室のマイクも止まる（中継が教室のマイクへ伝える）。
