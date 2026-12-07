@@ -2534,6 +2534,49 @@ const sprintName = (m) => (m ? m.title || `#${m.number}` : "Sprint なし");
 function sprintMismatchText(mismatch) {
   return `親 PBI と Sprint が違う（タスクは ${sprintName(mismatch.task)}、PBI は ${sprintName(mismatch.pbi)}）`;
 }
+// 滞留（2026-12-07）。Doing・Wait の付箋が今の Status になってからの経過を、GitHub の Project の
+// Status 値の更新時刻（statusSince）から出す。人には入力させない。土日（JST）は数えない（月曜の朝に
+// 全部が赤くならないように）。24 時間で「1d」、48 時間以上で枠を強い色に。保存中・読めない時刻は出さない。
+const STALE_COLUMNS = new Set(["Doing", "Wait"]);
+function weekdayHoursSince(since, now = Date.now()) {
+  const start = Date.parse(since);
+  if (!Number.isFinite(start) || start > now) return null;
+  const HOUR = 3600000,
+    JST = 9 * HOUR;
+  let hours = 0;
+  // 日単位で足す（1 日の中は時間で）。99 日を超えたら打ち切る。
+  for (let t = start; t < now; ) {
+    const local = new Date(t + JST),
+      dayEnd =
+        Date.UTC(
+          local.getUTCFullYear(),
+          local.getUTCMonth(),
+          local.getUTCDate() + 1,
+        ) - JST,
+      until = Math.min(dayEnd, now),
+      weekday = local.getUTCDay();
+    if (weekday !== 0 && weekday !== 6) hours += (until - t) / HOUR;
+    t = until;
+    if (hours > 24 * 99) break;
+  }
+  return hours;
+}
+function staleAge(t) {
+  if (
+    !STALE_COLUMNS.has(statusColumn(t.status)) ||
+    typeof t.statusSince !== "string" ||
+    issueSaves.has(t.id)
+  )
+    return null;
+  const hours = weekdayHoursSince(t.statusSince);
+  if (hours === null || hours < 24) return null;
+  return { days: Math.floor(hours / 24), strong: hours >= 48 };
+}
+function staleAgeMark(t, age) {
+  if (!age) return "";
+  const label = `${t.status} のまま ${age.days} 日（土日を除く。GitHub の Status の更新から）`;
+  return `<span class="stale-age" role="img" aria-label="${esc(label)}">${age.days}d</span>`;
+}
 function card(t) {
   const { kind } = issueTypeStyle(t.type);
   const label = typeof t.type === "string" && t.type ? t.type : "未設定";
@@ -2546,8 +2589,9 @@ function card(t) {
     // 使い方の説明で同じことを文字でも伝える（付箋に title は付けない契約）。Status は推測で変えない。
     openInDone = t.state === "OPEN" && statusColumn(t.status) === "Done",
     mismatch = sprintMismatch(t),
-    wait = awaitingReply(t);
-  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${wait ? ` / ${esc(replyWaitText(wait))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${linkedPrMark(t)}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
+    wait = awaitingReply(t),
+    age = staleAge(t);
+  return `<article class="task type-${kind}${age?.strong ? " is-stale" : ""}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${wait ? ` / ${esc(replyWaitText(wait))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${staleAgeMark(t, age)}${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${linkedPrMark(t)}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
 }
 // Fit only the presentation, never the Issue title. If the available area is
 // genuinely too small at 11px, expose whole scrollable lines (and the drawer).
@@ -2910,6 +2954,23 @@ function renderAfterAsyncChange() {
   }
   render();
 }
+// Doing の目安（2026-12-07）。表示中の作業の担当者数 × WIP_PER_PERSON を上限の目安とし、
+// 超えたら見出しだけを警告の色にする。誰が多いかは出さない（人ではなく、チームの仕掛かりの量を見る）。
+const WIP_PER_PERSON = 2;
+function wipGuide(tasks) {
+  const people = new Set();
+  for (const t of tasks)
+    if (statusColumn(t.status))
+      for (const p of t.assignees || []) if (p?.login) people.add(p.login);
+  const doing = tasks.filter((t) => statusColumn(t.status) === "Doing").length,
+    limit = people.size * WIP_PER_PERSON,
+    over = limit > 0 && doing > limit;
+  return {
+    limit,
+    over,
+    label: `Doing ${doing} 件 · 目安 ${limit} 件（1 人 ${WIP_PER_PERSON} 件 × 担当者 ${people.size} 人）${over ? " · 目安を超えています" : ""}`,
+  };
+}
 function render() {
   boardRenderQueued = false;
   // 読み込み・再取得の終わり（pending など）で押せる状態が変わるので、詳細の欄も合わせる（#195）。
@@ -2970,6 +3031,7 @@ function render() {
   $("#choose-pbis").disabled = pending || loading || editMode;
   syncRowsControl(layout);
   const tasks = matching(),
+    wip = wipGuide(tasks),
     height = $("#board-scroll").clientHeight,
     paging = boardPage(displayed, layout),
     maxRows = paging.rows,
@@ -3037,7 +3099,7 @@ function render() {
   $("#visible-count").textContent =
     `${tasks.filter((t) => statusColumn(t.status)).length} タスク · 見送り ${tasks.filter((t) => t.status === "見送り").length}`;
   $("#board").innerHTML =
-    `<div class="board-row board-head" role="row"><div class="cell" role="columnheader">PBI <span>${displayed.length}</span></div>${columns.map((s) => `<div class="cell" role="columnheader"><b class="status-chip board-status-label"><i aria-hidden="true" class="status-dot ${s.toLowerCase()}" style="--status-color:${statusColor(targetStatus[s])}"></i>${s}</b><span>${tasks.filter((t) => statusColumn(t.status) === s).length}</span></div>`).join("")}<div class="cell" role="columnheader">Demo goal</div></div>` +
+    `<div class="board-row board-head" role="row"><div class="cell" role="columnheader">PBI <span>${displayed.length}</span></div>${columns.map((s) => `<div class="cell${s === "Doing" && wip.over ? " wip-over" : ""}" role="columnheader"><b class="status-chip board-status-label"><i aria-hidden="true" class="status-dot ${s.toLowerCase()}" style="--status-color:${statusColor(targetStatus[s])}"></i>${s}</b><span>${tasks.filter((t) => statusColumn(t.status) === s).length}</span>${s === "Doing" && wip.limit ? `<span class="wip-limit" title="${esc(wip.label)}" aria-label="${esc(wip.label)}">/ 目安 ${wip.limit}</span>` : ""}</div>`).join("")}<div class="cell" role="columnheader">Demo goal</div></div>` +
     lanes
       .map((l) => {
         const own = tasks.filter((t) => t.lane === l.id),

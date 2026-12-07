@@ -869,6 +869,11 @@ export function createHandler({
       type: i.issueType?.name ?? null,
       assignees: i.assignees?.nodes,
       status: item?.fieldValueByName?.name ?? null,
+      // 今の Status になった時刻（滞留の印、2026-12-07）。Project の Status 値の更新時刻で、読めた日時だけ写す。
+      ...(typeof item?.fieldValueByName?.updatedAt === "string" &&
+      Number.isFinite(Date.parse(item.fieldValueByName.updatedAt))
+        ? { statusSince: item.fieldValueByName.updatedAt }
+        : {}),
       revision: i.updatedAt,
       projectItemId: item?.id ?? null,
       statusEditable: !!item?.id,
@@ -1213,7 +1218,7 @@ export function createHandler({
       const data = await read("details", () =>
         gql(
           env,
-          `query IssueDetails($ids:[ID!]!,$items:[ID!]!) { nodes(ids:$ids) { ... on Issue { ${core} } } statuses:nodes(ids:$items) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`,
+          `query IssueDetails($ids:[ID!]!,$items:[ID!]!) { nodes(ids:$ids) { ... on Issue { ${core} } } statuses:nodes(ids:$items) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } } } } }`,
           {
             ids: group.map((i) => i.id),
             items: group.map((i) => i.projectItemId).filter(Boolean),
@@ -1311,7 +1316,7 @@ export function createHandler({
       i?.id && i.repository?.nameWithOwner === `${OWNER}/${REPO}`;
     const pointValues = {},
       hourValues = {};
-    const fullFields = `nodes { id isArchived content { ... on Issue { ${core} parent { id repository { nameWithOwner } } subIssuesSummary { total } } } fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } pageInfo { hasNextPage endCursor }`;
+    const fullFields = `nodes { id isArchived content { ... on Issue { ${core} parent { id repository { nameWithOwner } } subIssuesSummary { total } } } fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } } } pageInfo { hasNextPage endCursor }`;
     async function pages(name, filter) {
       const items = [];
       const validatePage = projectPages();
@@ -1553,7 +1558,7 @@ export function createHandler({
         const group = ids.slice(offset, offset + 50);
         const data = await gql(
           env,
-          `query Unparented($ids:[ID!]!,$items:[ID!]!) { nodes(ids:$ids) { ... on Issue { ${core} ${ANCESTRY} } } statuses:nodes(ids:$items) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } }`,
+          `query Unparented($ids:[ID!]!,$items:[ID!]!) { nodes(ids:$ids) { ... on Issue { ${core} ${ANCESTRY} } } statuses:nodes(ids:$items) { ... on ProjectV2Item { id fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } } } } }`,
           { ids: group, items: group.map((id) => itemIds.get(id)) },
         );
         for (const id of group) {
@@ -1813,7 +1818,7 @@ export function createHandler({
           ${CORE} parent { id repository { nameWithOwner } }
           projectItems(first:100,after:$after,includeArchived:false) { nodes {
             id isArchived project { id }
-            fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+            fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } }
           } pageInfo { hasNextPage endCursor } }
         } }
         organization(login:"${OWNER}") { projectV2(number:${PROJECT}) { ${META_FIELDS} } }
