@@ -4355,6 +4355,10 @@ $("#date-today").addEventListener("click", () => goDate(state.today));
 $("#phase-next").addEventListener("click", () =>
   selectPhase(stepPhase(phaseKeys(), state.phase, 1, absentSet())),
 );
+// 押し間違いで次へ進んだときに戻る。番を移るだけで、記入・話した時間（時計）は消さない。
+$("#phase-prev").addEventListener("click", () =>
+  selectPhase(stepPhase(phaseKeys(), state.phase, -1, absentSet())),
+);
 $("#edit-order").addEventListener("click", () =>
   orderDraft ? closeOrder() : openOrder(),
 );
@@ -4395,12 +4399,26 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   const keys = phaseKeys();
-  if (e.key === "ArrowDown" || e.key === "j" || e.key === "J") {
+  // 次へ: ↓ / → / J / PageDown、前へ: ↑ / ← / K / PageUp。→ ← は「次・前」と読みやすく、PageDown / PageUp は
+  // プレゼン用のリモコン（クリッカー）が送るキー。入力欄・選択の中では効かない（上の判定）。
+  if (
+    e.key === "ArrowDown" ||
+    e.key === "ArrowRight" ||
+    e.key === "PageDown" ||
+    e.key === "j" ||
+    e.key === "J"
+  ) {
     e.preventDefault();
     selectPhase(stepPhase(keys, state.phase, 1, absentSet()), {
       focus: !!t.closest?.("#phases"),
     });
-  } else if (e.key === "ArrowUp" || e.key === "k" || e.key === "K") {
+  } else if (
+    e.key === "ArrowUp" ||
+    e.key === "ArrowLeft" ||
+    e.key === "PageUp" ||
+    e.key === "k" ||
+    e.key === "K"
+  ) {
     e.preventDefault();
     selectPhase(stepPhase(keys, state.phase, -1, absentSet()), {
       focus: !!t.closest?.("#phases"),

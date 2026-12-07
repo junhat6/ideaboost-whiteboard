@@ -99,7 +99,7 @@ export function roundView(timer, people) {
 
 /**
  * 左の進行に付ける「話した」の印（#337）。話し終えた人（SPOKEN_MIN_MS 以上）にだけ、話した時間の合計を添える。
- * 今話している人には付けない（経過は時計の側に出る）。
+ * 今話している人は、その番に入る前に話した分だけで数える（初めての番なら付かない。今の経過は時計の側に出る）。
  * @param {Timer} timer
  * @param {string[]} logins
  * @returns {Map<string, string>}
@@ -108,8 +108,8 @@ export function spokeMarks(timer, logins) {
   const marks = new Map();
   for (const login of logins) {
     const ms = timer.spoken[login] || 0;
-    if (login !== timer.speaker && ms >= SPOKEN_MIN_MS)
-      marks.set(login, `✓ 話した ${clockText(ms)}`);
+    // 前の番へ戻って話している人も、それまでに話した分の印は残す（押し間違いで戻っても消さない。2026-12-07）。
+    if (ms >= SPOKEN_MIN_MS) marks.set(login, `✓ 話した ${clockText(ms)}`);
   }
   return marks;
 }
