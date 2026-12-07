@@ -7364,4 +7364,38 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
   font-size: 11px;
   padding: 1px 6px;
   cursor: pointer;
+||||||| 781a5f2
+/* Done の付箋は脇役（2026-12-07）。終わった仕事が黄色いまま一番多く並ぶと、Doing・Wait が埋もれる。
+   塗りを灰に寄せ、文字を muted にし、セルの中で四辺 3px 小さくする。種類の手がかりは枠の色に残す。
+   Done なのに Open（#259）の橙の破線はこの後ろの規則より優先される（属性つきで詳細度が高い）。 */
+.task-cell[data-status="Done"] .task.type-task,
+.task-cell[data-status="Done"] .task.type-research,
+.task-cell[data-status="Done"] .task.type-unknown {
+  background: var(--done-fill);
+  color: var(--muted);
+  box-shadow: none;
+}
+.task-cell[data-status="Done"] .task .person,
+.task-cell[data-status="Done"] .task .task-top {
+  color: var(--muted);
+}
+.task-cell[data-status="Done"] .task .avatar,
+.task-cell[data-status="Done"] .task img {
+  opacity: 0.7;
+}
+.task-cell[data-status="Done"] .task-grid > .task {
+  margin: 3px;
+}
+:root {
+  --done-fill: #f1f3f6;
+}
+[data-theme="dark"] {
+  --done-fill: #2a2f38;
+}
+[data-theme="dark"] .task-cell[data-status="Done"] .task.type-task,
+[data-theme="dark"] .task-cell[data-status="Done"] .task.type-research,
+[data-theme="dark"] .task-cell[data-status="Done"] .task.type-unknown,
+[data-theme="dark"] .task-cell[data-status="Done"] .task .person,
+[data-theme="dark"] .task-cell[data-status="Done"] .task .task-top {
+  color: var(--muted);
 }
