@@ -6,6 +6,7 @@ import { BurnHistory } from "./burndown";
 import { TeamNotesStore } from "./team-notes";
 import { MeetingsBudgetStore } from "./meetings-budget";
 import { WorkTraceStore, type Verdict } from "./work-trace";
+import { GoalCountStore, type GoalDay, type GoalKind } from "./goal-counts";
 import {
   CLEAR_UNDO_MS,
   DailyScrumStore,
@@ -234,6 +235,21 @@ export class WorkTraceCoordinator extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.store = new WorkTraceStore(ctx.storage);
+    this.goals = new GoalCountStore(ctx.storage);
+  }
+  private goals: GoalCountStore;
+  /** 利用の数（PostHog の送り先から、2026-12-08）。同じ DO に置く（作業の跡の C）。 */
+  recordGoal(uuid: string, kind: GoalKind, at: number) {
+    return this.goals.record(uuid, kind, at);
+  }
+  backfillGoals(days: GoalDay[], before: string) {
+    return this.goals.backfill(days, before);
+  }
+  recentGoals(days?: number) {
+    return this.goals.recent(days);
+  }
+  firstGoalDay() {
+    return this.goals.firstDay();
   }
   links() {
     return this.store.links();
