@@ -2062,3 +2062,58 @@ test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保�
     terms: words.join("\n"),
   });
 });
+
+test("MacBook の 100%（幅 1470px）でも、ヘッダーと 3 つの欄が横にはみ出さずに全部見える", async ({
+  page,
+}) => {
+  // 12/7 のデイリーで、ヘッダーの幅で本体ごと広がり「困っていること」が切れた（オーナー）。進行役・教室のマイク・
+  // Sprint の状況が並ぶ、いちばん混んだヘッダーで確かめる。
+  const live = liveHub();
+  await fakeVoice(page);
+  server(page, { features: { ai: true, voice: true, github: true } });
+  await page.route("**/api/current-sprint", (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        status: "current",
+        currentSprint: {
+          number: 7,
+          title: "Sprint 7",
+          startAt: "2026-11-30T15:00:00.000Z",
+          endAt: "2026-12-08T15:00:00.000Z",
+          goal: "通しでデモする",
+        },
+      },
+    }),
+  );
+  await live.connect(page, "member:alice");
+  await page.setViewportSize({ width: 1470, height: 830 });
+  await page.goto("/daily");
+  live.device();
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#live-state")).toContainText("この画面が進行役");
+  await expect(page.locator("#voice-state")).toBeVisible();
+  const right = async (selector: string) => {
+    const box = await page.locator(selector).boundingBox();
+    return box!.x + box!.width;
+  };
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(1470);
+  for (const selector of [
+    ".field-blockers",
+    "#to-board",
+    "#clear-today",
+    "#voice-toggle",
+  ])
+    expect(await right(selector), selector).toBeLessThanOrEqual(1470);
+  // ヘッダーの部品は重ならない（状態の文字は … で切り、全文は title）。
+  expect(await right("#plans")).toBeLessThanOrEqual(
+    (await page.locator(".head-actions").boundingBox())!.x,
+  );
+  await expect(page.locator("#live-state")).toHaveAttribute(
+    "title",
+    /番と字幕を全員の画面へ流しています/,
+  );
+});

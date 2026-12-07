@@ -14,7 +14,7 @@
     <header class="daily-head">
       <div class="brand">
         <b>ib<span>・</span></b
-        ><strong>デイリースクラム</strong>
+        ><strong class="wide">デイリースクラム</strong>
       </div>
       <nav class="date-nav" aria-label="日付">
         <button id="date-prev" type="button" aria-label="前の記録の日">
@@ -89,9 +89,17 @@
         >
           音声入力
         </button>
-        <button id="copy-sheet" type="button">管理簿の形でコピー</button>
-        <button id="clear-today" type="button" class="danger" hidden>
-          今日の分をクリア
+        <button id="copy-sheet" type="button" aria-label="管理簿の形でコピー">
+          管理簿<span class="wide">の形で</span>コピー
+        </button>
+        <button
+          id="clear-today"
+          type="button"
+          class="danger"
+          aria-label="今日の分をクリア"
+          hidden
+        >
+          今日<span class="wide">の分</span>をクリア
         </button>
         <a id="to-board" href="./">作業ボード</a>
       </div>

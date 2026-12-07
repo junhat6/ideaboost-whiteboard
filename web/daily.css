@@ -58,6 +58,8 @@ body {
 body {
   display: grid;
   grid-template-rows: auto 1fr;
+  /* 列の幅は画面の幅まで（ヘッダーの中身の幅で本体ごと広がり、右の「困っていること」が切れた。2026-12-07） */
+  grid-template-columns: minmax(0, 1fr);
   background: var(--canvas);
   overflow: hidden;
 }
@@ -152,7 +154,8 @@ kbd {
 .daily-head {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: clamp(12px, 1.2vw, 24px);
+  min-width: 0;
   height: 60px;
   padding: 0 20px;
   background: var(--surface);
@@ -188,6 +191,9 @@ kbd {
   font-size: 16px;
   font-variant-numeric: tabular-nums;
 }
+#date-today {
+  white-space: nowrap;
+}
 .date-nav > button:not(#date-today) {
   width: 36px;
   padding: 0;
@@ -199,9 +205,28 @@ kbd {
 }
 .head-actions {
   display: flex;
+  flex: 1 1 auto;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   margin-left: auto;
+}
+/* 狭い幅では状態の文字から縮めて … で切る（全文は title）。操作のボタンは縮めない。 */
+.head-actions > * {
+  flex-shrink: 0;
+}
+.head-actions > .live-state,
+.head-actions > .voice-state {
+  flex-shrink: 1;
+  min-width: 4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.live-state > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .head-actions a {
   padding: 0 8px;
@@ -239,7 +264,10 @@ kbd {
 /* 本体: 左の進行と右の記入 */
 .daily-main {
   display: grid;
-  grid-template-columns: 76px clamp(260px, 18vw, 360px) 1fr;
+  /* 1470px ほど（MacBook の 100%）でも 3 欄が収まるよう、日付と進行の列は狭い幅で細くする（2026-12-07）。 */
+  grid-template-columns:
+    clamp(60px, 4.2vw, 76px) clamp(220px, 17vw, 360px)
+    minmax(0, 1fr);
   min-height: 0;
 }
 .rail {
@@ -850,6 +878,14 @@ kbd {
 }
 [hidden] {
   display: none !important;
+}
+/* 1470px ほど（MacBook の 100%）でもヘッダーを 1 行に収める（2026-12-07）。ブランドの文字・今日の日の補足を隠し、
+   ボタンの文言を短くする（読み上げ名は aria-label で元のまま）。状態の文字は … で切り、全文は title。 */
+@media (max-width: 1700px) {
+  .daily-head .wide,
+  .date-note[data-plain="true"] {
+    display: none;
+  }
 }
 @media (max-width: 1280px) {
   .fields,
