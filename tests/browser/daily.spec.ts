@@ -370,6 +370,40 @@ test("8 つのフェーズを左に並べ、キーボードと「次へ」で欠
   expect(box!.width / vw).toBeLessThan(0.25);
 });
 
+test("前へ・次へはボタンにキーを出し、矢印・J/K・PageUp/PageDown で動く。入力中は効かず、戻っても記入は消えない", async ({
+  page,
+}) => {
+  // 12/7 のデイリーで「次へをマウスで押すのが面倒、押し間違いで戻りたい」（オーナー）。
+  const { posts } = server(page);
+  await page.goto("/daily");
+  const title = page.locator("#stage-title");
+  await expect(page.locator("#phase-next kbd")).toHaveText("↓");
+  await expect(page.locator("#phase-prev kbd")).toHaveText("↑");
+  await page.locator("body").press("ArrowRight");
+  await expect(title).toHaveText("Alice Example");
+  await page.locator("#f-today").fill("発表資料を作る");
+  // 入力欄で打っている間は、矢印も文字も番を動かさない。
+  await page.locator("#f-today").press("ArrowRight");
+  await page.locator("#f-today").press("j");
+  await expect(title).toHaveText("Alice Example");
+  await expect(page.locator("#f-today")).toHaveValue("発表資料を作るj");
+  await page.locator("#f-today").fill("発表資料を作る");
+  await page.locator("#f-today").press("Escape");
+  await page.locator("body").press("PageDown");
+  await expect(title).toHaveText("bob");
+  // 押し間違えたら戻る。戻っても記入は消えない。
+  await page.getByRole("button", { name: /前へ/ }).click();
+  await expect(title).toHaveText("Alice Example");
+  await expect(page.locator("#f-today")).toHaveValue("発表資料を作る");
+  await page.locator("body").press("PageUp");
+  await expect(title).toHaveText("全体の連絡・共有事項");
+  await page.locator("body").press("ArrowLeft");
+  await expect(title).toHaveText("全体の連絡・共有事項");
+  await expect
+    .poll(() => posts.filter((p) => p.op === "entry").at(-1))
+    .toMatchObject({ login: "alice", fields: { today: "発表資料を作る" } });
+});
+
 test("記入は少し待って自動で保存し、前日の予定とのつながりと GitHub の案を出す", async ({
   page,
 }) => {
@@ -1177,7 +1211,7 @@ test("開いたままの画面に新しい版が出たら「読み込み直す�
   await expect(page.locator("#update-note")).toBeHidden();
 });
 
-test("音声: 話している途中で次の人へ移っても、確定した発言は話し始めた人の番に入る。番は音声では動かない", async ({
+test("音声: 話している途中で次の人へ移ったら、押した時点までを前の人に、続きを移った先の人の字幕と欄に入れる。番は音声では動かない", async ({
   page,
 }) => {
   await fakeVoice(page);
@@ -1189,21 +1223,30 @@ test("音声: 話している途中で次の人へ移っても、確定した発
   await page.getByRole("button", { name: "音声入力" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
-  await say("partial_transcript", "今日やることは発表");
+  // 教室の雑音で無音の区切りが来ないまま、次の人が話し始める。
+  await say("partial_transcript", "今日やることは発表資料です");
   await page.getByRole("button", { name: /次へ/ }).click();
   await expect(page.locator("#stage-title")).toHaveText("bob");
-  // 移った先の字幕に、前の人の途中の文字を出さない。
-  await say("partial_transcript", "今日やることは発表資料");
-  await expect(page.locator(".caption-text .partial")).toHaveCount(0);
-  await say("committed_transcript", "今日やることは発表資料を作ります");
+  // 移った直後から、移った先の字幕に続きが出る（前の人の文字は出さない）。
+  await say("partial_transcript", "今日やることは発表資料です 昨日は企画書");
+  await expect(page.locator(".caption-text .partial")).toHaveText(
+    "昨日は企画書",
+  );
+  // 確定では句読点が入っても、押した時点で分ける。
+  await say(
+    "committed_transcript",
+    "今日やることは、発表資料です。昨日は企画書を直しました。",
+  );
   await expect
     .poll(() => aiCalls.filter((c) => c.mode === "tidy").map((c) => c.name))
-    .toContain("Alice Example");
+    .toEqual(expect.arrayContaining(["Alice Example", "bob"]));
   expect(
     aiCalls.find((c) => c.mode === "tidy" && c.name === "Alice Example")!
       .transcript,
-  ).toBe("今日やることは発表資料を作ります");
-  await expect(page.locator("#f-today")).toHaveValue("");
+  ).toBe("今日やることは発表資料です");
+  expect(
+    aiCalls.findLast((c) => c.mode === "tidy" && c.name === "bob")!.transcript,
+  ).toBe("昨日は企画書を直しました。");
   // 番は人が動かす。音声の「じゃあ次」「次は〇〇」では動かさない（オーナーの判断、ADR 028 改訂 3）。
   await say("committed_transcript", "はい。じゃあ次。");
   await say("committed_transcript", "で、次は、carol。carolさんお願いします");
@@ -1779,6 +1822,23 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
   });
   await expect(page.locator("#f-yesterday")).toHaveValue("企画書の修正");
   await expect(viewer.locator("#f-yesterday")).toHaveValue("企画書の修正");
+  // 教室の PC が音声認識をつなぎ直している間は、そう出す（音声入力は止めない）。戻れば聞き取り中に戻る。
+  room.say({
+    t: "mic-state",
+    state: "reconnecting",
+    session,
+    error: "recognizer_closed",
+  });
+  await expect(page.locator("#voice-state")).toHaveText(
+    "● 教室のマイクをつなぎ直しています…",
+  );
+  await expect(
+    page.getByRole("button", { name: "音声入力を止める" }),
+  ).toBeVisible();
+  room.say({ t: "mic-state", state: "listening", session });
+  await expect(page.locator("#voice-state")).toHaveText(
+    "● 教室のマイクで聞き取り中",
+  );
   // この PC のマイクは開かない。
   expect(
     await page.evaluate(
@@ -2035,4 +2095,59 @@ test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保�
   expect(aiCalls.find((c) => c.mode === "tidy")).toMatchObject({
     terms: words.join("\n"),
   });
+});
+
+test("MacBook の 100%（幅 1470px）でも、ヘッダーと 3 つの欄が横にはみ出さずに全部見える", async ({
+  page,
+}) => {
+  // 12/7 のデイリーで、ヘッダーの幅で本体ごと広がり「困っていること」が切れた（オーナー）。進行役・教室のマイク・
+  // Sprint の状況が並ぶ、いちばん混んだヘッダーで確かめる。
+  const live = liveHub();
+  await fakeVoice(page);
+  server(page, { features: { ai: true, voice: true, github: true } });
+  await page.route("**/api/current-sprint", (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        status: "current",
+        currentSprint: {
+          number: 7,
+          title: "Sprint 7",
+          startAt: "2026-11-30T15:00:00.000Z",
+          endAt: "2026-12-08T15:00:00.000Z",
+          goal: "通しでデモする",
+        },
+      },
+    }),
+  );
+  await live.connect(page, "member:alice");
+  await page.setViewportSize({ width: 1470, height: 830 });
+  await page.goto("/daily");
+  live.device();
+  await page.locator('#phases [data-phase="alice"]').click();
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#live-state")).toContainText("この画面が進行役");
+  await expect(page.locator("#voice-state")).toBeVisible();
+  const right = async (selector: string) => {
+    const box = await page.locator(selector).boundingBox();
+    return box!.x + box!.width;
+  };
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(1470);
+  for (const selector of [
+    ".field-blockers",
+    "#to-board",
+    "#clear-today",
+    "#voice-toggle",
+  ])
+    expect(await right(selector), selector).toBeLessThanOrEqual(1470);
+  // ヘッダーの部品は重ならない（状態の文字は … で切り、全文は title）。
+  expect(await right("#plans")).toBeLessThanOrEqual(
+    (await page.locator(".head-actions").boundingBox())!.x,
+  );
+  await expect(page.locator("#live-state")).toHaveAttribute(
+    "title",
+    /番と字幕を全員の画面へ流しています/,
+  );
 });

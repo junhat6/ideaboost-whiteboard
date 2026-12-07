@@ -33,7 +33,9 @@ import {
 import { discordDigest } from "./daily-discord.js";
 import {
   VOICE_MAX_MS,
+  afterSpoken,
   openMicrophone,
+  spokenLength,
   startRecognizer,
 } from "./daily-recognizer.js";
 
@@ -335,6 +337,7 @@ function selectPhase(key, { focus = false } = {}) {
   if (!phaseKeys().includes(key)) return;
   const prev = state.phase;
   if (prev !== key) {
+    cutSegment(key);
     stopFollowing();
     if (isHost()) sendLive({ t: "phase", phase: key });
   }
@@ -473,6 +476,11 @@ function renderHead() {
       (state.calendar && isHoliday(state.calendar, state.date)
         ? " · 休み"
         : "");
+  // 今日のふつうの日は左の日付の列でも分かるので、狭い幅では隠してよい（daily.css）。
+  note.dataset.plain = String(
+    state.date === state.today &&
+      !(state.calendar && isHoliday(state.calendar, state.date)),
+  );
   $("#date-prev").disabled = !state.dates.some((d) => d < state.date);
   $("#date-next").disabled = !state.date || state.date >= state.today;
   $("#voice-toggle").hidden = !state.features.voice;
@@ -3256,7 +3264,10 @@ const voice = {
   stopTimer: null,
   phaseLock: false,
   lastField: new Map(), // `${date}|${phase}` → 前置きの無い続きを入れる欄（AI が使えないときの予備）
-  anchor: null, // 話し始めた時点の {date, phase}。確定した区切りはここへ入れる。
+  // 話し始めた時点の {date, phase, skip}。確定した区切りはここへ入れる。skip は、区切りの途中で番を替えたときに
+  // 前の人へ渡した先頭の文字数（句読点・空白を除く。同じ区切りの続きは、その後ろだけを今の人のものにする）。
+  anchor: null,
+  partial: "", // 今の区切りの確定前の文字（音声認識から届いたまま）
   composing: false, // 日本語入力の変換中
   pending: [], // 変換中に届いた確定（変換が終わってから流し込む）
 };
@@ -3274,6 +3285,7 @@ function voiceState(text) {
   const s = $("#voice-state");
   s.hidden = !text;
   s.textContent = text || "";
+  s.title = text || ""; // 狭い幅では … で切れる
 }
 async function startVoice() {
   if (voice.active) return;
@@ -3380,14 +3392,36 @@ function voiceStarted(text) {
     document.dispatchEvent(new CustomEvent("daily-voice-started"));
 }
 function heardPartial(text) {
-  if (!voice.anchor && (text || "").trim())
-    voice.anchor = { date: state.date, phase: state.phase };
-  showPartial(state.phase, text || "");
+  voice.partial = text || "";
+  if (!voice.anchor && voice.partial.trim())
+    voice.anchor = { date: state.date, phase: state.phase, skip: 0 };
+  showPartial(state.phase, afterSpoken(voice.partial, voice.anchor?.skip ?? 0));
 }
 function heardCommitted(text) {
-  const anchor = voice.anchor ?? { date: state.date, phase: state.phase };
+  const anchor = voice.anchor ?? {
+    date: state.date,
+    phase: state.phase,
+    skip: 0,
+  };
   voice.anchor = null;
-  onCommitted(text || "", anchor);
+  voice.partial = "";
+  onCommitted(afterSpoken(text || "", anchor.skip), anchor);
+}
+/**
+ * 区切りの途中で番を替えた（話し続けていて、無音で区切られる前に「次へ」を押した）。
+ * それまでに聞こえた分は前の人の言葉として確定させ、同じ区切りの続きは移った先の人の字幕と欄に入れる。
+ * 区切りを待つと、教室の雑音で無音が来ない間は次の人の字幕が出ず、その人の最初の言葉が前の人の欄へ入るため。
+ */
+function cutSegment(phase) {
+  const a = voice.anchor;
+  if (!voice.active || !a || a.date !== state.date || a.phase === phase) return;
+  const heard = afterSpoken(voice.partial, a.skip);
+  voice.anchor = {
+    date: state.date,
+    phase,
+    skip: a.skip + spokenLength(heard),
+  };
+  if (heard.trim()) onCommitted(heard, a);
 }
 
 // ---------- 教室のマイク（#266） ----------
@@ -3420,7 +3454,9 @@ function renderMicChoice() {
     ? "教室のマイク（つながっていません）"
     : live.mic.state === "listening"
       ? "教室のマイク（聞き取り中）"
-      : "教室のマイク（待機中）";
+      : live.mic.state === "reconnecting"
+        ? "教室のマイク（つなぎ直し中）"
+        : "教室のマイク（待機中）";
   select.value = choice;
   select.disabled = voice.active;
   select.dataset.mic = live.mic ? "on" : "off";
@@ -3459,7 +3495,10 @@ function startClassroomVoice() {
     if (
       voice.remote &&
       Date.now() - voice.remoteSince > MIC_ACK_MS &&
-      !(live.mic?.state === "listening" && live.mic.session === voice.session)
+      !(
+        ["listening", "reconnecting"].includes(live.mic?.state) &&
+        live.mic.session === voice.session
+      )
     )
       voiceState(
         live.mic
@@ -3480,6 +3519,9 @@ function onMicState(mic) {
         toast("教室のマイクとの接続が切れました。戻れば続きから聞き取ります。");
     } else if (mic.session === voice.session) {
       if (mic.state === "listening") voiceState("● 教室のマイクで聞き取り中");
+      // 教室のマイクの音声認識・マイクの読み取りが切れ、教室の PC が自分でつなぎ直している（人の操作は要らない）。
+      else if (mic.state === "reconnecting")
+        voiceState("● 教室のマイクをつなぎ直しています…");
       else if (mic.state === "error") stopVoice(micErrorMessage(mic.error));
       else if (mic.error === "time_limit")
         stopVoice("30 分たったので音声入力を止めました。");
@@ -3510,6 +3552,7 @@ function stopVoice(note) {
     session: "",
     remoteTimer: null,
     anchor: null,
+    partial: "",
   });
   clearTimeout(voice.stopTimer);
   // 進行役を降りると、教室のマイクも止まる（中継が教室のマイクへ伝える）。
@@ -3947,6 +3990,8 @@ function renderLive() {
     action = ["進行中の日に戻る", resumeFollowing];
   }
   box.hidden = !text;
+  // 狭い幅では … で切れるので、全文を title にも持たせる。
+  box.title = text;
   // replaceChildren は null を "null" と描くので、ボタンが無いときは渡さない。
   box.replaceChildren(
     el("span", {}, text),
@@ -4310,6 +4355,10 @@ $("#date-today").addEventListener("click", () => goDate(state.today));
 $("#phase-next").addEventListener("click", () =>
   selectPhase(stepPhase(phaseKeys(), state.phase, 1, absentSet())),
 );
+// 押し間違いで次へ進んだときに戻る。番を移るだけで、記入・話した時間（時計）は消さない。
+$("#phase-prev").addEventListener("click", () =>
+  selectPhase(stepPhase(phaseKeys(), state.phase, -1, absentSet())),
+);
 $("#edit-order").addEventListener("click", () =>
   orderDraft ? closeOrder() : openOrder(),
 );
@@ -4350,12 +4399,26 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   const keys = phaseKeys();
-  if (e.key === "ArrowDown" || e.key === "j" || e.key === "J") {
+  // 次へ: ↓ / → / J / PageDown、前へ: ↑ / ← / K / PageUp。→ ← は「次・前」と読みやすく、PageDown / PageUp は
+  // プレゼン用のリモコン（クリッカー）が送るキー。入力欄・選択の中では効かない（上の判定）。
+  if (
+    e.key === "ArrowDown" ||
+    e.key === "ArrowRight" ||
+    e.key === "PageDown" ||
+    e.key === "j" ||
+    e.key === "J"
+  ) {
     e.preventDefault();
     selectPhase(stepPhase(keys, state.phase, 1, absentSet()), {
       focus: !!t.closest?.("#phases"),
     });
-  } else if (e.key === "ArrowUp" || e.key === "k" || e.key === "K") {
+  } else if (
+    e.key === "ArrowUp" ||
+    e.key === "ArrowLeft" ||
+    e.key === "PageUp" ||
+    e.key === "k" ||
+    e.key === "K"
+  ) {
     e.preventDefault();
     selectPhase(stepPhase(keys, state.phase, -1, absentSet()), {
       focus: !!t.closest?.("#phases"),

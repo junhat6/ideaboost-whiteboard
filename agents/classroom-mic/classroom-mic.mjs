@@ -9,8 +9,12 @@
 //   CF_ACCESS_CLIENT_ID      Access service token（ideaboost-classroom-mic）の Client ID
 //   CF_ACCESS_CLIENT_SECRET  同じく Client Secret
 //   MIC_SOURCE               読む PipeWire の source の名前（無ければ既定の入力）
-import { spawn } from "node:child_process";
+//   PAUSE_MEETING_LOGGER     0 にすると、聞き取りの間も meeting-logger を止めない（既定は止める）
+import { execFile, spawn } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createController } from "./controller.mjs";
+import { createLoggerPause } from "./pause-logger.mjs";
 
 const ORIGIN = (process.env.IDEABOOST_ORIGIN || "").replace(/\/+$/, "");
 const ID = process.env.CF_ACCESS_CLIENT_ID || "";
@@ -38,6 +42,12 @@ let live = null;
 let date = "";
 let retry = 0;
 let timer = null;
+// 中継から最後に何かが届いた時刻と、この接続で生存通知の返事（ack）が届いたか。
+// 回線が黙って切れた（相手の close が届かない半開きの）接続は、送っても失敗にならず何分も気づけない。
+// 返事が途絶えたら自分で閉じてつなぎ直す（ack を返さない古い Worker では、この判定をしない）。
+let heardAt = 0;
+let acked = false;
+const SILENT_MS = 50_000;
 
 function sendLive(m) {
   if (live?.readyState !== WebSocket.OPEN) return false;
@@ -45,9 +55,36 @@ function sendLive(m) {
   return true;
 }
 
+// デイリーで教室のマイクを使っている間だけ meeting-logger を止め、終わったら戻す（2026-12-07 オーナー）。
+const loggerPause =
+  process.env.PAUSE_MEETING_LOGGER === "0"
+    ? null
+    : createLoggerPause({
+        log,
+        stateFile: join(
+          process.env.XDG_STATE_HOME || join(homedir(), ".local/state"),
+          "ideaboost-classroom-mic/paused-units.json",
+        ),
+        systemctl: (args) =>
+          new Promise((resolve) =>
+            execFile(
+              "systemctl",
+              ["--user", ...args],
+              { timeout: 60_000 },
+              (error, stdout) =>
+                resolve({
+                  code: error ? Number(error.code) || 1 : 0,
+                  stdout: String(stdout || ""),
+                }),
+            ),
+          ),
+      });
+void loggerPause?.recover();
+
 const controller = createController({
   sendLive,
   log,
+  onActive: (on) => void loggerPause?.active(on),
   voiceToken: async () => {
     const r = await fetch(ORIGIN + "/api/daily/voice-token", {
       method: "POST",
@@ -164,7 +201,10 @@ function connect() {
     return schedule();
   }
   live = ws;
+  heardAt = Date.now();
+  acked = false;
   ws.onmessage = (e) => {
+    heardAt = Date.now();
     let m;
     try {
       m = JSON.parse(String(e.data));
@@ -177,6 +217,7 @@ function connect() {
       controller.reconnected();
       controller.listen(m);
     } else if (m.t === "listen") controller.listen(m);
+    else if (m.t === "ack") acked = true;
   };
   ws.onerror = () => {};
   ws.onclose = (e) => {
@@ -197,6 +238,18 @@ function schedule() {
 }
 
 setInterval(() => {
+  if (live && acked && Date.now() - heardAt > SILENT_MS) {
+    // 中継から返事が来ない: 黙って切れた接続を閉じ、つなぎ直す（聞き取り中なら回は猶予の間に戻る）。
+    const old = live;
+    log("relay silent");
+    old.onclose?.({ code: 4001, reason: "silent" });
+    try {
+      old.close();
+    } catch {
+      /* 閉じている */
+    }
+    return;
+  }
   sendLive({ t: "beat" });
   // 日付が変わったら、聞き取っていない間に今日の中継へつなぎ直す。
   if (date !== jstDate() && !controller.session && live) {
@@ -210,7 +263,12 @@ setInterval(() => {
 for (const sig of ["SIGTERM", "SIGINT"])
   process.on(sig, () => {
     controller.stop("idle");
-    setTimeout(() => process.exit(0), 300);
+    // 止めていた meeting-logger を戻してから終わる（戻せなくても 20 秒で終わる。次に起きたときに戻す）。
+    const done = () => process.exit(0);
+    setTimeout(done, 20_000);
+    Promise.resolve(loggerPause?.restoreNow()).finally(() =>
+      setTimeout(done, 300),
+    );
   });
 
 connect();

@@ -149,4 +149,18 @@ test("1 人の番が目安の 2 分を超えたら long にし、話し終えた
   const marks = spokeMarks(timer, ["alice", "bob", "carol"]);
   // bob は 9 秒で通り過ぎただけ、carol は今話している。
   assert.deepEqual([...marks], [["alice", "✓ 話した 1:42"]]);
+  // 押し間違いで alice の番へ戻っても、alice の話した印と時間は消さない（戻った後の分は離れたときに足す）。
+  timer = withSpeaker(timer, "alice", start + 200_000);
+  assert.deepEqual(
+    [...spokeMarks(timer, ["alice", "bob", "carol"])],
+    [
+      ["alice", "✓ 話した 1:42"],
+      ["carol", "✓ 話した 1:29"],
+    ],
+  );
+  timer = withSpeaker(timer, "carol", start + 230_000);
+  assert.equal(
+    spokeMarks(timer, ["alice", "bob", "carol"]).get("alice"),
+    "✓ 話した 2:12",
+  );
 });
