@@ -728,6 +728,69 @@ export function createHandler({
     }
     throw new ApiError(502, "velocity_incomplete");
   }
+  // Issue に紐づかない作業中の PR（2026-12-07、計画を跡から自動で見せる第一歩）。固定 repo の公開・オープンな PR の
+  // うち、closing/手動のどちらの Issue 紐づけも無いもの。bot の PR は除く。人の入力は使わず、読み取り 1 回を 5 分覚える。
+  // 返すのは番号・題・URL・Draft・ブランチ名・作者の login と avatar・時刻だけ（本文は返さない）。
+  let openWorkCache = null;
+  async function openWork(env) {
+    if (openWorkCache && openWorkCache.until > now()) return openWorkCache.value;
+    const data = await gql(
+      env,
+      `query OpenWork { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}) { totalCount nodes { number title url isDraft createdAt updatedAt headRefName author { login avatarUrl __typename } repository { nameWithOwner isPrivate } closingIssuesReferences(first:1) { totalCount } } } } }`,
+    );
+    if (data?.repository?.isPrivate !== false)
+      throw new ApiError(403, "scope_not_public");
+    const page = data.repository.pullRequests;
+    if (!page || !Array.isArray(page.nodes))
+      throw new ApiError(502, "open_work_unavailable");
+    const time = (v) => typeof v === "string" && Number.isFinite(Date.parse(v));
+    const prs = page.nodes
+      .filter(
+        (p) =>
+          p &&
+          Number.isSafeInteger(p.number) &&
+          p.number > 0 &&
+          typeof p.title === "string" &&
+          p.repository?.nameWithOwner === `${OWNER}/${REPO}` &&
+          p.repository?.isPrivate === false &&
+          Number.isSafeInteger(p.closingIssuesReferences?.totalCount) &&
+          p.closingIssuesReferences.totalCount === 0 &&
+          p.author?.__typename !== "Bot" &&
+          time(p.updatedAt),
+      )
+      .map((p) => ({
+        number: p.number,
+        title: p.title.slice(0, 200),
+        url: `https://github.com/${OWNER}/${REPO}/pull/${p.number}`,
+        draft: p.isDraft === true,
+        branch:
+          typeof p.headRefName === "string" ? p.headRefName.slice(0, 120) : "",
+        author:
+          typeof p.author?.login === "string"
+            ? {
+                login: p.author.login,
+                avatarUrl:
+                  typeof p.author.avatarUrl === "string"
+                    ? p.author.avatarUrl
+                    : null,
+              }
+            : null,
+        createdAt: time(p.createdAt) ? p.createdAt : null,
+        updatedAt: p.updatedAt,
+      }));
+    await assertPublic(env);
+    const value = {
+      ok: true,
+      prs,
+      // 50 件を超えるオープン PR は読みきらない（0 件と断定しない印）。
+      truncated: Number.isSafeInteger(page.totalCount)
+        ? page.totalCount > page.nodes.length
+        : true,
+      fetchedAt: new Date(now()).toISOString(),
+    };
+    openWorkCache = { value, until: now() + 5 * 60_000 };
+    return value;
+  }
   async function assertPublic(env, points = false) {
     const includePoints =
       points &&
@@ -2817,6 +2880,12 @@ export function createHandler({
             env.AUTH_MODE === "public-temporary" ? "public-temporary" : "team",
         });
       if (!configured) throw new ApiError(503, "github_not_configured");
+      if (url.pathname === "/api/open-work") {
+        if (request.method !== "GET")
+          throw new ApiError(405, "method_not_allowed");
+        if (url.search) throw new ApiError(400, "invalid_query");
+        return reply(await openWork(env));
+      }
       if (url.pathname === "/api/current-sprint") {
         if (request.method !== "GET")
           throw new ApiError(405, "method_not_allowed");
