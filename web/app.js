@@ -1941,7 +1941,109 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   openSprintGoal();
 });
+// Issue に紐づかない作業中の PR（2026-12-07、計画を跡から自動で見せる第一歩）。Issue を作らずに進めている
+// 仕事も「誰が何をしているか」に入るよう、固定 repo のオープンな PR のうち Issue の紐づけが無いものを
+// Doing の見出しの「Issue なしの PR n」に出し、押すと一覧（GitHub へのリンク）を開く。人の入力は使わない。
+// 読めない・0 件のときは出さない（読めないのに 0 件と言わない）。全画面（閲覧モード）でも件数は見える。
+let openWorkData = null,
+  openWorkAdapter = null,
+  openWorkUntil = 0,
+  openWorkFlight = null;
+function validOpenWork(data) {
+  return (
+    data?.ok === true &&
+    Array.isArray(data.prs) &&
+    data.prs.every(
+      (p) =>
+        p &&
+        Number.isSafeInteger(p.number) &&
+        typeof p.title === "string" &&
+        typeof p.url === "string" &&
+        /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(p.url),
+    )
+  );
+}
+async function refreshOpenWork() {
+  const source = adapter;
+  if (!source?.loadOpenWork || snapshotPending) return;
+  if (openWorkAdapter !== source) {
+    openWorkAdapter = source;
+    openWorkData = null;
+    openWorkUntil = 0;
+  }
+  if (openWorkFlight || Date.now() < openWorkUntil) return;
+  openWorkFlight = (async () => {
+    let data = null;
+    try {
+      data = await source.loadOpenWork();
+    } catch {
+      data = null;
+    }
+    if (source !== adapter) return;
+    openWorkData = validOpenWork(data) ? data : null;
+    openWorkUntil = Date.now() + 5 * 60_000;
+    paintOpenWork();
+  })().finally(() => {
+    openWorkFlight = null;
+  });
+}
+const openWorkAge = (iso) => {
+  const days = Math.floor((Date.now() - Date.parse(iso)) / 86400000);
+  return days >= 1 ? `${days} 日前に更新` : "今日更新";
+};
+function paintOpenWork() {
+  const head = [...$("#board").querySelectorAll(".board-head .cell")].find(
+    (cell) => cell.querySelector(".status-dot.doing"),
+  );
+  const prs = openWorkAdapter === adapter ? (openWorkData?.prs ?? []) : [];
+  let chip = head?.querySelector(".open-work-chip");
+  if (!head || !prs.length) {
+    chip?.remove();
+    if (!prs.length && $("#open-work-dialog")?.open)
+      $("#open-work-dialog").close();
+    return;
+  }
+  if (!chip) {
+    chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "open-work-chip";
+    chip.dataset.openWork = "";
+    head.querySelector(".board-status-label")?.after(chip);
+  }
+  const label = `Issue なしの PR ${prs.length}${openWorkData.truncated ? "+" : ""}`;
+  chip.textContent = label;
+  chip.setAttribute(
+    "aria-label",
+    `Issue に紐づかない作業中の PR ${prs.length} 件${openWorkData.truncated ? "（ほかにもある可能性）" : ""}。一覧を開く`,
+  );
+  if ($("#open-work-dialog")?.open) renderOpenWorkList();
+}
+function renderOpenWorkList() {
+  const prs = openWorkData?.prs ?? [];
+  $("#open-work-list").innerHTML = prs
+    .map(
+      (p) =>
+        `<a class="list-item open-work-item" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer"><strong>#${esc(p.number)} ${esc(p.title)}${p.draft ? ' <span class="open-work-draft">Draft</span>' : ""}</strong><span>${p.author ? `${esc(p.author.login)} · ` : ""}${p.branch ? `${esc(p.branch)} · ` : ""}${esc(openWorkAge(p.updatedAt))}</span></a>`,
+    )
+    .join("");
+}
+function openOpenWork() {
+  let dialog = $("#open-work-dialog");
+  if (!dialog) {
+    dialog = document.createElement("dialog");
+    dialog.id = "open-work-dialog";
+    dialog.className = "open-work-dialog";
+    dialog.setAttribute("aria-labelledby", "open-work-heading");
+    dialog.innerHTML = `<div class="open-work-top"><h2 id="open-work-heading">Issue なしの PR</h2><button type="button" class="close-dialog" aria-label="閉じる">×</button></div><p class="open-work-help">Issue に紐づいていない、作業中（オープン）の PR です。GitHub から自動で集めています。PR の本文に「closes #番号」を書くか、Development で Issue を紐づけると、ここから消えてボードの付箋に PR の印が付きます。</p><div id="open-work-list"></div>`;
+    dialog.querySelector(".close-dialog").onclick = () => dialog.close();
+    document.body.append(dialog);
+  }
+  renderOpenWorkList();
+  dialog.showModal();
+  (dialog.querySelector(".open-work-item") || dialog.querySelector(".close-dialog")).focus();
+}
 async function refreshCurrentSprint(force = false) {
+  void refreshOpenWork();
   const source = adapter;
   if (!source?.loadCurrentSprint || snapshotPending) return;
   if (currentSprintAdapter !== source) {
@@ -3350,6 +3452,7 @@ function render() {
       })
       .join("");
   restoreCells();
+  paintOpenWork();
   paintUnestimatedHighlights();
   // 同梱 SP は管理中の PBI 全部の値を持つので、ページ外も写す（まとめ・見出しの合計がページ送りに
   // 左右されない）。個別読み取りは読み取り量を増やさないよう表示中ページだけ。
@@ -7664,6 +7767,11 @@ $("#board").addEventListener("click", (e) => {
     boardEstimateEditable("Task", issue("Task", hoursEdit.dataset.editHours))
   ) {
     openEstimateEditor("estimateHours", "Task", hoursEdit.dataset.editHours);
+    return;
+  }
+  // Issue なしの PR の一覧（2026-12-07）。
+  if (e.target.closest("[data-open-work]")) {
+    openOpenWork();
     return;
   }
   // 終わった PBI の行を開く・たたむ（2026-12-07）。詳細は開かない。

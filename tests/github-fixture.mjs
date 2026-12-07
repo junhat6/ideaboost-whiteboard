@@ -65,6 +65,8 @@ export function fixture({
   reactionFailure = false,
   // 親 PBI の無いタスク（#238）の読み取りを失敗させる。
   unparentedFailure = false,
+  // Issue なしの PR（2026-12-07）。OpenWork の repository をそのまま返す。
+  openWork = null,
 } = {}) {
   const appReactions = new Map();
   const parent = makeIssue(1, "PBI");
@@ -329,6 +331,8 @@ export function fixture({
         },
       });
     }
+    if (body.query.includes("query OpenWork"))
+      return Response.json({ data: { repository: openWork } });
     if (body.query.includes("BoardRows"))
       return Response.json({
         data: {

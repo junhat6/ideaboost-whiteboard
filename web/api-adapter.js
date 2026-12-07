@@ -207,6 +207,10 @@
         async loadCurrentSprint() {
           return request("/api/current-sprint");
         },
+        // Issue に紐づかない作業中の PR（2026-12-07）。読み取りだけ。
+        async loadOpenWork() {
+          return request("/api/open-work");
+        },
         // 前回のベロシティ（終わった Sprint の完了 PBI の SP 合計）。読めなければ 503。
         async loadVelocity() {
           return request("/api/velocity");
