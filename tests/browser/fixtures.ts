@@ -107,6 +107,9 @@ export async function setup(
           accessMode: prefix ? "public-temporary" : "team",
         },
       });
+    // 学校のカレンダー（デイリーと共有、ボードの進み具合のバーも読む）。既定は置かれていない（平日で数える）。
+    if (p === "/api/daily/calendar" && route.request().method() === "GET")
+      return route.fulfill({ status: 404, json: { ok: false } });
     if (p === "/api/board") {
       reads++;
       return route.fulfill({ json: board });

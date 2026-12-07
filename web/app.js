@@ -1351,8 +1351,176 @@ function assigneeTotals(login) {
 }
 // PBI 列の見出しに置く。デイリーの集計を出している間は同じ場所をそちらへ譲る
 // （見出しは 44px で 2 つを並べると切れる。デイリーは明示的に ON にしたときだけ）。
+// スプリントの進み具合（2026-12-07）。右下の「進捗」ボタンに、経過（学校日）と消化（見積時間）の
+// 細いバーを 2 本並べ、消化が経過より 15 ポイント以上遅れたら消化のバーを橙にする。新しい入力・読み取りは
+// 足さない: 経過は学校のカレンダー（デイリーと同じ /api/daily/calendar、無ければ Sprint の期間の平日）、
+// 消化はボードの PBI 見出しと同じ見積時間に、見送りの見積を足して数える（バーンダウンと同じく、見送りは
+// 終わったのではない）。確かめられない方は出さない（0 と断定しない）。
+let sprintCalendar = null,
+  sprintCalendarLoading = null;
+function loadSprintCalendar() {
+  sprintCalendarLoading ||= import("./daily-school-days.js")
+    .then(async (m) => ({ m, cal: await m.loadSchoolCalendar() }))
+    .catch(() => ({ m: null, cal: null }))
+    .then((loaded) => {
+      sprintCalendar = loaded;
+      paintSprintBars();
+    });
+  return sprintCalendarLoading;
+}
+const jstToday = () =>
+  new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+function sprintElapsed() {
+  const data =
+    currentSprintAdapter === adapter &&
+    currentSprintKey === currentSprintContext()
+      ? currentSprintResult
+      : null;
+  const current = data?.status === "current" ? data.currentSprint : null;
+  if (!current || !sprintCalendar) return null;
+  const today = jstToday(),
+    { m, cal } = sprintCalendar;
+  // 学校のスプリントの中なら、カレンダーの「N 日目 / M」を正とする（デイリーと同じ）。
+  if (m && cal && today >= cal.from && today <= cal.to) {
+    const off = m.isHoliday(cal, today);
+    const at = off ? m.nearSchoolDay(cal, today, -1) : today;
+    const s = at && m.sprintOn(cal, at);
+    if (s && (!off || s.last >= today || s.days.includes(at)))
+      return {
+        done: off ? s.day : s.day - 1,
+        total: s.total,
+        label: off ? `休み（${s.day}/${s.total} 日まで）` : `${s.day} 日目 / ${s.total}`,
+      };
+  }
+  // カレンダーが無い・範囲外: Sprint の期間（JST、終わりは排他的）の平日を学校日とみなす。
+  if (current.endAt === null) return null;
+  const day = (t) => new Date(t + 9 * 3600000).toISOString().slice(0, 10);
+  const days = [];
+  for (
+    let t = Date.parse(current.startAt);
+    t < Date.parse(current.endAt) && days.length < 120;
+    t += 86400000
+  ) {
+    const d = day(t),
+      w = new Date(`${d}T00:00:00Z`).getUTCDay();
+    if (w !== 0 && w !== 6 && !days.includes(d)) days.push(d);
+  }
+  if (!days.length) return null;
+  const done = days.filter((d) => d < today).length,
+    on = days.includes(today);
+  return {
+    done,
+    total: days.length,
+    label: on ? `${done + 1} 日目 / ${days.length}` : `${done}/${days.length} 日`,
+  };
+}
+function sprintGoalLine() {
+  const data =
+    currentSprintAdapter === adapter &&
+    currentSprintKey === currentSprintContext()
+      ? currentSprintResult
+      : null;
+  const goal =
+    data?.status === "current" && typeof data.currentSprint?.goal === "string"
+      ? data.currentSprint.goal
+      : "";
+  const line = goal
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(?:#+|[-*+]|\d+[.)])\s+/, "").trim())
+    .find(Boolean);
+  return line ? [...line].slice(0, 80).join("") : "";
+}
+function sprintConsumed() {
+  const lanes = new Set(selectedLanes().map((l) => l.id)),
+    hours = hoursOf(lanes);
+  if (!hours) return null;
+  let deferred = 0;
+  for (const t of state.tasks)
+    if (
+      lanes.has(t.lane) &&
+      !(Number.isSafeInteger(t.subIssueCount) && t.subIssueCount > 0) &&
+      (t.status === "見送り" ||
+        (t.state === "CLOSED" && t.stateReason === "NOT_PLANNED")) &&
+      typeof t.estimateHours === "number" &&
+      Number.isFinite(t.estimateHours) &&
+      t.estimateHours > 0
+    )
+      deferred += t.estimateHours;
+  const total = hours.total + deferred,
+    remaining = hours.remaining + deferred;
+  if (!(total > 0)) return null;
+  return { total, remaining, deferred, unestimated: hours.unestimated };
+}
+function paintSprintBars() {
+  const button = $("#burndown-open");
+  if (!button) return;
+  let bars = button.querySelector(".sprint-bars");
+  if (!bars) {
+    bars = document.createElement("span");
+    bars.className = "sprint-bars";
+    bars.setAttribute("aria-hidden", "true");
+    bars.innerHTML =
+      '<span class="sprint-goal-line"></span>' +
+      ["elapsed", "consumed"]
+      .map(
+        (kind) =>
+          `<span class="sprint-bar" data-kind="${kind}"><span class="sprint-bar-label">${kind === "elapsed" ? "経過" : "消化"}</span><span class="sprint-bar-track"><i></i></span><span class="sprint-bar-value"></span></span>`,
+      )
+      .join("");
+    button.append(bars);
+  }
+  // カレンダーは現在の Sprint があるときだけ読む（無い画面で要求を増やさない）。
+  if (
+    !sprintCalendarLoading &&
+    adapter &&
+    currentSprintResult?.status === "current"
+  )
+    loadSprintCalendar();
+  const elapsed = adapter ? sprintElapsed() : null,
+    consumed = adapter ? sprintConsumed() : null;
+  const elapsedRate = elapsed ? elapsed.done / elapsed.total : null,
+    consumedRate = consumed ? 1 - consumed.remaining / consumed.total : null,
+    behind =
+      elapsedRate !== null &&
+      consumedRate !== null &&
+      consumedRate + 0.15 < elapsedRate;
+  const set = (kind, rate, text) => {
+    const bar = bars.querySelector(`[data-kind="${kind}"]`);
+    bar.hidden = rate === null;
+    if (rate === null) return;
+    bar.querySelector("i").style.width = `${Math.round(Math.max(0, Math.min(1, rate)) * 100)}%`;
+    bar.querySelector(".sprint-bar-value").textContent = text;
+  };
+  set("elapsed", elapsedRate, elapsed?.label ?? "");
+  set(
+    "consumed",
+    consumedRate,
+    consumed
+      ? `${Math.round(consumedRate * 100)}%`
+      : "",
+  );
+  bars.dataset.behind = String(behind);
+  // Sprint のゴールは milestone の説明の最初の 1 行。書かれていなければ出さない。
+  const goal = sprintGoalLine();
+  const goalNode = bars.querySelector(".sprint-goal-line");
+  goalNode.hidden = !goal;
+  goalNode.textContent = goal ? `ゴール：${goal}` : "";
+  bars.hidden = elapsedRate === null && consumedRate === null;
+  const parts = [
+    goal && `Sprint のゴール ${goal}`,
+    elapsed && `経過 ${elapsed.label}（学校日）`,
+    consumed &&
+      `消化 ${Math.round(consumedRate * 100)}%（残り ${hoursText(consumed.remaining)}h / 全体 ${hoursText(consumed.total)}h${consumed.deferred ? `、うち見送り ${hoursText(consumed.deferred)}h は残りに数える` : ""}${consumed.unestimated ? `、未見積 ${consumed.unestimated}件を含まない` : ""}）`,
+    behind && "消化が経過より遅れています",
+  ].filter(Boolean);
+  button.setAttribute(
+    "aria-label",
+    parts.length ? `バーンダウンを開く。${parts.join("。")}` : "バーンダウンを開く",
+  );
+}
 function paintBoardTotals() {
   paintBoardVelocityCut();
+  paintSprintBars();
   const head = $("#board").querySelector(".board-head .cell");
   if (!head) return;
   let badge = head.querySelector(".board-totals");
@@ -1580,6 +1748,7 @@ function paintCurrentSprint() {
     $("#current-sprint-dates").textContent = dates;
   $("#current-sprint-goal").hidden = status !== "current";
   paintSprintGoal();
+  paintSprintBars();
 }
 // 親 PBI の無いタスク（#238）。Sprint に入っているのに PBI の祖先が無い作業は、PBI 行から子をたどる
 // ボードには出ず、デイリーでもバーンダウンでも気づけなかった。サーバーが別枠（unparented）で返した
