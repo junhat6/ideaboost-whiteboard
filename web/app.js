@@ -79,6 +79,8 @@ let state = clone(initial),
   unestimatedScope = null,
   // 全画面で発表している PBI（#101）。null は発表していない。presentAnchor は発表前のページの目印。
   presentLane = null,
+  // 開いた「終わった PBI」の行（この端末・この画面の間だけ）。既定はたたむ。
+  unfoldedLanes = new Set(),
   presentAnchor = null,
   // デイリー用: 前の学校日の最終観測からの変化。切替を押したときだけ読み、初期は OFF。
   highlightDaily = false,
@@ -1137,6 +1139,29 @@ function cardEstimate(t) {
 }
 // バーンダウンと同じ対象（末端作業・見送り/取消を除く）と完了の定義で、PBI 行の見積を集計する。
 // 対象か不明・値が未取得の作業が 1 件でもあれば、合計を断定せず出さない。
+// 終わった PBI（2026-12-07）。PBI 自身が完了で、見送り・not planned・duplicate を除いた子が 1 件以上あり、
+// すべて完了なら、行を 1 本のバーにたたむ。残りの見積が 0h の行と同じ集合を、見積なしでも判定できる形で数える。
+function laneFinished(laneId) {
+  const own = state.tasks.filter(
+    (t) =>
+      t.lane === laneId &&
+      t.status !== "見送り" &&
+      !(
+        t.state === "CLOSED" &&
+        ["NOT_PLANNED", "DUPLICATE"].includes(t.stateReason)
+      ),
+  );
+  const lane = state.lanes.find((l) => l.id === laneId);
+  // PBI 自身も完了（Status 完了か Close 済み）の行だけ。子だけ終わった行は「子タスク完了」（#311）の
+  // 印で PBI の閉じ忘れを知らせる役があるので、たたまずに残す。
+  return (
+    !!lane &&
+    (lane.status === "完了" || lane.state === "CLOSED") &&
+    own.length > 0 &&
+    own.every(completedTask)
+  );
+}
+const FOLD_STRIP = 40;
 const completedTask = (t) =>
   t.status === "完了" ||
   (t.state === "CLOSED" && t.stateReason === "COMPLETED");
@@ -2978,11 +3003,20 @@ function render() {
   const lanes = displayed.slice(page * maxRows, (page + 1) * maxRows),
     overview =
       !present && layout.value === "all" && displayed.length > DEFAULT_ROWS,
+    // 検索中・発表中・一覧（すべて）では畳まない（探している付箋が隠れないように）。
+    folded = new Set(
+      present || overview || $("#search").value.trim()
+        ? []
+        : lanes
+            .filter((l) => !unfoldedLanes.has(l.id) && laneFinished(l.id))
+            .map((l) => l.id),
+    ),
     boardHeight = overview ? Math.max(height, 44 + lanes.length * 80) : height,
     // 発表中は、ほかの行を題だけの細い帯にし、残りの高さを発表している 1 行へ渡す。
     rowHeight = present
       ? Math.max(80, boardHeight - 44 - (lanes.length - 1) * PRESENT_STRIP)
-      : (boardHeight - 44) / Math.max(1, lanes.length),
+      : (boardHeight - 44 - folded.size * FOLD_STRIP) /
+        Math.max(1, lanes.length - folded.size),
     capacity = overview ? 2 : 4;
   const board = $("#board"),
     scroll = $("#board-scroll");
@@ -2996,7 +3030,10 @@ function render() {
   board.classList.toggle("presenting", !!present);
   board.style.gridTemplateRows = present
     ? `44px ${lanes.map((l) => (l.id === present ? "minmax(0, 1fr)" : `${PRESENT_STRIP}px`)).join(" ")}`
-    : "";
+    : folded.size
+      ? `44px ${lanes.map((l) => (folded.has(l.id) ? `${FOLD_STRIP}px` : "minmax(0, 1fr)")).join(" ")}`
+      : "";
+  board.classList.toggle("has-folded", folded.size > 0);
   board.classList.toggle("compact", rowHeight < 190);
   board.classList.toggle("dense", rowHeight < 80);
   $("#page-info").textContent =
@@ -3045,12 +3082,18 @@ function render() {
             (t) => t.lane === l.id && t.status !== "見送り",
           ),
           done = all.filter((t) => t.status === "完了").length;
-        const presentClass = !present
-          ? ""
-          : l.id === present
-            ? ' is-presented" aria-current="true'
-            : " is-collapsed";
-        return `<div class="board-row${presentClass}" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}${pbiReplyWait(l)}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
+        const presentClass = folded.has(l.id)
+          ? " is-folded"
+          : !present
+            ? ""
+            : l.id === present
+              ? ' is-presented" aria-current="true'
+              : " is-collapsed";
+        const finished = !present && !overview && laneFinished(l.id);
+        return `<div class="board-row${presentClass}" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}${pbiReplyWait(l)}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${finished && !folded.has(l.id) ? `<button type="button" class="lane-fold" data-fold-lane="${esc(l.id)}" aria-label="${esc(l.title)} をたたむ（タスクはすべて完了）">たたむ</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${
+          folded.has(l.id)
+            ? `<div class="cell fold-cell" role="cell"><button type="button" class="lane-unfold" data-unfold-lane="${esc(l.id)}" aria-expanded="false" aria-label="${esc(l.title)} を開く（タスク ${done} 件すべて完了）"><span class="fold-done">すべて完了 · ${done} 件</span><span class="fold-open" aria-hidden="true">開く ▾</span></button></div>`
+            : `${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -3064,7 +3107,8 @@ function render() {
           })
           .join(
             "",
-          )}<div class="cell goal-cell" role="cell">${l.id === present ? presentedGoalButton(l) : goalButton(l)}</div></div>`;
+          )}<div class="cell goal-cell" role="cell">${l.id === present ? presentedGoalButton(l) : goalButton(l)}</div>`
+        }</div>`;
       })
       .join("");
   restoreCells();
@@ -7382,6 +7426,23 @@ $("#board").addEventListener("click", (e) => {
     boardEstimateEditable("Task", issue("Task", hoursEdit.dataset.editHours))
   ) {
     openEstimateEditor("estimateHours", "Task", hoursEdit.dataset.editHours);
+    return;
+  }
+  // 終わった PBI の行を開く・たたむ（2026-12-07）。詳細は開かない。
+  const unfold = e.target.closest("[data-unfold-lane]"),
+    fold = e.target.closest("[data-fold-lane]");
+  if (unfold || fold) {
+    if (unfold) unfoldedLanes.add(unfold.dataset.unfoldLane);
+    else unfoldedLanes.delete(fold.dataset.foldLane);
+    const id = (unfold || fold).dataset[unfold ? "unfoldLane" : "foldLane"];
+    render();
+    document
+      .querySelector(
+        unfold
+          ? `[data-fold-lane="${CSS.escape(id)}"]`
+          : `[data-unfold-lane="${CSS.escape(id)}"]`,
+      )
+      ?.focus({ preventScroll: true });
     return;
   }
   // PBI 行の「＋タスク」は詳細を開かず、その PBI を親にしたタスクの作成画面を開く（ADR 025）。

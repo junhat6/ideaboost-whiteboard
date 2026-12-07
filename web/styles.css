@@ -7287,3 +7287,81 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
+
+/* 終わった PBI の行（2026-12-07）。子がすべて完了した行は 40px の 1 本のバーにたたみ、
+   空いた高さを動いている行へ渡す。PBI の題と進捗は左に残し、右は「すべて完了 · 開く」の 1 つのボタン。 */
+.board-row.is-folded .fold-cell {
+  grid-column: 2 / -1;
+  padding: 0;
+  display: flex;
+  background: var(--canvas);
+}
+.board-row.is-folded .pbi-cell {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding-block: 0;
+  overflow: hidden;
+}
+.board-row.is-folded .pbi-cell > .pbi-context {
+  display: none;
+}
+.board-row.is-folded .pbi-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-block: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.board-row.is-folded .pbi-title-text {
+  max-height: none !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-row.is-folded .lane-progress {
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
+}
+.board-row.is-folded .progress-track,
+.board-row.is-folded .lane-hours {
+  display: none;
+}
+.lane-unfold {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+.lane-unfold:hover {
+  background: var(--selected);
+  color: var(--ink);
+}
+.lane-unfold:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.fold-done::before {
+  content: "✓ ";
+  color: var(--done);
+}
+.lane-fold {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
