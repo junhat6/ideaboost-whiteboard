@@ -2590,18 +2590,25 @@ function fitCardTitles() {
     .filter(
       ({ button, text }) => text && button.clientHeight && button.clientWidth,
     );
-  let size = window.innerWidth >= 2300 ? 14 : 12;
-  for (const { button, text } of entries) {
-    text.style.maxHeight = "none";
-    button.style.fontSize = `${size}px`;
+  // Done の付箋は脇役なので 1px 小さく始める（Doing・Wait を目に入りやすくする）。下限 11px は同じ。
+  const base = window.innerWidth >= 2300 ? 14 : 12;
+  for (const entry of entries) {
+    entry.size = entry.button.closest('.task-cell[data-status="Done"]')
+      ? base - 1
+      : base;
+    entry.text.style.maxHeight = "none";
+    entry.button.style.fontSize = `${entry.size}px`;
   }
   let shrinking = entries;
-  while (size > 11 && shrinking.length) {
+  while (shrinking.length) {
     shrinking = shrinking.filter(
-      ({ button, text }) => text.scrollHeight > button.clientHeight + 0.5,
+      ({ button, text, size }) =>
+        size > 11 && text.scrollHeight > button.clientHeight + 0.5,
     );
-    size -= 0.5;
-    for (const { button } of shrinking) button.style.fontSize = `${size}px`;
+    for (const entry of shrinking) {
+      entry.size -= 0.5;
+      entry.button.style.fontSize = `${entry.size}px`;
+    }
   }
   const dimensions = entries.map(({ button, text }) => {
     const lineHeight = parseFloat(getComputedStyle(button).lineHeight);
