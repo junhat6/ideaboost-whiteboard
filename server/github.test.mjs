@@ -1216,3 +1216,53 @@ test("external reopen after a previously closed Done request is reported as unme
     0,
   );
 });
+
+test("open-work returns only open public PRs of the fixed repo without any Issue link, no bots, cached 5 minutes", async () => {
+  const pr = (number, extra = {}) => ({
+    number,
+    title: `PR ${number}`,
+    url: `https://github.com/engineer-first/idea-boost/pull/${number}`,
+    isDraft: false,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-06T00:00:00Z",
+    headRefName: `feature/${number}`,
+    author: { login: "dev", avatarUrl: "https://avatars.githubusercontent.com/u/1", __typename: "User" },
+    repository: { nameWithOwner: "engineer-first/idea-boost", isPrivate: false },
+    closingIssuesReferences: { totalCount: 0 },
+    ...extra,
+  });
+  const f = fixture({
+    openWork: {
+      isPrivate: false,
+      pullRequests: {
+        totalCount: 5,
+        nodes: [
+          pr(10),
+          pr(11, { closingIssuesReferences: { totalCount: 1 } }),
+          pr(12, { author: { login: "renovate", __typename: "Bot" } }),
+          pr(13, { repository: { nameWithOwner: "other/repo", isPrivate: false } }),
+          pr(14, { isDraft: true, closingIssuesReferences: null }),
+        ],
+      },
+    },
+  });
+  const r = await f.handler(req("/api/open-work"), env);
+  assert.equal(r.status, 200);
+  const b = await r.json();
+  assert.deepEqual(
+    b.prs.map((p) => p.number),
+    [10],
+  );
+  assert.equal(b.prs[0].url, "https://github.com/engineer-first/idea-boost/pull/10");
+  assert.equal(b.prs[0].branch, "feature/10");
+  assert.equal(Object.hasOwn(b.prs[0], "body"), false);
+  assert.equal(b.truncated, false);
+  const reads = f.calls.filter((c) => /query OpenWork/.test(c.parsed?.query ?? "")).length;
+  await f.handler(req("/api/open-work"), env);
+  assert.equal(
+    f.calls.filter((c) => /query OpenWork/.test(c.parsed?.query ?? "")).length,
+    reads,
+    "5 分の間は GitHub を読み直さない",
+  );
+  assert.equal((await f.handler(req("/api/open-work?x=1"), env)).status, 400);
+});

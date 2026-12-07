@@ -108,6 +108,9 @@ export async function setup(
         },
       });
     // 学校のカレンダー（デイリーと共有、ボードの進み具合のバーも読む）。既定は置かれていない（平日で数える）。
+    // Issue なしの PR（2026-12-07）。既定は読めない（出さない）。試す試験は個別に route する。
+    if (p === "/api/open-work" && route.request().method() === "GET")
+      return route.fulfill({ status: 503, json: { ok: false } });
     if (p === "/api/daily/calendar" && route.request().method() === "GET")
       return route.fulfill({ status: 404, json: { ok: false } });
     if (p === "/api/board") {

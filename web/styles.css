@@ -7519,3 +7519,72 @@ body:has(#burndown-open:not([hidden]) .sprint-bars:not([hidden])) .daily-timer {
   padding: 0;
   background: none;
 }
+
+/* Issue なしの PR（2026-12-07）。Doing の見出しの小さなボタンと、読むだけの一覧。 */
+.board-head .open-work-chip {
+  border: 1px dashed var(--input-border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.board-head .open-work-chip:hover {
+  color: var(--ink);
+  background: var(--selected);
+}
+.open-work-dialog {
+  width: min(640px, 90vw);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 20px 24px;
+}
+.open-work-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.open-work-top h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.open-work-help {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+#open-work-list {
+  display: grid;
+  gap: 6px;
+}
+.open-work-item {
+  display: grid;
+  gap: 2px;
+  text-decoration: none;
+  color: var(--ink);
+}
+.open-work-item > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.open-work-item .open-work-draft {
+  display: inline-block;
+  width: auto;
+  margin-left: 6px;
+  vertical-align: 1px;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 5px;
+}
