@@ -476,6 +476,11 @@ function renderHead() {
       (state.calendar && isHoliday(state.calendar, state.date)
         ? " · 休み"
         : "");
+  // 今日のふつうの日は左の日付の列でも分かるので、狭い幅では隠してよい（daily.css）。
+  note.dataset.plain = String(
+    state.date === state.today &&
+      !(state.calendar && isHoliday(state.calendar, state.date)),
+  );
   $("#date-prev").disabled = !state.dates.some((d) => d < state.date);
   $("#date-next").disabled = !state.date || state.date >= state.today;
   $("#voice-toggle").hidden = !state.features.voice;
@@ -3280,6 +3285,7 @@ function voiceState(text) {
   const s = $("#voice-state");
   s.hidden = !text;
   s.textContent = text || "";
+  s.title = text || ""; // 狭い幅では … で切れる
 }
 async function startVoice() {
   if (voice.active) return;
@@ -3976,6 +3982,8 @@ function renderLive() {
     action = ["進行中の日に戻る", resumeFollowing];
   }
   box.hidden = !text;
+  // 狭い幅では … で切れるので、全文を title にも持たせる。
+  box.title = text;
   // replaceChildren は null を "null" と描くので、ボタンが無いときは渡さない。
   box.replaceChildren(
     el("span", {}, text),
