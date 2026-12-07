@@ -9,8 +9,12 @@
 //   CF_ACCESS_CLIENT_ID      Access service token（ideaboost-classroom-mic）の Client ID
 //   CF_ACCESS_CLIENT_SECRET  同じく Client Secret
 //   MIC_SOURCE               読む PipeWire の source の名前（無ければ既定の入力）
-import { spawn } from "node:child_process";
+//   PAUSE_MEETING_LOGGER     0 にすると、聞き取りの間も meeting-logger を止めない（既定は止める）
+import { execFile, spawn } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createController } from "./controller.mjs";
+import { createLoggerPause } from "./pause-logger.mjs";
 
 const ORIGIN = (process.env.IDEABOOST_ORIGIN || "").replace(/\/+$/, "");
 const ID = process.env.CF_ACCESS_CLIENT_ID || "";
@@ -51,9 +55,36 @@ function sendLive(m) {
   return true;
 }
 
+// デイリーで教室のマイクを使っている間だけ meeting-logger を止め、終わったら戻す（2026-12-07 オーナー）。
+const loggerPause =
+  process.env.PAUSE_MEETING_LOGGER === "0"
+    ? null
+    : createLoggerPause({
+        log,
+        stateFile: join(
+          process.env.XDG_STATE_HOME || join(homedir(), ".local/state"),
+          "ideaboost-classroom-mic/paused-units.json",
+        ),
+        systemctl: (args) =>
+          new Promise((resolve) =>
+            execFile(
+              "systemctl",
+              ["--user", ...args],
+              { timeout: 60_000 },
+              (error, stdout) =>
+                resolve({
+                  code: error ? Number(error.code) || 1 : 0,
+                  stdout: String(stdout || ""),
+                }),
+            ),
+          ),
+      });
+void loggerPause?.recover();
+
 const controller = createController({
   sendLive,
   log,
+  onActive: (on) => void loggerPause?.active(on),
   voiceToken: async () => {
     const r = await fetch(ORIGIN + "/api/daily/voice-token", {
       method: "POST",
@@ -232,7 +263,12 @@ setInterval(() => {
 for (const sig of ["SIGTERM", "SIGINT"])
   process.on(sig, () => {
     controller.stop("idle");
-    setTimeout(() => process.exit(0), 300);
+    // 止めていた meeting-logger を戻してから終わる（戻せなくても 20 秒で終わる。次に起きたときに戻す）。
+    const done = () => process.exit(0);
+    setTimeout(done, 20_000);
+    Promise.resolve(loggerPause?.restoreNow()).finally(() =>
+      setTimeout(done, 300),
+    );
   });
 
 connect();
