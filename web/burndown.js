@@ -20,10 +20,34 @@ const svgNode = (tag, attributes, text) => {
 };
 const hours = (value) =>
   new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 2 }).format(value);
-const displayFor = (data) =>
-  data.display?.mode === "historical"
-    ? data.display
-    : { mode: "live", summary: data.current, observedAt: data.observedAt };
+// 見送り（2026-12-07、先生の指摘）。見送り・not planned の見積（deferredHours）は終わっていないので、
+// 画面の残りと全体に足す（見送りで残りが 0 にならない）。内訳は「うち見送り」で別に示す。
+// 古い記録・旧 API に deferredHours が無ければ 0 として、今までどおりの数になる。
+const deferredOf = (summary) =>
+  Number.isFinite(summary?.deferredHours) && summary.deferredHours > 0
+    ? summary.deferredHours
+    : 0;
+export const withDeferred = (summary) =>
+  summary && deferredOf(summary)
+    ? {
+        ...summary,
+        remainingHours: Number.isFinite(summary.remainingHours)
+          ? summary.remainingHours + deferredOf(summary)
+          : summary.remainingHours,
+        estimatedHours: Number.isFinite(summary.estimatedHours)
+          ? summary.estimatedHours + deferredOf(summary)
+          : summary.estimatedHours,
+      }
+    : summary;
+const deferredNote = (summary) =>
+  deferredOf(summary) ? `（うち見送り ${hours(deferredOf(summary))}h）` : "";
+const displayFor = (data) => {
+  const display =
+    data.display?.mode === "historical"
+      ? data.display
+      : { mode: "live", summary: data.current, observedAt: data.observedAt };
+  return { ...display, summary: withDeferred(display.summary) };
+};
 const observedLabel = (display) =>
   display.observedAt
     ? `${display.mode === "historical" ? "最終記録" : "観測"}: ${new Date(display.observedAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })} JST`
@@ -146,7 +170,7 @@ export function burndownImageSvg(raw, pbis = null) {
     markup: chartImageSvg(svg, {
       title: `${title} バーンダウン`,
       remaining: shown?.estimated
-        ? `残り：${hours(shown.remainingHours)}h`
+        ? `残り：${hours(shown.remainingHours)}h${deferredNote(shown)}`
         : "残り：—",
       legend,
     }),
@@ -161,6 +185,8 @@ const summaryFields = [
   "estimated",
   "total",
   "cancelled",
+  "deferred",
+  "deferredHours",
 ];
 // ボードで表示中のPBIだけを合計した表示用データ。PBI別の内訳がない応答
 // （古い記録・旧API）は推測で按分せず、元のスプリント全体のまま返す。
@@ -204,6 +230,7 @@ export function focusOnPbis(data, pbis) {
               ...sum(pick(point.byPbi), [
                 "remainingHours",
                 "assumedIncompleteTasks",
+                "deferredHours",
               ]),
             }
           : { ...point, remainingHours: null, reason: "pbi_unavailable" },
@@ -277,7 +304,12 @@ export function chart(data) {
         ...observation,
         estimated: summary?.estimated ?? 0,
         unestimated: summary?.unestimated ?? 0,
-        remainingHours: projected.get(observation.at)?.remainingHours ?? null,
+        remainingHours: Number.isFinite(
+          projected.get(observation.at)?.remainingHours,
+        )
+          ? projected.get(observation.at).remainingHours +
+            deferredOf(projected.get(observation.at))
+          : null,
         assumedIncompleteTasks:
           projected.get(observation.at)?.assumedIncompleteTasks ?? 0,
       });
@@ -827,7 +859,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
         node(
           "strong",
           shown?.estimated
-            ? `残り：${hours(shown.remainingHours)}h`
+            ? `残り：${hours(shown.remainingHours)}h${deferredNote(shown)}`
             : "残り：—",
         ),
         node(

@@ -79,6 +79,8 @@ let state = clone(initial),
   unestimatedScope = null,
   // 全画面で発表している PBI（#101）。null は発表していない。presentAnchor は発表前のページの目印。
   presentLane = null,
+  // 開いた「終わった PBI」の行（この端末・この画面の間だけ）。既定はたたむ。
+  unfoldedLanes = new Set(),
   presentAnchor = null,
   // デイリー用: 前の学校日の最終観測からの変化。切替を押したときだけ読み、初期は OFF。
   highlightDaily = false,
@@ -1137,6 +1139,29 @@ function cardEstimate(t) {
 }
 // バーンダウンと同じ対象（末端作業・見送り/取消を除く）と完了の定義で、PBI 行の見積を集計する。
 // 対象か不明・値が未取得の作業が 1 件でもあれば、合計を断定せず出さない。
+// 終わった PBI（2026-12-07）。PBI 自身が完了で、見送り・not planned・duplicate を除いた子が 1 件以上あり、
+// すべて完了なら、行を 1 本のバーにたたむ。残りの見積が 0h の行と同じ集合を、見積なしでも判定できる形で数える。
+function laneFinished(laneId) {
+  const own = state.tasks.filter(
+    (t) =>
+      t.lane === laneId &&
+      t.status !== "見送り" &&
+      !(
+        t.state === "CLOSED" &&
+        ["NOT_PLANNED", "DUPLICATE"].includes(t.stateReason)
+      ),
+  );
+  const lane = state.lanes.find((l) => l.id === laneId);
+  // PBI 自身も完了（Status 完了か Close 済み）の行だけ。子だけ終わった行は「子タスク完了」（#311）の
+  // 印で PBI の閉じ忘れを知らせる役があるので、たたまずに残す。
+  return (
+    !!lane &&
+    (lane.status === "完了" || lane.state === "CLOSED") &&
+    own.length > 0 &&
+    own.every(completedTask)
+  );
+}
+const FOLD_STRIP = 40;
 const completedTask = (t) =>
   t.status === "完了" ||
   (t.state === "CLOSED" && t.stateReason === "COMPLETED");
@@ -1326,8 +1351,176 @@ function assigneeTotals(login) {
 }
 // PBI 列の見出しに置く。デイリーの集計を出している間は同じ場所をそちらへ譲る
 // （見出しは 44px で 2 つを並べると切れる。デイリーは明示的に ON にしたときだけ）。
+// スプリントの進み具合（2026-12-07）。右下の「進捗」ボタンに、経過（学校日）と消化（見積時間）の
+// 細いバーを 2 本並べ、消化が経過より 15 ポイント以上遅れたら消化のバーを橙にする。新しい入力・読み取りは
+// 足さない: 経過は学校のカレンダー（デイリーと同じ /api/daily/calendar、無ければ Sprint の期間の平日）、
+// 消化はボードの PBI 見出しと同じ見積時間に、見送りの見積を足して数える（バーンダウンと同じく、見送りは
+// 終わったのではない）。確かめられない方は出さない（0 と断定しない）。
+let sprintCalendar = null,
+  sprintCalendarLoading = null;
+function loadSprintCalendar() {
+  sprintCalendarLoading ||= import("./daily-school-days.js")
+    .then(async (m) => ({ m, cal: await m.loadSchoolCalendar() }))
+    .catch(() => ({ m: null, cal: null }))
+    .then((loaded) => {
+      sprintCalendar = loaded;
+      paintSprintBars();
+    });
+  return sprintCalendarLoading;
+}
+const jstToday = () =>
+  new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+function sprintElapsed() {
+  const data =
+    currentSprintAdapter === adapter &&
+    currentSprintKey === currentSprintContext()
+      ? currentSprintResult
+      : null;
+  const current = data?.status === "current" ? data.currentSprint : null;
+  if (!current || !sprintCalendar) return null;
+  const today = jstToday(),
+    { m, cal } = sprintCalendar;
+  // 学校のスプリントの中なら、カレンダーの「N 日目 / M」を正とする（デイリーと同じ）。
+  if (m && cal && today >= cal.from && today <= cal.to) {
+    const off = m.isHoliday(cal, today);
+    const at = off ? m.nearSchoolDay(cal, today, -1) : today;
+    const s = at && m.sprintOn(cal, at);
+    if (s && (!off || s.last >= today || s.days.includes(at)))
+      return {
+        done: off ? s.day : s.day - 1,
+        total: s.total,
+        label: off ? `休み（${s.day}/${s.total} 日まで）` : `${s.day} 日目 / ${s.total}`,
+      };
+  }
+  // カレンダーが無い・範囲外: Sprint の期間（JST、終わりは排他的）の平日を学校日とみなす。
+  if (current.endAt === null) return null;
+  const day = (t) => new Date(t + 9 * 3600000).toISOString().slice(0, 10);
+  const days = [];
+  for (
+    let t = Date.parse(current.startAt);
+    t < Date.parse(current.endAt) && days.length < 120;
+    t += 86400000
+  ) {
+    const d = day(t),
+      w = new Date(`${d}T00:00:00Z`).getUTCDay();
+    if (w !== 0 && w !== 6 && !days.includes(d)) days.push(d);
+  }
+  if (!days.length) return null;
+  const done = days.filter((d) => d < today).length,
+    on = days.includes(today);
+  return {
+    done,
+    total: days.length,
+    label: on ? `${done + 1} 日目 / ${days.length}` : `${done}/${days.length} 日`,
+  };
+}
+function sprintGoalLine() {
+  const data =
+    currentSprintAdapter === adapter &&
+    currentSprintKey === currentSprintContext()
+      ? currentSprintResult
+      : null;
+  const goal =
+    data?.status === "current" && typeof data.currentSprint?.goal === "string"
+      ? data.currentSprint.goal
+      : "";
+  const line = goal
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(?:#+|[-*+]|\d+[.)])\s+/, "").trim())
+    .find(Boolean);
+  return line ? [...line].slice(0, 80).join("") : "";
+}
+function sprintConsumed() {
+  const lanes = new Set(selectedLanes().map((l) => l.id)),
+    hours = hoursOf(lanes);
+  if (!hours) return null;
+  let deferred = 0;
+  for (const t of state.tasks)
+    if (
+      lanes.has(t.lane) &&
+      !(Number.isSafeInteger(t.subIssueCount) && t.subIssueCount > 0) &&
+      (t.status === "見送り" ||
+        (t.state === "CLOSED" && t.stateReason === "NOT_PLANNED")) &&
+      typeof t.estimateHours === "number" &&
+      Number.isFinite(t.estimateHours) &&
+      t.estimateHours > 0
+    )
+      deferred += t.estimateHours;
+  const total = hours.total + deferred,
+    remaining = hours.remaining + deferred;
+  if (!(total > 0)) return null;
+  return { total, remaining, deferred, unestimated: hours.unestimated };
+}
+function paintSprintBars() {
+  const button = $("#burndown-open");
+  if (!button) return;
+  let bars = button.querySelector(".sprint-bars");
+  if (!bars) {
+    bars = document.createElement("span");
+    bars.className = "sprint-bars";
+    bars.setAttribute("aria-hidden", "true");
+    bars.innerHTML =
+      '<span class="sprint-goal-line"></span>' +
+      ["elapsed", "consumed"]
+      .map(
+        (kind) =>
+          `<span class="sprint-bar" data-kind="${kind}"><span class="sprint-bar-label">${kind === "elapsed" ? "経過" : "消化"}</span><span class="sprint-bar-track"><i></i></span><span class="sprint-bar-value"></span></span>`,
+      )
+      .join("");
+    button.append(bars);
+  }
+  // カレンダーは現在の Sprint があるときだけ読む（無い画面で要求を増やさない）。
+  if (
+    !sprintCalendarLoading &&
+    adapter &&
+    currentSprintResult?.status === "current"
+  )
+    loadSprintCalendar();
+  const elapsed = adapter ? sprintElapsed() : null,
+    consumed = adapter ? sprintConsumed() : null;
+  const elapsedRate = elapsed ? elapsed.done / elapsed.total : null,
+    consumedRate = consumed ? 1 - consumed.remaining / consumed.total : null,
+    behind =
+      elapsedRate !== null &&
+      consumedRate !== null &&
+      consumedRate + 0.15 < elapsedRate;
+  const set = (kind, rate, text) => {
+    const bar = bars.querySelector(`[data-kind="${kind}"]`);
+    bar.hidden = rate === null;
+    if (rate === null) return;
+    bar.querySelector("i").style.width = `${Math.round(Math.max(0, Math.min(1, rate)) * 100)}%`;
+    bar.querySelector(".sprint-bar-value").textContent = text;
+  };
+  set("elapsed", elapsedRate, elapsed?.label ?? "");
+  set(
+    "consumed",
+    consumedRate,
+    consumed
+      ? `${Math.round(consumedRate * 100)}%`
+      : "",
+  );
+  bars.dataset.behind = String(behind);
+  // Sprint のゴールは milestone の説明の最初の 1 行。書かれていなければ出さない。
+  const goal = sprintGoalLine();
+  const goalNode = bars.querySelector(".sprint-goal-line");
+  goalNode.hidden = !goal;
+  goalNode.textContent = goal ? `ゴール：${goal}` : "";
+  bars.hidden = elapsedRate === null && consumedRate === null;
+  const parts = [
+    goal && `Sprint のゴール ${goal}`,
+    elapsed && `経過 ${elapsed.label}（学校日）`,
+    consumed &&
+      `消化 ${Math.round(consumedRate * 100)}%（残り ${hoursText(consumed.remaining)}h / 全体 ${hoursText(consumed.total)}h${consumed.deferred ? `、うち見送り ${hoursText(consumed.deferred)}h は残りに数える` : ""}${consumed.unestimated ? `、未見積 ${consumed.unestimated}件を含まない` : ""}）`,
+    behind && "消化が経過より遅れています",
+  ].filter(Boolean);
+  button.setAttribute(
+    "aria-label",
+    parts.length ? `バーンダウンを開く。${parts.join("。")}` : "バーンダウンを開く",
+  );
+}
 function paintBoardTotals() {
   paintBoardVelocityCut();
+  paintSprintBars();
   const head = $("#board").querySelector(".board-head .cell");
   if (!head) return;
   let badge = head.querySelector(".board-totals");
@@ -1555,6 +1748,7 @@ function paintCurrentSprint() {
     $("#current-sprint-dates").textContent = dates;
   $("#current-sprint-goal").hidden = status !== "current";
   paintSprintGoal();
+  paintSprintBars();
 }
 // 親 PBI の無いタスク（#238）。Sprint に入っているのに PBI の祖先が無い作業は、PBI 行から子をたどる
 // ボードには出ず、デイリーでもバーンダウンでも気づけなかった。サーバーが別枠（unparented）で返した
@@ -2534,6 +2728,49 @@ const sprintName = (m) => (m ? m.title || `#${m.number}` : "Sprint なし");
 function sprintMismatchText(mismatch) {
   return `親 PBI と Sprint が違う（タスクは ${sprintName(mismatch.task)}、PBI は ${sprintName(mismatch.pbi)}）`;
 }
+// 滞留（2026-12-07）。Doing・Wait の付箋が今の Status になってからの経過を、GitHub の Project の
+// Status 値の更新時刻（statusSince）から出す。人には入力させない。土日（JST）は数えない（月曜の朝に
+// 全部が赤くならないように）。24 時間で「1d」、48 時間以上で枠を強い色に。保存中・読めない時刻は出さない。
+const STALE_COLUMNS = new Set(["Doing", "Wait"]);
+function weekdayHoursSince(since, now = Date.now()) {
+  const start = Date.parse(since);
+  if (!Number.isFinite(start) || start > now) return null;
+  const HOUR = 3600000,
+    JST = 9 * HOUR;
+  let hours = 0;
+  // 日単位で足す（1 日の中は時間で）。99 日を超えたら打ち切る。
+  for (let t = start; t < now; ) {
+    const local = new Date(t + JST),
+      dayEnd =
+        Date.UTC(
+          local.getUTCFullYear(),
+          local.getUTCMonth(),
+          local.getUTCDate() + 1,
+        ) - JST,
+      until = Math.min(dayEnd, now),
+      weekday = local.getUTCDay();
+    if (weekday !== 0 && weekday !== 6) hours += (until - t) / HOUR;
+    t = until;
+    if (hours > 24 * 99) break;
+  }
+  return hours;
+}
+function staleAge(t) {
+  if (
+    !STALE_COLUMNS.has(statusColumn(t.status)) ||
+    typeof t.statusSince !== "string" ||
+    issueSaves.has(t.id)
+  )
+    return null;
+  const hours = weekdayHoursSince(t.statusSince);
+  if (hours === null || hours < 24) return null;
+  return { days: Math.floor(hours / 24), strong: hours >= 48 };
+}
+function staleAgeMark(t, age) {
+  if (!age) return "";
+  const label = `${t.status} のまま ${age.days} 日（土日を除く。GitHub の Status の更新から）`;
+  return `<span class="stale-age" role="img" aria-label="${esc(label)}">${age.days}d</span>`;
+}
 function card(t) {
   const { kind } = issueTypeStyle(t.type);
   const label = typeof t.type === "string" && t.type ? t.type : "未設定";
@@ -2546,8 +2783,9 @@ function card(t) {
     // 使い方の説明で同じことを文字でも伝える（付箋に title は付けない契約）。Status は推測で変えない。
     openInDone = t.state === "OPEN" && statusColumn(t.status) === "Done",
     mismatch = sprintMismatch(t),
-    wait = awaitingReply(t);
-  return `<article class="task type-${kind}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${wait ? ` / ${esc(replyWaitText(wait))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${linkedPrMark(t)}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
+    wait = awaitingReply(t),
+    age = staleAge(t);
+  return `<article class="task type-${kind}${age?.strong ? " is-stale" : ""}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${wait ? ` / ${esc(replyWaitText(wait))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${staleAgeMark(t, age)}${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${linkedPrMark(t)}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
 }
 // Fit only the presentation, never the Issue title. If the available area is
 // genuinely too small at 11px, expose whole scrollable lines (and the drawer).
@@ -2590,18 +2828,25 @@ function fitCardTitles() {
     .filter(
       ({ button, text }) => text && button.clientHeight && button.clientWidth,
     );
-  let size = window.innerWidth >= 2300 ? 14 : 12;
-  for (const { button, text } of entries) {
-    text.style.maxHeight = "none";
-    button.style.fontSize = `${size}px`;
+  // Done の付箋は脇役なので 1px 小さく始める（Doing・Wait を目に入りやすくする）。下限 11px は同じ。
+  const base = window.innerWidth >= 2300 ? 14 : 12;
+  for (const entry of entries) {
+    entry.size = entry.button.closest('.task-cell[data-status="Done"]')
+      ? base - 1
+      : base;
+    entry.text.style.maxHeight = "none";
+    entry.button.style.fontSize = `${entry.size}px`;
   }
   let shrinking = entries;
-  while (size > 11 && shrinking.length) {
+  while (shrinking.length) {
     shrinking = shrinking.filter(
-      ({ button, text }) => text.scrollHeight > button.clientHeight + 0.5,
+      ({ button, text, size }) =>
+        size > 11 && text.scrollHeight > button.clientHeight + 0.5,
     );
-    size -= 0.5;
-    for (const { button } of shrinking) button.style.fontSize = `${size}px`;
+    for (const entry of shrinking) {
+      entry.size -= 0.5;
+      entry.button.style.fontSize = `${entry.size}px`;
+    }
   }
   const dimensions = entries.map(({ button, text }) => {
     const lineHeight = parseFloat(getComputedStyle(button).lineHeight);
@@ -2910,6 +3155,23 @@ function renderAfterAsyncChange() {
   }
   render();
 }
+// Doing の目安（2026-12-07）。表示中の作業の担当者数 × WIP_PER_PERSON を上限の目安とし、
+// 超えたら見出しだけを警告の色にする。誰が多いかは出さない（人ではなく、チームの仕掛かりの量を見る）。
+const WIP_PER_PERSON = 2;
+function wipGuide(tasks) {
+  const people = new Set();
+  for (const t of tasks)
+    if (statusColumn(t.status))
+      for (const p of t.assignees || []) if (p?.login) people.add(p.login);
+  const doing = tasks.filter((t) => statusColumn(t.status) === "Doing").length,
+    limit = people.size * WIP_PER_PERSON,
+    over = limit > 0 && doing > limit;
+  return {
+    limit,
+    over,
+    label: `Doing ${doing} 件 · 目安 ${limit} 件（1 人 ${WIP_PER_PERSON} 件 × 担当者 ${people.size} 人）${over ? " · 目安を超えています" : ""}`,
+  };
+}
 function render() {
   boardRenderQueued = false;
   // 読み込み・再取得の終わり（pending など）で押せる状態が変わるので、詳細の欄も合わせる（#195）。
@@ -2970,6 +3232,7 @@ function render() {
   $("#choose-pbis").disabled = pending || loading || editMode;
   syncRowsControl(layout);
   const tasks = matching(),
+    wip = wipGuide(tasks),
     height = $("#board-scroll").clientHeight,
     paging = boardPage(displayed, layout),
     maxRows = paging.rows,
@@ -2978,11 +3241,20 @@ function render() {
   const lanes = displayed.slice(page * maxRows, (page + 1) * maxRows),
     overview =
       !present && layout.value === "all" && displayed.length > DEFAULT_ROWS,
+    // 検索中・発表中・一覧（すべて）では畳まない（探している付箋が隠れないように）。
+    folded = new Set(
+      present || overview || $("#search").value.trim()
+        ? []
+        : lanes
+            .filter((l) => !unfoldedLanes.has(l.id) && laneFinished(l.id))
+            .map((l) => l.id),
+    ),
     boardHeight = overview ? Math.max(height, 44 + lanes.length * 80) : height,
     // 発表中は、ほかの行を題だけの細い帯にし、残りの高さを発表している 1 行へ渡す。
     rowHeight = present
       ? Math.max(80, boardHeight - 44 - (lanes.length - 1) * PRESENT_STRIP)
-      : (boardHeight - 44) / Math.max(1, lanes.length),
+      : (boardHeight - 44 - folded.size * FOLD_STRIP) /
+        Math.max(1, lanes.length - folded.size),
     capacity = overview ? 2 : 4;
   const board = $("#board"),
     scroll = $("#board-scroll");
@@ -2996,7 +3268,10 @@ function render() {
   board.classList.toggle("presenting", !!present);
   board.style.gridTemplateRows = present
     ? `44px ${lanes.map((l) => (l.id === present ? "minmax(0, 1fr)" : `${PRESENT_STRIP}px`)).join(" ")}`
-    : "";
+    : folded.size
+      ? `44px ${lanes.map((l) => (folded.has(l.id) ? `${FOLD_STRIP}px` : "minmax(0, 1fr)")).join(" ")}`
+      : "";
+  board.classList.toggle("has-folded", folded.size > 0);
   board.classList.toggle("compact", rowHeight < 190);
   board.classList.toggle("dense", rowHeight < 80);
   $("#page-info").textContent =
@@ -3037,7 +3312,7 @@ function render() {
   $("#visible-count").textContent =
     `${tasks.filter((t) => statusColumn(t.status)).length} タスク · 見送り ${tasks.filter((t) => t.status === "見送り").length}`;
   $("#board").innerHTML =
-    `<div class="board-row board-head" role="row"><div class="cell" role="columnheader">PBI <span>${displayed.length}</span></div>${columns.map((s) => `<div class="cell" role="columnheader"><b class="status-chip board-status-label"><i aria-hidden="true" class="status-dot ${s.toLowerCase()}" style="--status-color:${statusColor(targetStatus[s])}"></i>${s}</b><span>${tasks.filter((t) => statusColumn(t.status) === s).length}</span></div>`).join("")}<div class="cell" role="columnheader">Demo goal</div></div>` +
+    `<div class="board-row board-head" role="row"><div class="cell" role="columnheader">PBI <span>${displayed.length}</span></div>${columns.map((s) => `<div class="cell${s === "Doing" && wip.over ? " wip-over" : ""}" role="columnheader"><b class="status-chip board-status-label"><i aria-hidden="true" class="status-dot ${s.toLowerCase()}" style="--status-color:${statusColor(targetStatus[s])}"></i>${s}</b><span>${tasks.filter((t) => statusColumn(t.status) === s).length}</span>${s === "Doing" && wip.limit ? `<span class="wip-limit" title="${esc(wip.label)}" aria-label="${esc(wip.label)}">/ 目安 ${wip.limit}</span>` : ""}</div>`).join("")}<div class="cell" role="columnheader">Demo goal</div></div>` +
     lanes
       .map((l) => {
         const own = tasks.filter((t) => t.lane === l.id),
@@ -3045,12 +3320,18 @@ function render() {
             (t) => t.lane === l.id && t.status !== "見送り",
           ),
           done = all.filter((t) => t.status === "完了").length;
-        const presentClass = !present
-          ? ""
-          : l.id === present
-            ? ' is-presented" aria-current="true'
-            : " is-collapsed";
-        return `<div class="board-row${presentClass}" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}${pbiReplyWait(l)}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${columns
+        const presentClass = folded.has(l.id)
+          ? " is-folded"
+          : !present
+            ? ""
+            : l.id === present
+              ? ' is-presented" aria-current="true'
+              : " is-collapsed";
+        const finished = !present && !overview && laneFinished(l.id);
+        return `<div class="board-row${presentClass}" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}${pbiReplyWait(l)}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${finished && !folded.has(l.id) ? `<button type="button" class="lane-fold" data-fold-lane="${esc(l.id)}" aria-label="${esc(l.title)} をたたむ（タスクはすべて完了）">たたむ</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${
+          folded.has(l.id)
+            ? `<div class="cell fold-cell" role="cell"><button type="button" class="lane-unfold" data-unfold-lane="${esc(l.id)}" aria-expanded="false" aria-label="${esc(l.title)} を開く（タスク ${done} 件すべて完了）"><span class="fold-done">すべて完了 · ${done} 件</span><span class="fold-open" aria-hidden="true">開く ▾</span></button></div>`
+            : `${columns
           .map((s) => {
             const list = own.filter((t) => statusColumn(t.status) === s);
             const overflow = list.length > capacity;
@@ -3064,7 +3345,8 @@ function render() {
           })
           .join(
             "",
-          )}<div class="cell goal-cell" role="cell">${l.id === present ? presentedGoalButton(l) : goalButton(l)}</div></div>`;
+          )}<div class="cell goal-cell" role="cell">${l.id === present ? presentedGoalButton(l) : goalButton(l)}</div>`
+        }</div>`;
       })
       .join("");
   restoreCells();
@@ -7382,6 +7664,23 @@ $("#board").addEventListener("click", (e) => {
     boardEstimateEditable("Task", issue("Task", hoursEdit.dataset.editHours))
   ) {
     openEstimateEditor("estimateHours", "Task", hoursEdit.dataset.editHours);
+    return;
+  }
+  // 終わった PBI の行を開く・たたむ（2026-12-07）。詳細は開かない。
+  const unfold = e.target.closest("[data-unfold-lane]"),
+    fold = e.target.closest("[data-fold-lane]");
+  if (unfold || fold) {
+    if (unfold) unfoldedLanes.add(unfold.dataset.unfoldLane);
+    else unfoldedLanes.delete(fold.dataset.foldLane);
+    const id = (unfold || fold).dataset[unfold ? "unfoldLane" : "foldLane"];
+    render();
+    document
+      .querySelector(
+        unfold
+          ? `[data-fold-lane="${CSS.escape(id)}"]`
+          : `[data-unfold-lane="${CSS.escape(id)}"]`,
+      )
+      ?.focus({ preventScroll: true });
     return;
   }
   // PBI 行の「＋タスク」は詳細を開かず、その PBI を親にしたタスクの作成画面を開く（ADR 025）。

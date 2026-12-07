@@ -459,6 +459,8 @@ test("表示中のPBIだけを合計し、PBI別の内訳がない応答は全�
     estimated: 3,
     total: 4,
     cancelled: 0,
+    deferred: 0,
+    deferredHours: 0,
     excludedChildren: 0,
   });
   assert.deepEqual(focused.focus, { pbis: 3, inSprint: 2 });
@@ -497,6 +499,22 @@ test("burnPace compares remaining hours with the blue ideal line at today and ne
   assert.equal(late.diff, 3.4);
   assert.equal(late.text, "残り 2 学校日 · 理想の線より 3.4h 多い");
   assert.match(late.label, /理想の線は1.6時間、残りは5時間/);
+  // 見送り・not planned の見積（deferredHours）は終わっていないので、残りと全体に足して比べる（2026-12-07）。
+  // 残りが全部見送りでも「残り 0・理想どおり」にならない。
+  const dropped = burnPace(
+    {
+      ...base,
+      current: {
+        remainingHours: 0,
+        estimatedHours: 5,
+        estimated: 3,
+        deferredHours: 3,
+      },
+    },
+    "2026-10-27",
+  )!;
+  assert.equal(dropped.ideal, 1.6);
+  assert.equal(dropped.diff, 1.4);
   // 初日は全体見積が理想。残りが少なければ「少ない」、同じなら「どおり」。
   assert.equal(
     burnPace(

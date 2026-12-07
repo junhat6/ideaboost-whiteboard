@@ -141,6 +141,9 @@ test("未設定を0見積と混同せず取消を成果から分ける", () => {
     estimated: 1,
     total: 2,
     cancelled: 1,
+    // 見送りは取消として残り・全体から外したまま、別に数える（画面は残りに足す、2026-12-07）。
+    deferred: 1,
+    deferredHours: 3,
   });
   assert.equal(validateBurnSource(f.data), true);
   f.data.tasks[0].estimate = "2";
@@ -613,14 +616,24 @@ test("有効snapshotに不在の現在Issueは未完了として加算するが�
   ];
   assert.deepEqual(rebaseBurn(basis, past), {
     remainingHours: 8,
+    deferredHours: 0,
     unknownTasks: 0,
     assumedIncompleteTasks: 1,
     reason: null,
     byPbi: {
-      P1: { remainingHours: 0, assumedIncompleteTasks: 0 },
-      P2: { remainingHours: 8, assumedIncompleteTasks: 1 },
+      P1: { remainingHours: 0, assumedIncompleteTasks: 0, deferredHours: 0 },
+      P2: { remainingHours: 8, assumedIncompleteTasks: 1, deferredHours: 0 },
     },
   });
+  // 見送りの見積は観測の時点によらず deferredHours として返し、PBI 別にも分ける。
+  const deferredBasis = [
+    ...basis,
+    { ...task, id: "dropped", pbi: "P2", estimate: 3, status: "見送り" },
+  ];
+  const deferred = rebaseBurn(deferredBasis, past);
+  assert.equal(deferred.remainingHours, 8);
+  assert.equal(deferred.deferredHours, 3);
+  assert.equal(deferred.byPbi!.P2.deferredHours, 3);
   assert.equal(
     rebaseBurn([{ ...basis[0], pbi: undefined }], past).byPbi,
     null,

@@ -7,6 +7,7 @@
 - スプリントは固定repoの正式milestone番号。view 16のPBIと正式子孫のうち、作業Issue自身または所属PBIのmilestoneが一致する対象。作業Issue自身にmilestoneがある場合はそれを優先し、二重計上しない。担当者・検索filterは集計対象に影響させない。記録（観測）は表示中のPBIに関係なくスプリント全体を保存し、チャートの表示だけをボードで表示中のPBIに絞る（ADR 022）。
 - view 16は`is:open`のため、記録時は進行中スプリントの開始日以降にCloseしたPBIとその子孫も追加で読む（ADR 022）。PBIをCloseしても、その日に完了作業がスプリントから消えないようにする。
 - Status「完了」またはIssue CLOSED/COMPLETEDを完了とする。ただし見送り/CLOSED NOT_PLANNED・DUPLICATEは取消として除外し、完了成果へ含めない。Issue closedだけで理由不明の場合は完了と推定しない。
+- 見送り（2026-12-07、先生の指摘）: Status 見送りと CLOSED NOT_PLANNED の作業は「終わった」のではない。保存済み summary との照合のため取消として `remainingHours`・`estimatedHours` から外す意味は変えず、`deferredHours`（見積の合計）・`deferred`（件数）を別に返す（DUPLICATE は重複なので入れない）。再計算の各観測点と PBI 別の内訳にも基準の `deferredHours` を付ける。画面（バーンダウン・デイリーの Sprint の状況）は残りと全体に `deferredHours` を足し、「残り：Xh（うち見送り Yh）」と内訳を示す。残りの作業を見送りにしただけで赤線が 0 に落ち、終わっていないのに「終わった」に見えていたため。採らない場合、見送りが多い Sprint ほど進み具合が良く見え、振り返りで遅れを見落とす。古い記録・旧 API で `deferredHours` が無いときは 0 として今までどおりの数になる。
 
 ## 観測履歴
 
