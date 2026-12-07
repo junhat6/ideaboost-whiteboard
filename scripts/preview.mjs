@@ -8,6 +8,7 @@ const allowed = new Map([
   ["/burndown.js", "burndown.js"],
   ["/sprint-review.js", "sprint-review.js"],
   ["/school-calendar.js", "school-calendar.js"],
+  ["/work-guess.js", "work-guess.js"],
   ["/toolbar-select.js", "toolbar-select.js"],
   ["/page-navigation.js", "page-navigation.js"],
   ["/estimate-input.js", "estimate-input.js"],

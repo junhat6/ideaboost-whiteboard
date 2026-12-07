@@ -7569,7 +7569,14 @@ body:has(#burndown-open:not([hidden]) .sprint-bars:not([hidden])) .daily-timer {
   text-decoration: none;
   color: var(--ink);
 }
-.open-work-item > span {
+.open-work-item > a,
+.open-work-link {
+  display: grid;
+  gap: 2px;
+  text-decoration: none;
+  color: var(--ink);
+}
+.open-work-link > span {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -7587,4 +7594,140 @@ body:has(#burndown-open:not([hidden]) .sprint-bars:not([hidden])) .daily-timer {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 0 5px;
+}
+
+/* PR → PBI の推定（2026-12-07）。PBI 行の小さなボタンと、一覧の推定の行・直す・AI のボタン。
+   推定は確かでないので破線と muted の文字にし、人が直した結び付けだけ実線にする。 */
+.pr-guess-chip {
+  flex: none;
+  border: 1px dashed var(--input-border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 0 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pr-guess-chip:hover {
+  color: var(--ink);
+  background: var(--selected);
+}
+.open-work-item {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.open-work-guess {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.open-work-guess-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.open-work-guess-text.is-none {
+  color: var(--muted);
+}
+.open-work-guess-tag {
+  display: inline-block;
+  border: 1px dashed var(--input-border);
+  border-radius: 4px;
+  padding: 0 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.open-work-guess-tag[data-kind="human"] {
+  border-style: solid;
+  color: var(--ink);
+}
+.open-work-guess-why {
+  color: var(--muted);
+}
+.open-work-fix {
+  flex: none;
+  width: 200px;
+  font-size: 12px;
+}
+.open-work-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.open-work-tools:has(#open-work-ai[hidden]):has(#open-work-status:empty) {
+  display: none;
+}
+
+/* 跡から 3 行（2026-12-07、PDCA の A）。まとめの中の 1 節。見出しの左に種類の札、本文、右に「試す / 見送る」。
+   選んだ側だけ塗り、見送った行の本文は muted にする（消さない）。 */
+.sprint-review-dialog .sprint-retro {
+  margin: 24px 0 0;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--line);
+}
+.sprint-review-dialog .sprint-retro[hidden] {
+  display: none;
+}
+.sprint-review-dialog .sprint-retro h3 {
+  margin-top: 0;
+}
+.sprint-retro-help {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sprint-retro-lines {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+.sprint-retro-lines:empty {
+  display: none;
+}
+.sprint-retro-line {
+  display: grid;
+  grid-template-columns: 8em 1fr auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.sprint-retro-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.sprint-retro-line[data-verdict="reject"] .sprint-retro-text {
+  color: var(--muted);
+}
+.sprint-retro-verdict {
+  display: flex;
+  gap: 4px;
+}
+.sprint-retro-verdict button {
+  font-size: 12px;
+  padding: 2px 8px;
+}
+.sprint-retro-verdict button[aria-pressed="true"] {
+  background: var(--selected);
+  border-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+.sprint-retro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
 }

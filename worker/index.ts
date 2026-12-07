@@ -3,6 +3,7 @@ import { handleApi, githubWritesDisabled } from "../server/github.mjs";
 import { handleMcp, MCP_BODY_MAX } from "./mcp";
 import { handleMeetings } from "../server/meetings.mjs";
 import { handleDaily, dailyJstDate } from "../server/daily.mjs";
+import { handleWorkTrace } from "./work-trace";
 import { aiAvailable } from "../server/ai.mjs";
 import { parseSchoolCalendar } from "../web/daily-school-days.js";
 export interface Env extends AuthConfig {
@@ -79,6 +80,8 @@ export interface Env extends AuthConfig {
    * scripts/school-calendar.mjs で学校のスプレッドシートから取り込み直す（docs/OPERATIONS.md）。無ければデイリーは平日を登校日とみなす。
    */
   SCHOOL_CALENDAR?: string;
+  /** 作業の跡（PR の推定の直し・振り返りの 3 行、2026-12-07）。無ければ /api/work-trace は 503。 */
+  WORK_TRACE?: DurableObjectNamespace<import("./entry").WorkTraceCoordinator>;
   /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
   GEMINI_API_KEY?: string;
   /** ElevenLabs の API キー（secret）。Worker の外へ出さず、音声認識の一時トークンだけを発行する。無ければ音声は閉じる。 */
@@ -170,6 +173,9 @@ const isDailyPath = (path: string) =>
   /^\/daily(?:\.|-|\/)/.test(path) ||
   path === "/api/daily" ||
   path.startsWith("/api/daily/");
+// 作業の跡（PR の推定の直し・振り返りの 3 行）。AI の回数を使い、匿名で書かせないので、公開モードでは存在しない経路と同じにする。
+const isWorkTracePath = (path: string) =>
+  path === "/api/work-trace" || path.startsWith("/api/work-trace/");
 /**
  * この isolate が動かしている版の印（version metadata の id）。isolate は 1 つの版だけを動かすので、
  * 要求ごとに同じ値を入れ直すだけになる。応答に付け、開きっぱなしの画面が新しい版に気づけるようにする。
@@ -407,7 +413,7 @@ export function createWorker(
           url.pathname = url.pathname.slice(env.PUBLIC_PATH.length);
           request = new Request(url, request);
           // デイリースクラムの発言は私的データ。匿名の公開モードでは画面も API も存在しない経路と同じにする（ADR 028）。
-          if (isDailyPath(url.pathname))
+          if (isDailyPath(url.pathname) || isWorkTracePath(url.pathname))
             throw new AccessError(404, "not_found");
           // 無効な付箋の経路は DO も GitHub も呼ばず 404 で終わる。画面が読み込みごとに
           // 1 回確かめるだけなので、共有の public-read 枠を使わせない。
@@ -614,6 +620,58 @@ export function createWorker(
               "engineer-first/idea-boost:observations-v1",
             ).fetch(internal),
           );
+        }
+        if (isWorkTracePath(new URL(request.url).pathname)) {
+          if (!env.WORK_TRACE)
+            throw new AccessError(503, "work_trace_not_configured");
+          const store = env.WORK_TRACE.getByName(
+            "engineer-first/idea-boost:work-trace",
+          );
+          const read = (path: string) => async () => {
+            const r = new Request(new URL(path, request.url), {
+              headers: {
+                "x-verified-user-id": user.id,
+                ...(path === "/api/board" ? { "X-Board-Snapshot": "1" } : {}),
+              },
+            });
+            if (path === "/api/board" && env.MUTATIONS)
+              return env.MUTATIONS.getByName(
+                "engineer-first/idea-boost:board-reader",
+              ).fetch(r);
+            return (
+              (await api(r, env)) ??
+              Response.json({ error: "not_found" }, { status: 404 })
+            );
+          };
+          try {
+            const result = await handleWorkTrace(internal, env, {
+              store,
+              openWork: read("/api/open-work"),
+              board: read("/api/board"),
+            });
+            return secure(
+              result ??
+                Response.json(
+                  { ok: false, error: "not_found" },
+                  { status: 404 },
+                ),
+            );
+          } catch {
+            // 保存が済んだかは分からない。自動で送り直させず、読み直してもらう。
+            return secure(
+              Response.json(
+                {
+                  ok: false,
+                  error:
+                    request.method === "POST"
+                      ? "work_trace_outcome_unresolved"
+                      : "service_unavailable",
+                  ambiguous: request.method === "POST",
+                },
+                { status: 503 },
+              ),
+            );
+          }
         }
         const issue = new URL(request.url).pathname.match(
           /^\/api\/issues\/([1-9]\d{0,8})(\/comments(?:\/[1-9]\d{0,14}(?:\/reactions)?)?|\/position)?$/,

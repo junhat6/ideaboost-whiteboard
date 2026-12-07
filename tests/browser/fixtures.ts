@@ -111,6 +111,12 @@ export async function setup(
     // Issue なしの PR（2026-12-07）。既定は読めない（出さない）。試す試験は個別に route する。
     if (p === "/api/open-work" && route.request().method() === "GET")
       return route.fulfill({ status: 503, json: { ok: false } });
+    // 作業の跡（PR の推定の直し・振り返りの 3 行）。既定は読めない（直す・AI を出さない）。
+    if (
+      (p === "/api/work-trace" || p.startsWith("/api/work-trace/")) &&
+      route.request().method() === "GET"
+    )
+      return route.fulfill({ status: 503, json: { ok: false } });
     if (p === "/api/daily/calendar" && route.request().method() === "GET")
       return route.fulfill({ status: 404, json: { ok: false } });
     if (p === "/api/board") {

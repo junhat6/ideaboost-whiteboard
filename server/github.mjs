@@ -732,11 +732,44 @@ export function createHandler({
   // うち、closing/手動のどちらの Issue 紐づけも無いもの。bot の PR は除く。人の入力は使わず、読み取り 1 回を 5 分覚える。
   // 返すのは番号・題・URL・Draft・ブランチ名・作者の login と avatar・時刻だけ（本文は返さない）。
   let openWorkCache = null;
+  // PBI への推定（web/work-guess.js）の手がかり。本文・ブランチ名・コミットに書かれた番号だけを返し、本文・メッセージは返さない。
+  // 6 桁以上は色の指定（#334155 など）と重なるので数えない。自分自身の番号は除く。どの Issue・PR かの照合は画面側で行う。
+  function workRefs(p) {
+    const refs = [],
+      seen = new Set();
+    const add = (from, n) => {
+      const key = `${from}:${n}`;
+      if (n === p.number || n < 1 || seen.has(key) || refs.length >= 12) return;
+      seen.add(key);
+      refs.push({ number: n, from });
+    };
+    const hash = /(?<![\w/&])#([1-9]\d{0,4})(?!\d)/g,
+      url = new RegExp(
+        `github\\.com/${OWNER}/${REPO}/(?:issues|pull)/([1-9]\\d{0,4})(?!\\d)`,
+        "g",
+      );
+    const scan = (from, text) => {
+      if (typeof text !== "string") return;
+      const t = text.slice(0, 20_000);
+      for (const m of t.matchAll(url)) add(from, Number(m[1]));
+      for (const m of t.matchAll(hash)) add(from, Number(m[1]));
+    };
+    scan("body", p.body);
+    if (typeof p.headRefName === "string")
+      for (const m of p.headRefName.matchAll(
+        /(?:^|[/_-])([1-9]\d{0,4})(?=$|[/_-])/g,
+      ))
+        add("branch", Number(m[1]));
+    for (const c of Array.isArray(p.commits?.nodes) ? p.commits.nodes : [])
+      scan("commit", c?.commit?.message);
+    return refs;
+  }
   async function openWork(env) {
-    if (openWorkCache && openWorkCache.until > now()) return openWorkCache.value;
+    if (openWorkCache && openWorkCache.until > now())
+      return openWorkCache.value;
     const data = await gql(
       env,
-      `query OpenWork { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}) { totalCount nodes { number title url isDraft createdAt updatedAt headRefName author { login avatarUrl __typename } repository { nameWithOwner isPrivate } closingIssuesReferences(first:1) { totalCount } } } } }`,
+      `query OpenWork { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}) { totalCount nodes { number title url isDraft createdAt updatedAt headRefName author { login avatarUrl __typename } repository { nameWithOwner isPrivate } closingIssuesReferences(first:1) { totalCount } body commits(last:20) { nodes { commit { message } } } } } } }`,
     );
     if (data?.repository?.isPrivate !== false)
       throw new ApiError(403, "scope_not_public");
@@ -777,6 +810,7 @@ export function createHandler({
             : null,
         createdAt: time(p.createdAt) ? p.createdAt : null,
         updatedAt: p.updatedAt,
+        refs: workRefs(p),
       }));
     await assertPublic(env);
     const value = {

@@ -5,6 +5,7 @@ import { MutationCoordinator } from "./coordinator";
 import { BurnHistory } from "./burndown";
 import { TeamNotesStore } from "./team-notes";
 import { MeetingsBudgetStore } from "./meetings-budget";
+import { WorkTraceStore, type Verdict } from "./work-trace";
 import {
   CLEAR_UNDO_MS,
   DailyScrumStore,
@@ -225,5 +226,34 @@ export class DailyScrumCoordinator extends DurableObject<Env> {
   /** AI・音声の 1 日の回数の上限（全体）。Worker の内部から RPC でだけ呼ぶ。 */
   reserve(kind: DailyQuotaKind, day: string, limit: number, amount = 1) {
     return this.store.reserve(kind, day, limit, amount);
+  }
+}
+/** 作業の跡（PDCA の P と A、2026-12-07）。全体で 1 つ。Worker の内部から RPC でだけ呼ぶ。GitHub には書かない。 */
+export class WorkTraceCoordinator extends DurableObject<Env> {
+  private store: WorkTraceStore;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.store = new WorkTraceStore(ctx.storage);
+  }
+  links() {
+    return this.store.links();
+  }
+  setLink(pr: number, pbi: number | null) {
+    return this.store.setLink(pr, pbi);
+  }
+  saveAiLinks(entries: { pr: number; pbi: number | null }[]) {
+    return this.store.saveAiLinks(entries);
+  }
+  reserveAi(day: string, limit?: number) {
+    return this.store.reserveAi(day, limit);
+  }
+  retro(milestone: number) {
+    return this.store.retro(milestone);
+  }
+  saveRetro(milestone: number, day: string, lines: string[]) {
+    return this.store.saveRetro(milestone, day, lines);
+  }
+  setVerdict(milestone: number, day: string, index: number, verdict: Verdict) {
+    return this.store.setVerdict(milestone, day, index, verdict);
   }
 }
