@@ -4093,6 +4093,60 @@ input[type="checkbox"] {
   background: var(--surface);
   color: var(--ink);
   padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* スプリントの進み具合（2026-12-07）。経過（学校日）と消化（見積時間）の細いバーを 2 本。 */
+.sprint-bars {
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.sprint-goal-line {
+  max-width: 300px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+}
+.sprint-bars[hidden],
+.sprint-goal-line[hidden],
+.sprint-bar[hidden] {
+  display: none;
+}
+.sprint-bar {
+  display: grid;
+  grid-template-columns: auto 96px minmax(64px, auto);
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+.sprint-bar-track {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--progress-track);
+  overflow: hidden;
+}
+.sprint-bar-track > i {
+  display: block;
+  height: 100%;
+  background: var(--progress-complete);
+}
+.sprint-bar[data-kind="elapsed"] .sprint-bar-track > i {
+  background: var(--muted);
+}
+.sprint-bars[data-behind="true"] [data-kind="consumed"] .sprint-bar-track > i {
+  background: var(--status-orange);
+}
+.sprint-bars[data-behind="true"] [data-kind="consumed"] .sprint-bar-value {
+  color: var(--status-orange);
+  font-weight: 700;
 }
 .burn-panel {
   margin: 0 0 0 auto;
@@ -7056,6 +7110,10 @@ button.task-estimate:not([aria-disabled="true"]):hover .estimate-value {
 body:has(#burndown-open:not([hidden])) .daily-timer {
   bottom: 56px;
 }
+/* 進み具合のバー（2026-12-07）でボタンが高くなったぶん、デイリーの時計を上へ。 */
+body:has(#burndown-open:not([hidden]) .sprint-bars:not([hidden])) .daily-timer {
+  bottom: 84px;
+}
 .daily-timer-caption,
 .daily-timer-limit {
   color: var(--muted);
@@ -7364,7 +7422,8 @@ body:has(#burndown-open:not([hidden])) .daily-timer {
   font-size: 11px;
   padding: 1px 6px;
   cursor: pointer;
-||||||| 781a5f2
+}
+
 /* Done の付箋は脇役（2026-12-07）。終わった仕事が黄色いまま一番多く並ぶと、Doing・Wait が埋もれる。
    塗りを灰に寄せ、文字を muted にし、セルの中で四辺 3px 小さくする。種類の手がかりは枠の色に残す。
    Done なのに Open（#259）の橙の破線はこの後ろの規則より優先される（属性つきで詳細度が高い）。 */
