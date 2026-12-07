@@ -65,6 +65,8 @@ for (const theme of ["light", "dark"] as const)
       "GET /api/board",
       "GET /api/current-sprint",
       "GET /api/health",
+      // Issue なしの PR（#369）。現在の Sprint と同じ間隔で 1 回だけ読む（サーバーは 5 分覚える）。
+      "GET /api/open-work",
       "GET /api/team-notes",
     ]);
     Object.assign(f.board.tasks[0], { status: "完了", state: "OPEN" });
@@ -94,6 +96,8 @@ for (const theme of ["light", "dark"] as const)
       "GET /api/current-sprint",
       "GET /api/health",
       "GET /api/health",
+      "GET /api/open-work",
+      "GET /api/open-work",
       "GET /api/team-notes",
       "GET /api/team-notes",
     ]);
