@@ -109,6 +109,9 @@ export async function setup(
       });
     // 学校のカレンダー（デイリーと共有、ボードの進み具合のバーも読む）。既定は置かれていない（平日で数える）。
     // Issue なしの PR（2026-12-07）。既定は読めない（出さない）。試す試験は個別に route する。
+    // 利用の数（ADR 030）。既定は読めない（出さない）。
+    if (p === "/api/goal-counts" && route.request().method() === "GET")
+      return route.fulfill({ status: 503, json: { ok: false } });
     if (p === "/api/open-work" && route.request().method() === "GET")
       return route.fulfill({ status: 503, json: { ok: false } });
     // 作業の跡（PR の推定の直し・振り返りの 3 行）。既定は読めない（直す・AI を出さない）。

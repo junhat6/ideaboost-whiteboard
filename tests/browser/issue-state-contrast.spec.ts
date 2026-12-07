@@ -64,6 +64,8 @@ for (const theme of ["light", "dark"] as const)
     expect(requests.slice().sort()).toEqual([
       "GET /api/board",
       "GET /api/current-sprint",
+      // 利用の数（ADR 030）。現在の Sprint と同じ間隔で 1 回だけ読む（10 分使い回す）。
+      "GET /api/goal-counts",
       "GET /api/health",
       // Issue なしの PR（#369）。現在の Sprint と同じ間隔で 1 回だけ読む（サーバーは 5 分覚える）。
       "GET /api/open-work",
@@ -94,6 +96,8 @@ for (const theme of ["light", "dark"] as const)
       "GET /api/board",
       "GET /api/current-sprint",
       "GET /api/current-sprint",
+      "GET /api/goal-counts",
+      "GET /api/goal-counts",
       "GET /api/health",
       "GET /api/health",
       "GET /api/open-work",
