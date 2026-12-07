@@ -5,7 +5,7 @@
 // 読めないときは 0 や「理想どおり」と言わず、確認できない旨を出す。
 // 学校のカレンダー（登校日、ADR 028 追記）があれば、名前・何日目・残りの学校日はカレンダーを正とする
 // （GitHub の milestone の区切りと学校のスプリントはずれることがある）。理想の線との差だけはバーンダウンの数え方のまま。
-import { burnPace } from "./burndown.js";
+import { burnPace, withDeferred } from "./burndown.js";
 import { todayJst } from "./school-calendar.js";
 import {
   dayLabel,
@@ -89,7 +89,8 @@ async function load() {
         )
           next.burn = { state: "unavailable" };
         else {
-          const summary = data.current;
+          // 見送りの見積は終わっていないので残りに足す（ボードのバーンダウンと同じ）。
+          const summary = withDeferred(data.current);
           next.burn = {
             state: "ok",
             estimated: summary.estimated === true,
