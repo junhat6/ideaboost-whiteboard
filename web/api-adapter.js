@@ -2,6 +2,18 @@
 /* Same-origin authenticated API only. Never accepts, persists, or exposes GitHub tokens. */
 (() => {
   const messages = {
+    ai_not_configured: "AI のキーが置かれていないため、AI は使えません。",
+    ai_daily_limit:
+      "今日の AI の回数（チーム全体）を使い切りました。明日もう一度押してください。",
+    ai_busy: "AI が混み合っています。少し待ってから押してください。",
+    ai_failed:
+      "AI の結果を受け取れませんでした。少し待ってから押してください。",
+    ai_incomplete:
+      "AI の結果が途中で切れました。少し待ってから押してください。",
+    retro_conflict:
+      "3 行が別の日に作り直されています。まとめを開き直してください。",
+    work_trace_outcome_unresolved:
+      "保存結果が不明です。再送せず、開き直して確かめてください。",
     project_items_unavailable:
       "GitHub Projectの項目と共有手動順を確認できませんでした。「最新を取得」で再取得してください。",
     pagination_error:
@@ -256,6 +268,50 @@
         },
         // コメントのリアクションの付け外し（#232）。Issue ごとの DO を通り、利用者ごとに記録する。
         // 匿名（public-temporary）は全員が同じ主体なので出さない（サーバーも 401 で止める）。
+        // 作業の跡（2026-12-07）。PR の推定の直し・押したときだけの AI の推定・振り返りの 3 行。
+        // ログイン必須（チームモード）でだけ出す（公開モードはサーバーも 404）。GitHub には書かない。
+        ...(health.accessMode === "public-temporary"
+          ? {}
+          : {
+              async loadWorkTrace() {
+                return request("/api/work-trace");
+              },
+              async saveWorkLink(pr, pbi) {
+                return request("/api/work-trace/link", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ pr, pbi }),
+                });
+              },
+              async guessWorkLinks() {
+                return request("/api/work-trace/guess", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: "{}",
+                  signal: AbortSignal.timeout(60000),
+                });
+              },
+              async loadRetro(milestone) {
+                return request(
+                  `/api/work-trace/retro?milestone=${encodeURIComponent(milestone)}`,
+                );
+              },
+              async makeRetro(milestone, facts) {
+                return request("/api/work-trace/retro", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ milestone, facts }),
+                  signal: AbortSignal.timeout(60000),
+                });
+              },
+              async setRetroVerdict(milestone, day, index, verdict) {
+                return request("/api/work-trace/retro/verdict", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ milestone, day, index, verdict }),
+                });
+              },
+            }),
         ...(health.accessMode === "public-temporary"
           ? {}
           : {

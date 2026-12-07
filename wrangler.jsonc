@@ -11,6 +11,8 @@
       { "name": "MEETINGS_BUDGET", "class_name": "MeetingsBudget" },
       // デイリースクラムの記録（ADR 028）。全体で 1 つ。
       { "name": "DAILY", "class_name": "DailyScrumCoordinator" },
+      // 作業の跡（PR の推定の直し・振り返りの 3 行、2026-12-07）。全体で 1 つ。GitHub には書かない。
+      { "name": "WORK_TRACE", "class_name": "WorkTraceCoordinator" },
     ],
   },
   "migrations": [
@@ -19,6 +21,7 @@
     { "tag": "v3", "new_sqlite_classes": ["TeamNotesCoordinator"] },
     { "tag": "v4", "new_sqlite_classes": ["MeetingsBudget"] },
     { "tag": "v5", "new_sqlite_classes": ["DailyScrumCoordinator"] },
+    { "tag": "v6", "new_sqlite_classes": ["WorkTraceCoordinator"] },
   ],
   "compatibility_date": "2026-10-26",
   "ratelimits": [
@@ -93,6 +96,7 @@
           { "name": "HISTORY", "class_name": "HistoryCoordinator" },
           { "name": "TEAM_NOTES", "class_name": "TeamNotesCoordinator" },
           { "name": "DAILY", "class_name": "DailyScrumCoordinator" },
+          { "name": "WORK_TRACE", "class_name": "WorkTraceCoordinator" },
         ],
       },
       // ratelimits の PUBLIC_LIMITER は置かない。dev は public-temporary を使わず、

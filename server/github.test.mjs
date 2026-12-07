@@ -1266,3 +1266,37 @@ test("open-work returns only open public PRs of the fixed repo without any Issue
   );
   assert.equal((await f.handler(req("/api/open-work?x=1"), env)).status, 400);
 });
+
+test("open-work returns only the numbers written in the PR body, branch and commits as refs, never the text", async () => {
+  const f = fixture({
+    openWork: {
+      isPrivate: false,
+      pullRequests: {
+        totalCount: 1,
+        nodes: [
+          {
+            number: 20,
+            title: "PR 20",
+            isDraft: false,
+            createdAt: "2026-12-01T00:00:00Z",
+            updatedAt: "2026-12-06T00:00:00Z",
+            headRefName: "dev/31-board",
+            author: { login: "dev", __typename: "User" },
+            repository: { nameWithOwner: "engineer-first/idea-boost", isPrivate: false },
+            closingIssuesReferences: { totalCount: 0 },
+            body: "#7 の続き。色は #334155。自分 #20。https://github.com/engineer-first/idea-boost/issues/8 も見る。a#9 は数えない",
+            commits: { nodes: [{ commit: { message: "ボード (#40)" } }, { commit: { message: "秘密の文" } }] },
+          },
+        ],
+      },
+    },
+  });
+  const b = await (await f.handler(req("/api/open-work"), env)).json();
+  assert.deepEqual(b.prs[0].refs, [
+    { number: 8, from: "body" },
+    { number: 7, from: "body" },
+    { number: 31, from: "branch" },
+    { number: 40, from: "commit" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(b), /秘密の文|色は/);
+});

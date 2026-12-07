@@ -1686,6 +1686,24 @@
       </p>
       <div id="sprint-review-body"></div>
       <section
+        id="sprint-retro"
+        class="sprint-retro"
+        aria-labelledby="sprint-retro-heading"
+        hidden
+      >
+        <h3 id="sprint-retro-heading">跡から 3 行（AI）</h3>
+        <p class="sprint-retro-help">
+          完了・残り・滞留・途中で抜けたタスクの跡から、効いたこと・効かなかったこと・次に試すことを
+          AI がまとめます。押したときだけ作り、同じ日は作り直しません。名前は AI に渡しません。
+          採るかどうかは「試す」「見送る」で決めます。
+        </p>
+        <ol id="sprint-retro-lines" class="sprint-retro-lines"></ol>
+        <div class="sprint-retro-actions">
+          <button id="sprint-retro-make" type="button">3 行にまとめる</button>
+          <span id="sprint-retro-status" role="status"></span>
+        </div>
+      </section>
+      <section
         id="sprint-carry"
         class="review-carry"
         aria-labelledby="sprint-carry-heading"
