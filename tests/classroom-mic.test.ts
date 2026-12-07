@@ -234,3 +234,88 @@ test("教室のマイク: 回の途中で音声認識やマイクが切れたら
   await r.flush();
   assert.equal(r.tokens(), before);
 });
+
+test("教室のマイク: 聞き取りの間だけ動いていた meeting-logger を止め、終わって少したったらそれだけを戻す。落ちても次に戻す", async () => {
+  const { createLoggerPause, RESUME_DELAY_MS } =
+    await import("../agents/classroom-mic/pause-logger.mjs");
+  const { mkdtemp, readFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const stateFile = join(
+    await mkdtemp(join(tmpdir(), "classroom-mic-")),
+    "paused.json",
+  );
+  const active = new Set([
+    "meeting-logger-watchdog.timer",
+    "meeting-logger-record.service",
+    "meeting-logger-transcribe-live.service",
+  ]);
+  const calls: string[][] = [];
+  const timers: (() => void)[] = [];
+  const make = () =>
+    createLoggerPause({
+      stateFile,
+      systemctl: async (args: string[]) => {
+        calls.push(args);
+        if (args[0] === "is-active")
+          return {
+            code: 0,
+            stdout: active.has(args[1]) ? "active\n" : "inactive\n",
+          };
+        if (args[0] === "stop") args.slice(1).forEach((u) => active.delete(u));
+        if (args[0] === "start") args.slice(1).forEach((u) => active.add(u));
+        return { code: 0, stdout: "" };
+      },
+      setTimeout: ((fn: () => void, ms: number) => {
+        assert.equal(ms, RESUME_DELAY_MS);
+        timers.push(fn);
+        return timers.length;
+      }) as unknown as typeof setTimeout,
+      clearTimeout: (() => {}) as unknown as typeof clearTimeout,
+    });
+  const p = make();
+  await p.active(true);
+  assert.deepEqual(
+    calls.filter((c) => c[0] === "stop"),
+    [
+      [
+        "stop",
+        "meeting-logger-watchdog.timer",
+        "meeting-logger-record.service",
+        "meeting-logger-transcribe-live.service",
+      ],
+    ],
+  );
+  assert.equal(active.size, 0);
+  // 押し直し（すぐ次の回）では止め直さない。
+  await p.active(false);
+  await p.active(true);
+  assert.equal(calls.filter((c) => c[0] === "stop").length, 1);
+  assert.equal(calls.filter((c) => c[0] === "start").length, 0);
+  // 終わって少したったら、止めたものだけを戻す（文字起こしはタイマーに任せる。enable は触らない）。
+  await p.active(false);
+  timers.at(-1)!();
+  await p.active(false);
+  timers.length = 0;
+  assert.deepEqual(
+    calls.filter((c) => c[0] === "start"),
+    [
+      [
+        "start",
+        "meeting-logger-record.service",
+        "meeting-logger-watchdog.timer",
+      ],
+    ],
+  );
+  assert.ok(!calls.some((c) => c[0] === "enable" || c[0] === "disable"));
+
+  // 止めたまま落ちたら、次に起きたときに戻す。
+  await p.active(true);
+  assert.ok((await readFile(stateFile, "utf8")).includes("watchdog"));
+  calls.length = 0;
+  await make().recover();
+  assert.deepEqual(calls, [
+    ["start", "meeting-logger-record.service", "meeting-logger-watchdog.timer"],
+  ]);
+  await assert.rejects(readFile(stateFile, "utf8"));
+});

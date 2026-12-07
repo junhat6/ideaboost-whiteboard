@@ -29,6 +29,7 @@ const FATAL = new Set([
  *   openRecognizer: (o: {token: any, terms: string[], onPartial: (t: string) => void, onCommitted: (t: string) => void, onOpen: () => void, onFail: (code: string) => void}) => {send: (pcm: Buffer) => void, close: () => void},
  *   startCapture: (o: {onData: (pcm: Buffer) => void, onExit: () => void}) => {stop: () => void},
  *   log?: (m: string) => void,
+ *   onActive?: (active: boolean) => void,
  *   setTimeout?: typeof setTimeout, clearTimeout?: typeof clearTimeout, now?: () => number,
  * }} deps
  */
@@ -86,6 +87,7 @@ export function createController(deps) {
     c.buffer = [];
     log(`stopped ${state}${error ? " " + error : ""}`);
     report(state, c.session, error);
+    deps.onActive?.(false);
   }
 
   /** 回を止める失敗（やり直さない）。 */
@@ -222,6 +224,7 @@ export function createController(deps) {
     };
     cur = c;
     log("starting");
+    deps.onActive?.(true);
     void connectRec(c);
   }
 
