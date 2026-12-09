@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { setup } from "./fixtures";
 
 // 上のタブで問いごとに画面を分ける（2026-12-09、オーナー承認の見本）。守る契約:
-// - 開いて最初に出るのは「今」。「ながれ」は今までの板で、URL の #flow で直接開ける。タブは ←→ で送れる。
+// - 開いて最初に出るのは「今」。「ながれ」は今までの板で、URL の #flow で直接開ける。タブは ←→ で送れる（今・予定・PBI・ながれの順）。
 // - ジャンルの絞り込みは板の行にも効き、画面を替えても続く。人の絞り込みは板の担当者の絞り込みと同じ値。
 // - 「今」の間は、板のキー操作（S など）を隠れた板へ渡さない。
 // - 「ながれ」では板の寸法を変えないよう上の帯を出さず、タブとジャンルは「操作」のパネルに出す。
@@ -25,6 +25,9 @@ test("開くと「今」、タブとジャンル・人の絞り込みが画面�
   );
 
   await tab("今").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tab("予定")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowRight");
   await expect(tab("ながれ")).toHaveAttribute("aria-selected", "true");
   await expect(tab("ながれ")).toBeFocused();
@@ -58,5 +61,168 @@ test("開くと「今」、タブとジャンル・人の絞り込みが画面�
   await tab("ながれ").click();
   await expect(page.locator(".pbi-title")).toHaveCount(3);
   await expect(page.locator("#assignee-filter")).toHaveValue("tester");
+  expect(f.posts()).toBe(0);
+});
+
+// - PBI はジャンルでまとめ、主題の 1 行を押す（Enter でも）と Task が開く。
+// - 予定は記録の節目・帯（bot が書く plan）を段（スプリント・ジャンル）に出し、ジャンルの絞り込みで段も絞る。
+test("PBI は行を押すと Task が開き、予定は記録の節目と帯を段ごとに出す", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  const lanes = f.board.lanes as { genre?: string }[];
+  lanes.forEach((l, i) => (l.genre = i < 2 ? "ハッカソン" : "アプリ"));
+  const today = new Date(Date.now() + 9 * 3600_000);
+  const day = (n: number) =>
+    new Date(today.getTime() + n * 86400_000).toISOString().slice(0, 10);
+  (f.board as Record<string, unknown>).plan = [
+    {
+      ref: "hk-final",
+      kind: "milestone",
+      lane: "ハッカソン",
+      title: "最終発表",
+      start: day(20),
+      end: null,
+    },
+    {
+      ref: "hk-dev",
+      kind: "band",
+      lane: "ハッカソン",
+      title: "開発",
+      start: day(10),
+      end: day(16),
+    },
+  ];
+  await page.goto("/");
+  await page.getByRole("tab", { name: "PBI" }).click();
+  const groups = page.locator("#view-screen .vw-grp");
+  await expect(groups).toHaveCount(2);
+  await expect(groups.first()).toContainText("ハッカソン");
+  const row = page.locator("#view-screen [data-pbi]").first();
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await row.click();
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("#view-screen .vw-tasks")).toHaveCount(1);
+  await expect(
+    page.locator("#view-screen .vw-tasks > div").first(),
+  ).toBeVisible();
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#view-screen .vw-tasks")).toHaveCount(0);
+
+  await page.getByRole("tab", { name: "予定" }).click();
+  await expect(page).toHaveURL(/#plan$/);
+  const gantt = page.locator("#view-screen .vw-gantt");
+  await expect(gantt.locator(".vw-gm")).toContainText(["最終発表"]);
+  await expect(gantt.locator(".vw-gb", { hasText: "開発" })).toBeVisible();
+  await page.getByRole("button", { name: "アプリ" }).click();
+  await expect(gantt.locator(".vw-gl-name")).toHaveText([
+    "スプリント",
+    "アプリ",
+  ]);
+  await expect(gantt.locator(".vw-gm")).toHaveCount(0);
+  expect(f.posts()).toBe(0);
+});
+
+// - グラフは記録の流れ（/api/scrum/flow の各日の終わり）から実際・理想・見込みの線を学校日の軸に引き、
+//   途中で足した・外した Task を並べる。ベロシティは終わった Sprint と今の予定 SP。
+// - ひとは担当ごとの残りと関わっている PBI（人どうしの順位は出さない）。
+// - レビュー用は今の PBI の表と、今までの「レビュー用まとめ」（コピー・スライド・管理簿コピー）への入口。
+test("グラフ・ひと・レビュー用を記録と板の読み取りだけで出す", async ({
+  page,
+}) => {
+  // 月曜。Sprint は 12/1（火）〜12/11（金）の平日 9 日で、今日は 5 日目。
+  await page.clock.setFixedTime(new Date("2026-12-07T12:00:00+09:00"));
+  const f = await setup(page, { customCurrentSprint: true });
+  await page.route("**/api/current-sprint", (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        status: "current",
+        checkedAt: "2026-12-07T03:00:00.000Z",
+        currentSprint: {
+          number: 7,
+          title: "Sprint 7",
+          startAt: "2026-11-30T15:00:00.000Z",
+          endAt: "2026-12-11T15:00:00.000Z",
+          policy: "sprint-v2-exclusive-jst",
+          goal: "",
+        },
+      },
+    }),
+  );
+  const board = f.board as any;
+  board.scope.source = "scrum";
+  board.scope.viewFilter = "scrum-store:r10";
+  for (const l of board.lanes) l.milestone = { number: 7, title: "Sprint 7" };
+  for (const t of board.tasks) t.estimateHours = 1;
+  const end = (d: string) => Date.parse(`${d}T00:00:00+09:00`);
+  const point = (at: number, remainingHours: number, added: number[] = []) => ({
+    at,
+    totalHours: 102,
+    remainingHours,
+    unestimated: 0,
+    points: 12,
+    tasks: 102,
+    added,
+    removed: [],
+  });
+  const flowReads: string[] = [];
+  await page.route(/\/api\/scrum\/flow\?/, (route) => {
+    flowReads.push(new URL(route.request().url()).search);
+    return route.fulfill({
+      json: {
+        ok: true,
+        sprint: { number: 7, title: "Sprint 7" },
+        points: [
+          point(end("2026-12-02"), 96),
+          point(end("2026-12-03"), 90, [999]),
+          point(end("2026-12-04"), 84),
+          point(end("2026-12-05"), 80),
+          point(end("2026-12-06"), 80),
+          point(Date.now(), 78),
+        ],
+      },
+    });
+  });
+  await page.route(/\/api\/scrum\/history\?/, (route) =>
+    route.fulfill({ json: { ok: true, events: [] } }),
+  );
+  f.velocity.json = {
+    ok: true,
+    sprints: [{ number: 6, title: "Sprint 6", velocity: 10 }],
+    checkedAt: "2026-12-07T00:00:00Z",
+  };
+  await page.goto("/");
+  await page.getByRole("tab", { name: "グラフ" }).click();
+  await expect(page).toHaveURL(/#chart$/);
+  const chart = page.locator("#view-screen .vw-chart");
+  await expect(chart).toHaveAttribute(
+    "aria-label",
+    /全体 102h、今の残り 78h、見込み/,
+  );
+  await expect(chart.locator(".act")).toBeVisible();
+  await expect(chart.locator(".ideal")).toBeVisible();
+  await expect(chart.locator(".fc")).toBeVisible();
+  expect(flowReads[0]).toBe("?sprint=7");
+  await expect(page.locator("#view-screen")).toContainText("12/2");
+  await expect(page.locator("#view-screen")).toContainText("足した");
+  await expect(page.locator("#view-screen .vw-vbars")).toHaveAttribute(
+    "aria-label",
+    /S6 10 SP/,
+  );
+
+  await page.getByRole("tab", { name: "ひと" }).click();
+  const people = page.locator("#view-screen .vw-person");
+  await expect(people.first()).toContainText("残り");
+  await expect(page.locator("#view-screen table")).toHaveCount(0);
+
+  await page.getByRole("tab", { name: "レビュー用" }).click();
+  await expect(page.locator("#view-screen .vw-review tbody tr")).toHaveCount(
+    board.lanes.filter((l: any) => l.type === "PBI").length,
+  );
+  await page.locator("[data-open-review]").click();
+  await expect(page.locator("#sprint-review-dialog")).toBeVisible();
   expect(f.posts()).toBe(0);
 });

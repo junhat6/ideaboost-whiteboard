@@ -7508,32 +7508,6 @@ body:has(#burndown-open:not([hidden]) .sprint-bars:not([hidden])) .daily-timer {
   .task.is-stale:not([data-open-in-done="true"]):not(.unestimated-highlight) {
   outline-color: #f85149;
 }
-/* Doing の目安（2026-12-07）。超えたときだけ見出しを警告の色にする。 */
-.board-head .wip-limit {
-  margin-left: 4px;
-  font-size: 11px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.board-head .cell.wip-over {
-  background: color-mix(in srgb, var(--status-orange) 10%, var(--surface));
-  box-shadow: inset 0 -2px 0 var(--status-orange);
-}
-.board-head .cell.wip-over > span,
-.board-head .cell.wip-over .wip-limit {
-  color: var(--status-orange);
-  font-weight: 700;
-}
-[data-theme="dark"] .board-head .cell.wip-over > span,
-[data-theme="dark"] .board-head .cell.wip-over .wip-limit {
-  color: #ffa657;
-}
-.board-head .cell > span.wip-limit {
-  margin-left: -6px;
-  padding: 0;
-  background: none;
-}
-
 /* Issue なしの PR（2026-12-07）。Doing の見出しの小さなボタンと、読むだけの一覧。 */
 .board-head .open-work-chip {
   border: 1px dashed var(--input-border);
