@@ -9644,7 +9644,13 @@ document.addEventListener("dragstart", () => {
 document.addEventListener("pointermove", (event) => {
   if (document.querySelector("dialog[open]")) return;
   const header = $(".board-head").getBoundingClientRect();
+  // 上の画面の帯（views.js）の上では開かない。帯のタブ・絞り込み・「操作」を触るたびにパネルが降りないように。
+  const bar = document.getElementById("view-bar");
+  const barBottom = bar?.getClientRects().length
+    ? bar.getBoundingClientRect().bottom
+    : 0;
   const inBand =
+    event.clientY >= barBottom &&
     event.clientY <= header.top + header.height / 2 &&
     event.clientX >= header.left &&
     event.clientX <= header.right;

@@ -797,18 +797,9 @@ test("Uの強調で受け入れ条件 未記入のPBIのDemo goal欄だけに静
   await expect(page.locator(".pbi-title")).toHaveCount(6);
   const goalCell = (i: number) => page.locator("#board .goal-cell").nth(i);
   await expect(page.locator(".goal-missing-highlight")).toHaveCount(0);
-  const rect = () =>
-    goalCell(1)
-      .locator(".goal-text")
-      .evaluate((n) => JSON.stringify(n.getBoundingClientRect()));
-  // 再描画の途中に測ると 0 の矩形を拾うため（昇格 PR #245 の CI で一度起きた）、
-  // 幅を持ち、続けて測っても同じになるまで待ってから基準にする。
-  let before = "";
-  await expect(async () => {
-    before = await rect();
-    expect(JSON.parse(before).width).toBeGreaterThan(0);
-    expect(await rect()).toEqual(before);
-  }).toPass();
+  // ながれでは受け入れ条件の列を出さない（2026-12-10 オーナー決定。PBI の画面で読む）。印の判定は残り、
+  // 発表中に列を出したときと U の 0 件通知に使う。
+  await expect(goalCell(1)).toBeHidden();
   const posts = f.posts();
   await shortcut(page);
   await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
@@ -821,7 +812,7 @@ test("Uの強調で受け入れ条件 未記入のPBIのDemo goal欄だけに静
   // 原文のある PBI・見送りの PBI には付けない。文字の位置は動かない。
   await expect(goalCell(0)).not.toHaveClass(/goal-missing-highlight/);
   await expect(goalCell(2)).not.toHaveClass(/goal-missing-highlight/);
-  expect(await rect()).toEqual(before);
+  await expect(goalCell(1)).toBeHidden();
   await expect(page.locator("#announcement")).not.toHaveText(/0件です/);
   await shortcut(page);
   await expect(page.locator(".goal-missing-highlight")).toHaveCount(0);

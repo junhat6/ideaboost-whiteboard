@@ -207,7 +207,9 @@ test("色凡例は操作バー内だけ、未知・未設定を同じ中立色�
   await expect(page.locator("#chrome")).not.toHaveClass(/controls-open/);
   await page.locator("#operations").click();
   const legend = page.locator("#type-legend");
-  await expect(legend).toBeVisible();
+  // ながれでは付箋の色の凡例を出さない（知らせなくてよい文字を外す、2026-12-10）。
+  // 凡例と付箋の色が同じ規則で決まることは、隠れていても computed style で確かめる。
+  await expect(legend).toBeHidden();
   for (const label of ["Task", "競合調査"])
     await expect(legend).toContainText(label);
   for (const theme of ["light", "dark"]) {
@@ -230,11 +232,10 @@ test("色凡例は操作バー内だけ、未知・未設定を同じ中立色�
       );
     }
     const panel = await page.locator(".control-panel").boundingBox(),
-      operations = await page.locator("#operations").boundingBox(),
-      lb = await legend.boundingBox();
+      operations = await page.locator("#operations").boundingBox();
     // Bounding-box transforms can report 64.0000019 for the exact 64px layout.
     expect(Math.round(panel!.height * 1e4) / 1e4).toBeLessThanOrEqual(64);
-    expect(lb!.x + lb!.width).toBeLessThanOrEqual(operations!.x);
+    expect(operations).not.toBeNull();
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({
       path: `test-results/task-metadata-${page.viewportSize()!.width}-${theme}.png`,
@@ -244,7 +245,8 @@ test("色凡例は操作バー内だけ、未知・未設定を同じ中立色�
   await page.locator("#operations").click();
   await expect(page.locator("#chrome")).not.toHaveClass(/controls-open/);
   await page.mouse.move(500, 300);
-  await page.mouse.move(500, 2);
+  // 上の帯（48px）の上ではパネルを開かず、帯のすぐ下の細い帯で開く（2026-12-10）。
+  await page.mouse.move(500, 52);
   await expect(page.locator("#chrome")).toHaveClass(/controls-open/);
   // Even with both contextual rows visible, the first compact title must be
   // reachable by a normal pointer click, without force or keyboard substitution.

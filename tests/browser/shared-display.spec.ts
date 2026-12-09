@@ -68,11 +68,11 @@ test("共有が無ければ今の Sprint の PBI 全件を出し、選び直す�
         rows.map((r) => (r as HTMLElement).dataset.pbiRow),
       ),
   ).toEqual(["p1", "p2", "p4", "p6"]);
-  // 題の主題: 主題を強く、説明を小さく薄く分ける。読み上げは全文のまま。
+  // 題の主題: ながれの PBI 行はサブタイトル（説明）を出さない（オーナー決定 2026-12-10）。
   const pbi = page.locator('.pbi-title[data-pbi="p1"]');
   await expect(pbi.locator(".title-topic")).toHaveText("スマホ操作");
-  await expect(pbi.locator(".title-rest")).toBeVisible();
-  await expect(pbi).toHaveAccessibleName(/^スマホ操作：iPhone/);
+  await expect(pbi.locator(".title-rest")).toBeHidden();
+  await expect(pbi).toHaveAccessibleName(/^スマホ操作/);
   const task = page.locator(".task-title", { hasText: "調査" }).first();
   await expect(task.locator(".title-topic")).toHaveText("調査");
   await expect(task.locator(".title-rest")).toHaveCSS("font-weight", "400");

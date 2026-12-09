@@ -380,7 +380,9 @@ test("G で現在 Sprint の目標（milestone の説明）を原文のまま読
   await page.locator("#search").focus();
   await page.keyboard.press("g");
   await expect(dialog).not.toBeVisible();
-  await expect(page.locator("#current-sprint-goal")).toBeVisible();
+  // ながれでは「現在：Sprint …」の行を出さない（オーナー決定 2026-12-10）。G は文字として入る。
+  await expect(page.locator("#current-sprint-goal")).toBeHidden();
+  await expect(page.locator("#search")).toHaveValue("g");
   await page.locator("#search").fill("");
   await page.locator("#search").blur();
   await page.keyboard.press("g");
@@ -404,7 +406,8 @@ test("G で現在 Sprint の目標（milestone の説明）を原文のまま読
   // 目標が書かれていないときは推測せず、そう書く。
   response = current();
   await refresh(page);
-  await page.locator("#current-sprint-goal").click();
+  await page.locator("#refresh").blur();
+  await page.keyboard.press("g");
   await expect(page.locator("#sprint-goal-text")).toHaveText(
     "この Sprint の milestone に目標が書かれていません。",
   );

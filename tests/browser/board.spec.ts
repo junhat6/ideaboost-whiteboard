@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { setup, snapshot, fillEditor, chooseToolbarOption } from "./fixtures";
+import { setup, snapshot, fillEditor } from "./fixtures";
 test("six rows, four cards per cell, whole title lines, no page scroll", async ({
   page,
 }) => {
@@ -164,13 +164,9 @@ test("Demo goal shows a quiet missing cue only for PBIs without acceptance crite
   await expect(goals.nth(2)).toHaveClass(/goal-missing/);
   await expect(goals.nth(3)).not.toHaveClass(/goal-missing/);
   await expect(goals.nth(3)).toHaveText("");
-  // 押すと従来どおり PBI の詳細が開き、その場で書ける。
-  await goals.nth(1).click();
-  await expect(page.locator("#details")).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.locator("#details")).not.toBeVisible();
+  // ながれでは受け入れ条件の列を出さない（2026-12-10 オーナー決定。PBI の画面で読む）。判定は発表中の列に使う。
+  await expect(goals.nth(1)).toBeHidden();
   s.board.lanes[1].body = "## 受け入れ条件\n- 一覧で絞り込める";
-  await page.locator("#operations").click();
   await page.locator("#refresh").click();
   await expect(goals.nth(1)).toHaveText("- 一覧で絞り込める");
   await expect(page.locator(".goal-text.goal-missing")).toHaveCount(1);
@@ -356,8 +352,12 @@ test("initial stationary top pointer does not open toolbar; deliberate edge moti
   await page.locator(".task-title").first().click();
   await page.locator("#close-detail").click();
   await expect(page.locator("#details")).not.toBeVisible();
+  // 上の画面の帯（48px）の上では開かない。帯のすぐ下の板の上端で開く。
   await page.mouse.move(500, 300);
-  await page.mouse.move(500, 2);
+  await page.mouse.move(500, 20);
+  await expect(page.locator("#chrome")).not.toHaveClass(/controls-open/);
+  await page.mouse.move(500, 300);
+  await page.mouse.move(500, 52);
   await expect(page.locator("#chrome")).toHaveClass(/controls-open/);
   await page.locator(".pbi-title").nth(3).click();
   await expect(page.locator("#chrome")).not.toHaveClass(/controls-open/);
@@ -669,13 +669,12 @@ test("polling applies upstream fields, a new child and closed PBI without naviga
   await expect(page.locator('[data-task="new-child"]')).toBeVisible();
   await page.keyboard.press("Escape");
   await page.clock.fastForward(200);
-  await page.locator("#operations").click();
-  await page.clock.fastForward(300);
-  await chooseToolbarOption(page, "assignee-filter", "new-user");
+  // 担当者の絞り込みは上の帯の「人」に一本化した（2026-12-10）。再取得で増えた人も帯に出る。
+  const newUser = page.locator('#view-filters [data-person="new-user"]');
+  await newUser.click();
   await expect(page.locator(".task")).toHaveCount(1);
-  await chooseToolbarOption(page, "assignee-filter", "");
-  await page.locator("#operations").click();
-  await page.clock.fastForward(300);
+  await newUser.click();
+  await expect(page.locator("#assignee-filter")).toHaveValue("");
   await page.locator('[data-pbi="p0"]').first().click();
   await parkPointer();
   s.board.lanes = s.board.lanes.filter((i) => i.id !== "p0");

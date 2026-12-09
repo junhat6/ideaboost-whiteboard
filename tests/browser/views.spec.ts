@@ -5,7 +5,8 @@ import { setup } from "./fixtures";
 // - 開いて最初に出るのは「今」。「ながれ」は今までの板で、URL の #flow で直接開ける。タブは ←→ で送れる（今・予定・PBI・ながれの順）。
 // - ジャンルの絞り込みは板の行にも効き、画面を替えても続く。人の絞り込みは板の担当者の絞り込みと同じ値。
 // - 「今」の間は、板のキー操作（S など）を隠れた板へ渡さない。
-// - 「ながれ」では板の寸法を変えないよう上の帯を出さず、タブとジャンルは「操作」のパネルに出す。
+// - 「ながれ」でもほかの画面と同じ上の帯（タブ・ジャンル・人）を常に出し、操作パネルを開かずに移れる
+//   （2026-12-10 オーナー指示。6 PBI が 1 画面に入ることより迷わず移れることを優先し、板は帯の下から始める）。
 test("開くと「今」、タブとジャンル・人の絞り込みが画面をまたいで続く", async ({
   page,
 }) => {
@@ -34,14 +35,19 @@ test("開くと「今」、タブとジャンル・人の絞り込みが画面�
   await expect(page).toHaveURL(/#flow$/);
   await expect(page.locator("#view-screen")).toBeHidden();
   await expect(page.locator(".pbi-title")).toHaveCount(6);
+  const barBottom = await page
+    .locator("#view-bar")
+    .evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(barBottom).toBeGreaterThan(0);
   expect(
     await page
       .locator("#board-scroll")
       .evaluate((el) => el.getBoundingClientRect().top),
-  ).toBe(8);
-  await expect(page.locator("#view-bar")).toBeHidden();
-  await page.locator("#operations").click();
-  await expect(page.locator("#chrome #view-tabs")).toBeInViewport();
+  ).toBe(barBottom + 8);
+  await expect(page.locator("#view-bar #view-tabs")).toBeInViewport();
+  await expect(page.locator("#chrome")).not.toHaveClass(/controls-open/);
+  // 担当者の絞り込みは帯の「人」に一本化し、操作の中に二重に出さない。
+  await expect(page.locator("#assignee-filter")).toBeHidden();
 
   const app = page.getByRole("button", { name: "アプリ" });
   await app.click();

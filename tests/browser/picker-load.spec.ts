@@ -57,8 +57,7 @@ test("PBI picker sums remaining hours per assignee for the selection and flags t
 
   await openPicker(page);
   const load = page.locator("#pbi-load"),
-    chip = (login: string) =>
-      load.locator(`[data-plan-assignee="${login}"]`);
+    chip = (login: string) => load.locator(`[data-plan-assignee="${login}"]`);
   await expect(load).toBeVisible();
   // tester: 6 PBI × 未完了 13 件 = 78 件から、他へ移した 5 件を除く 73h。完了は数えない。
   await expect(chip("tester")).toHaveText("検証担当者73h");

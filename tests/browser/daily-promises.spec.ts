@@ -90,7 +90,9 @@ test("期限が来た約束を番の上と左のバーに出し、「昨日や�
   await page.locator("#f-yesterday").fill("・会場の予約をした");
   await expect(items).toHaveCount(1);
   await expect(items.first()).toContainText("LP の文言");
-  await page.locator("#f-yesterday").fill("会場の予約をした\nLP の文言を直した");
+  await page
+    .locator("#f-yesterday")
+    .fill("会場の予約をした\nLP の文言を直した");
   await expect(box).toHaveCount(0);
   await expect(rail).not.toContainText("期限");
 

@@ -225,15 +225,19 @@ test("Worker で付箋が無効（404）なら棚を出さず、ボードは棚�
   await expect.poll(() => reads).toBe(1);
   await expect(shelf(page)).toBeHidden();
   const viewport = page.viewportSize()!;
+  // ながれも上の帯（48px）を常に出すので、板はその下から始まる（2026-12-10）。
+  const bar = await page
+    .locator("#view-bar")
+    .evaluate((el) => el.getBoundingClientRect().height);
   expect(
     await page
       .locator("#board-scroll")
       .evaluate((el) => el.getBoundingClientRect().toJSON()),
   ).toMatchObject({
     x: 8,
-    y: 8,
+    y: bar + 8,
     width: viewport.width - 16,
-    height: viewport.height - 16,
+    height: viewport.height - bar - 16,
   });
   await page.locator("#board").focus();
   await page.keyboard.press("t");

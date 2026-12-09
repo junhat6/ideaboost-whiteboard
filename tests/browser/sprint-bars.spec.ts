@@ -36,7 +36,10 @@ test("経過と消化のバー、遅れの色、ゴールの 1 行を既存の�
   await page.reload();
   await expect(page.locator(".pbi-title")).toHaveCount(6);
   const bars = page.locator("#burndown-open .sprint-bars");
-  await expect(bars).toBeVisible();
+  // ながれでは進捗の箱を外し、小さな「進捗」ボタンだけ帯に置く（2026-12-10）。バーは画面に
+  // 出さないが、計算と読み上げ（aria-label）は残すので、hidden 属性と文で確かめる。
+  await expect(page.locator("#burndown-open")).toBeVisible();
+  await expect(bars).toHaveJSProperty("hidden", false);
   await expect(bars.locator(".sprint-goal-line")).toHaveText(
     "ゴール：スマホからも参加できる",
   );
@@ -71,8 +74,11 @@ test("経過と消化のバー、遅れの色、ゴールの 1 行を既存の�
   sprint.currentSprint.goal = null as any;
   await page.reload();
   await expect(page.locator(".pbi-title")).toHaveCount(6);
-  await expect(bars.locator('[data-kind="elapsed"]')).toBeVisible();
-  await expect(bars.locator(".sprint-goal-line")).toBeHidden();
+  await expect(bars.locator('[data-kind="elapsed"]')).toBeAttached();
+  await expect(bars.locator(".sprint-goal-line")).toHaveJSProperty(
+    "hidden",
+    true,
+  );
   expect(f.posts()).toBe(0);
 });
 
@@ -142,7 +148,9 @@ test("ゴールの下に直近 7 日の利用の数を出し、記録が無け�
   counts.since = null;
   await page.reload();
   await expect(page.locator(".pbi-title")).toHaveCount(6);
-  await expect(page.locator("#burndown-open .sprint-goal-line")).toBeVisible();
-  await expect(line).toBeHidden();
+  await expect(
+    page.locator("#burndown-open .sprint-goal-line"),
+  ).toHaveJSProperty("hidden", false);
+  await expect(line).toHaveJSProperty("hidden", true);
   expect(f.posts()).toBe(0);
 });

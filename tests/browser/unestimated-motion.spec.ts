@@ -261,8 +261,11 @@ function diffPng(first: Buffer, second: Buffer) {
   for (let y = 0; y < a.height; y++)
     for (let x = 0; x < a.width; x++) {
       const offset = (y * a.width + x) * 4,
+        // 角の antialias は合成の都合で 1〜2 段だけ揺れることがある（板の位置が 48px 下がった 2026-12-10 から）。
+        // 目に見えない揺れは変化に数えず、動き（ハロー）の変化だけを数える。
         changed = [0, 1, 2, 3].some(
-          (channel) => a.data[offset + channel] !== b.data[offset + channel],
+          (channel) =>
+            Math.abs(a.data[offset + channel] - b.data[offset + channel]) > 2,
         );
       if (changed) {
         // Captures include 6px outside the card; retain the original 6px edge band inside it.

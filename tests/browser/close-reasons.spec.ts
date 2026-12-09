@@ -68,9 +68,7 @@ for (const [reason, label] of [
     try {
       await page.locator('[data-open="t0-0-0"]').click();
       await page.getByRole("button", { name: "Close理由を選ぶ" }).click();
-      await page
-        .getByRole("menuitem", { name: `${label}としてClose` })
-        .click();
+      await page.getByRole("menuitem", { name: `${label}としてClose` }).click();
       await expect.poll(() => posts.length).toBe(1);
       await expect(page.locator("#close-issue-options")).toBeDisabled();
       await expect(page.locator("#close-issue")).toBeDisabled();
