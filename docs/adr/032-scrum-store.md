@@ -32,7 +32,11 @@
 ### 読み元の切り替え（第 1 段では GitHub のまま）
 
 - 画面（板・バーンダウン・レビュー用まとめ・デイリー）が読む `/api/board`・`/api/burndown`・`/api/current-sprint`・`/api/velocity` の元を、`SCRUM_SOURCE`（`github` / `board`、既定 `github`）の 1 か所で切り替える。`board` のときは保存先の記録を今の GitHub の読み取りと同じ形に直して返す（`server/scrum-source.mjs`）。
+- `board` の間、板の上の Issue への書き込み（`/api/issues/*`・`/api/pbi-drafts/*` の POST）は 409 で閉じる。記録が正本なのに板から GitHub の Issue を直すと、二つの正本ができるため。画面からの記録への書き込みは次の段。
+- 記録から作った PBI・Task の番号は、GitHub から取り込んだものは元の Issue 番号、記録だけのものは `100000 + id`（GitHub の Issue 番号と重ならない。コメントなど Issue 番号で GitHub を読む経路は、無い番号として閉じる）。
+- `board` で記録が読めないときは 503 にし、GitHub へ黙って戻さない（二つの元を混ぜない）。
 - 本番は `github` のまま。切り替えは Sprint 15 の最初に行う（手順は docs/SCRUM-BOT.md）。
+- 確かめたこと（2026-12-09、対象は Sprint 14 の実データを読み取りだけで取り込んだ一時の記録、`.validation/` で実施して片付けた）: 記録から作った板は今の画面でそのまま描け、PBI 16 件・計 34 SP、Task 46 件・見積もり 129.5 h（未設定 1 件）が GitHub と一致した。
 
 ### 取り込み
 

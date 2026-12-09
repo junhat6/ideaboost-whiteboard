@@ -1,0 +1,345 @@
+/**
+ * 画面の読み元の切り替え（ADR 032）。`SCRUM_SOURCE` が "board" のときだけ、学校のスクラムの記録（ScrumCoordinator）を
+ * 今の GitHub の読み取り（/api/board・/api/burndown・/api/current-sprint・/api/velocity）と同じ形に直して返す。
+ * 既定（未設定・"github"）は今までどおり GitHub から読む。切り替えはこの 1 か所の値だけで行う。
+ *
+ * - 記録から作った PBI・Task は読み取り専用（statusEditable: false・readOnly: true）。板の上の編集は GitHub へ書くので、
+ *   "board" の間は Issue への書き込みの経路を閉じる（server/github.mjs）。
+ * - 番号: GitHub から取り込んだもの（ref が github:<番号>）は元の Issue 番号、記録だけのものは SCRUM_NUMBER_BASE + id
+ *   （GitHub の Issue 番号と重ならない。コメントなどの Issue 番号の経路は GitHub に無い番号として閉じる）。
+ * - Sprint は GitHub の milestone と同じ形（題・期日・割り当ての期間）にし、今の Sprint の決め方とベロシティの数え方は
+ *   GitHub の読み取りと同じ関数を使う。
+ */
+import { currentSprintSelection } from "./sprint-boundary.mjs";
+import { endedSprints } from "./velocity.mjs";
+
+export const SCRUM_STORE_NAME = "engineer-first/idea-boost:scrum";
+export const SCRUM_NUMBER_BASE = 100000;
+const OWNER = "engineer-first",
+  REPO = "idea-boost",
+  PROJECT = 3;
+const RECENT_CLOSED_DAYS = 10;
+const STATUS_COLORS = [
+  ["未整理", "GRAY"],
+  ["壁打ち中", "PURPLE"],
+  ["着手可能", "BLUE"],
+  ["作業中", "YELLOW"],
+  ["レビュー中", "ORANGE"],
+  ["完了", "GREEN"],
+  ["見送り", "RED"],
+];
+
+/** 読み元。"board" のときだけ記録から読む。それ以外の値はすべて GitHub（今までどおり）。 */
+export function scrumSource(env) {
+  return env?.SCRUM_SOURCE === "board" ? "board" : "github";
+}
+
+/** 記録の DO から全部を読む。binding が無ければ閉じる（GitHub へ黙って戻さない）。 */
+export async function readScrum(env) {
+  if (!env.SCRUM) {
+    const e = new Error("scrum_not_configured");
+    e.status = 503;
+    throw e;
+  }
+  return env.SCRUM.getByName(SCRUM_STORE_NAME).read({});
+}
+
+const iso = (ms) =>
+  ms === null || ms === undefined ? null : new Date(ms).toISOString();
+const jstMidnight = (date) =>
+  new Date(Date.parse(date + "T00:00:00+09:00")).toISOString();
+const githubNumber = (ref) => {
+  const m = /^github:(\d{1,9})$/.exec(ref ?? "");
+  return m ? Number(m[1]) : null;
+};
+export const displayNumber = (item) =>
+  githubNumber(item.ref) ?? SCRUM_NUMBER_BASE + item.id;
+const laneId = (id) => `scrum-${id}`;
+const complete = (t) =>
+  t.status !== "見送り" &&
+  !(t.state === "closed" && t.reason === "not_planned") &&
+  (t.status === "完了" || (t.state === "closed" && t.reason === "completed"));
+
+/** Sprint を GitHub の milestone の形に（期日は review の日、割り当ては start の 0 時から review の 0 時まで）。 */
+export function sprintMilestone(s, { full = false } = {}) {
+  const window =
+    s.start && s.review && s.start < s.review
+      ? {
+          policy: "sprint-v2-exclusive-jst",
+          startAt: jstMidnight(s.start),
+          endAt: jstMidnight(s.review),
+        }
+      : undefined;
+  return {
+    number: s.number,
+    title: s.title,
+    dueOn: s.review ? `${s.review}T00:00:00Z` : null,
+    ...(window ? { assignmentWindow: window } : {}),
+    ...(full
+      ? {
+          state: "OPEN",
+          hasAssignmentMetadata: !!s.start,
+          goal: s.goal || null,
+        }
+      : {}),
+  };
+}
+
+function issueOf(item, { sprints, tasksOf, hours }) {
+  const number = displayNumber(item);
+  const gh = githubNumber(item.ref);
+  const milestone =
+    item.sprint !== null && sprints.has(item.sprint)
+      ? (({ number, title, dueOn }) => ({
+          number,
+          title,
+          state: "OPEN",
+          dueOn,
+        }))(sprintMilestone(sprints.get(item.sprint)))
+      : null;
+  return {
+    id: laneId(item.id),
+    nodeId: laneId(item.id),
+    number,
+    url: gh ? `https://github.com/${OWNER}/${REPO}/issues/${gh}` : null,
+    title: item.title,
+    body: item.body,
+    author: null,
+    type: item.kind === "pbi" ? "PBI" : "Task",
+    assignees: item.assignees.map((login) => ({
+      login,
+      name: null,
+      avatarUrl: `https://avatars.githubusercontent.com/${login}`,
+      url: `https://github.com/${login}`,
+    })),
+    status: item.status,
+    revision: iso(item.updatedAt),
+    projectItemId: null,
+    statusEditable: false,
+    readOnly: true,
+    source: "scrum",
+    parentId: item.kind === "task" ? laneId(item.pbi) : null,
+    subIssueCount: item.kind === "pbi" ? (tasksOf.get(item.id) ?? 0) : 0,
+    createdAt: iso(item.createdAt),
+    milestone,
+    state: item.state === "closed" ? "CLOSED" : "OPEN",
+    stateReason:
+      item.state === "closed"
+        ? item.reason === "not_planned"
+          ? "NOT_PLANNED"
+          : "COMPLETED"
+        : null,
+    fingerprint: `scrum:${item.id}:${item.revision}`,
+    ...(item.kind === "task" && hours ? { estimateHours: item.estimate } : {}),
+  };
+}
+
+function prepare(snap, env) {
+  const sprints = new Map(snap.sprints.map((s) => [s.number, s]));
+  const tasksOf = new Map();
+  for (const t of snap.tasks) tasksOf.set(t.pbi, (tasksOf.get(t.pbi) ?? 0) + 1);
+  const ctx = {
+    sprints,
+    tasksOf,
+    hours: env.ESTIMATE_HOURS_READ_ENABLED === "true",
+  };
+  const lanes = snap.pbis.map((p) => issueOf(p, ctx));
+  const byLane = new Map(lanes.map((l) => [l.id, l]));
+  const tasks = snap.tasks.map((t) => ({
+    ...issueOf(t, ctx),
+    lane: laneId(t.pbi),
+  }));
+  return { sprints, lanes, tasks, byLane };
+}
+
+/** GET /api/board と同じ形。milestone が null なら開いた PBI（recentClosed なら最近閉じたものも）と、その Task。 */
+export function scrumBoard(
+  snap,
+  env,
+  { milestone = null, recentClosed = false, now = Date.now() } = {},
+) {
+  const { sprints, lanes: all, tasks: allTasks, byLane } = prepare(snap, env);
+  const closedSince = now - RECENT_CLOSED_DAYS * 86400_000;
+  const closedAt = new Map(snap.pbis.map((p) => [laneId(p.id), p.closedAt]));
+  let lanes, tasks;
+  if (milestone === null) {
+    lanes = all.filter(
+      (l) =>
+        l.state === "OPEN" ||
+        (recentClosed && (closedAt.get(l.id) ?? 0) >= closedSince),
+    );
+    const shown = new Set(lanes.map((l) => l.id));
+    tasks = allTasks.filter((t) => shown.has(t.lane));
+  } else {
+    tasks = allTasks.filter(
+      (t) =>
+        t.milestone?.number === milestone ||
+        (t.milestone === null &&
+          byLane.get(t.lane)?.milestone?.number === milestone),
+    );
+    const used = new Set(tasks.map((t) => t.lane));
+    lanes = all.filter(
+      (l) => l.milestone?.number === milestone || used.has(l.id),
+    );
+  }
+  const points = env.STORY_POINTS_READ_ENABLED === "true";
+  const hours = env.ESTIMATE_HOURS_READ_ENABLED === "true";
+  return {
+    ...(points
+      ? {
+          storyPoints: {
+            values: Object.fromEntries(
+              snap.pbis
+                .filter((p) => lanes.some((l) => l.id === laneId(p.id)))
+                .map((p) => [displayNumber(p), p.points]),
+            ),
+          },
+        }
+      : {}),
+    lanes,
+    tasks,
+    unparented: { complete: true, tasks: [] },
+    assigneeOptions: [],
+    scope: {
+      ...(points ? { storyPointsField: true } : {}),
+      ...(hours
+        ? { estimateHoursField: true, estimateHoursVisibility: "public" }
+        : {}),
+      owner: OWNER,
+      repo: REPO,
+      projectNumber: PROJECT,
+      projectUrl: `https://github.com/orgs/${OWNER}/projects/${PROJECT}`,
+      viewNumber: 16,
+      viewFilter: "scrum-store",
+      filterApplied: true,
+      filterTarget: "PBI rows",
+      childTasksExpanded: true,
+      recentClosed:
+        recentClosed && milestone === null
+          ? { days: RECENT_CLOSED_DAYS, filter: "scrum-store" }
+          : null,
+      milestone,
+      selectedMilestone: milestone,
+      milestones: [...sprints.values()].map((s) => {
+        const m = sprintMilestone(s);
+        return {
+          number: m.number,
+          title: m.title,
+          state: "OPEN",
+          dueOn: m.dueOn,
+          ...(m.assignmentWindow
+            ? { assignmentWindow: m.assignmentWindow }
+            : {}),
+        };
+      }),
+      statusOptions: STATUS_COLORS.map(([name]) => name),
+      statusColors: STATUS_COLORS.map(([name, color]) => ({ name, color })),
+      concurrency: "scrum store; read-only on the board",
+      source: "scrum",
+    },
+    fetchedAt: new Date(now).toISOString(),
+    warnings: [
+      "学校のスクラムの記録（作業ボードの保存先）から読んでいます。板の上では編集できません。",
+    ],
+  };
+}
+
+/** GET /api/burndown（観測）と同じ形。Sprint に入っている Task（末端）を全部返す。 */
+export function scrumBurndown(
+  snap,
+  env,
+  { now = Date.now(), comments = false } = {},
+) {
+  const { sprints, tasks, byLane } = prepare(snap, env);
+  const raw = new Map(snap.tasks.map((x) => [laneId(x.id), x]));
+  const out = tasks
+    .map((t) => ({
+      id: t.id,
+      parent: t.parentId,
+      pbi: t.lane,
+      estimate: raw.get(t.id).estimate,
+      status: t.status,
+      state: t.state,
+      stateReason: t.stateReason,
+      complete: complete(raw.get(t.id)),
+      milestone: (t.milestone ?? byLane.get(t.lane)?.milestone)?.number,
+    }))
+    .filter((t) => t.milestone)
+    // GitHub の観測と同じ範囲: 開いた PBI の Task と、今が割り当ての期間の中にある Sprint の Task。
+    .filter((t) => {
+      if (byLane.get(t.pbi)?.state === "OPEN") return true;
+      const w = sprintMilestone(sprints.get(t.milestone)).assignmentWindow;
+      return !!w && Date.parse(w.startAt) <= now && now < Date.parse(w.endAt);
+    });
+  return {
+    ok: true,
+    scope: "scrum-store",
+    observedAt: new Date(now).toISOString(),
+    milestones: [...sprints.values()].map((s) => {
+      const m = sprintMilestone(s);
+      return {
+        number: m.number,
+        title: m.title,
+        dueOn: m.dueOn,
+        ...(m.assignmentWindow ? { assignmentWindow: m.assignmentWindow } : {}),
+      };
+    }),
+    tasks: out,
+    excludedChildren: [],
+    // コメントは記録に無い。0 件と断定しないよう null（読めない）にする。
+    ...(comments ? { commentActivity: null } : {}),
+    refs: Object.fromEntries(
+      out.map((o) => [o.id, displayNumber(raw.get(o.id))]),
+    ),
+  };
+}
+
+/** GET /api/current-sprint と同じ形。 */
+export function scrumCurrentSprint(snap, now = Date.now()) {
+  return {
+    ok: true,
+    ...currentSprintSelection(
+      snap.sprints.map((s) => sprintMilestone(s, { full: true })),
+      now,
+    ),
+    checkedAt: new Date(now).toISOString(),
+  };
+}
+
+/** GET /api/velocity と同じ形。完了の定義は GitHub と同じ（completed で閉じた PBI の SP）。 */
+export function scrumVelocity(snap, now = Date.now()) {
+  const ended = endedSprints(
+    snap.sprints.map((s) => sprintMilestone(s, { full: true })),
+    now,
+  );
+  if (!ended) {
+    const e = new Error("sprint_catalog_unavailable");
+    e.status = 503;
+    throw e;
+  }
+  return {
+    ok: true,
+    sprints: ended.map((sprint) => {
+      const done = snap.pbis.filter(
+        (p) =>
+          p.sprint === sprint.number &&
+          p.state === "closed" &&
+          p.reason === "completed",
+      );
+      const pointed = done.filter((p) => p.points !== null);
+      return {
+        ...sprint,
+        velocity:
+          Math.round(pointed.reduce((a, p) => a + p.points, 0) * 1000) / 1000,
+        pbis: done.length,
+        unpointed: done.length - pointed.length,
+        examples: pointed.map((p) => ({
+          number: displayNumber(p),
+          title: p.title.slice(0, 200),
+          points: p.points,
+        })),
+      };
+    }),
+    checkedAt: new Date(now).toISOString(),
+  };
+}
