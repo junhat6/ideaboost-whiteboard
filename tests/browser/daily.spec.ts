@@ -561,10 +561,12 @@ test("中継があれば「管理簿へ入れる」でその日の頼みを置�
     },
   };
   let polls = 0;
+  let reject: Record<string, unknown> | null = null;
   await page.route("**/api/daily/sheet**", async (route) => {
     const req = route.request();
     if (req.method() === "POST") {
       sent.push(req.postDataJSON());
+      if (reject) return route.fulfill({ status: 400, json: reject });
       return route.fulfill({
         json: {
           ok: true,
@@ -627,6 +629,16 @@ test("中継があれば「管理簿へ入れる」でその日の頼みを置�
   await expect(page.locator("#toast")).toContainText("3 人分をコピーしました");
   const text = await page.evaluate(() => navigator.clipboard.readText());
   expect(text.split("\n")[1]).toContain("Alice Liddell");
+  // 頼みを受け付けなかったときは、コードだけでなく誰の何を直せばよいかを出す（2026-12-09 の invalid_request）。
+  reject = { ok: false, error: "sheet_cell_too_long", login: "alice" };
+  await button.click();
+  await expect(page.locator("#toast")).toContainText(
+    "さんの記入が長すぎて、管理簿の 1 セルに入れられません",
+  );
+  await expect(
+    page.locator("#toast").getByRole("button", { name: "コピーする" }),
+  ).toBeVisible();
+  await expect(button).toBeEnabled();
 });
 
 test("管理簿へのコピーは、番を終えた人の長いセルだけを先に作った短い文で出し、昨日・今日・困りごとを 3 列の結合で貼れる表にする（#324）", async ({

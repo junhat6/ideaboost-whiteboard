@@ -69,7 +69,7 @@ export const SHEET_KEEP_MS = 7 * 86400_000;
 export const SHEET_ALIVE_MS = 150_000;
 /** 1 日に作れる頼みの数（押し間違いの連打で DO と管理簿を埋めない）。 */
 export const SHEET_DAILY_MAX = 60;
-const CELL_MAX = 400;
+const CELL_MAX = 1000; // 管理簿の 1 セル（手で貼る文の 10 倍ほど）。超えたら誰の欄かを返す
 
 const shiftDay = (day: string, delta: number) =>
   new Date(Date.parse(day + "T00:00:00Z") + delta * 86400_000)
@@ -82,13 +82,16 @@ const jstDay = (ms: number) =>
 export function parseSheetRows(
   raw: unknown,
   named: Set<string>,
-): { rows: SheetRowInput[]; skipped: number } | null {
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 20) return null;
+):
+  | { rows: SheetRowInput[]; skipped: number }
+  | { error: "sheet_rows_invalid" | "sheet_cell_too_long"; login?: string } {
+  const bad = { error: "sheet_rows_invalid" as const };
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 20) return bad;
   const rows: SheetRowInput[] = [];
   const seen = new Set<string>();
   let skipped = 0;
   for (const r of raw) {
-    if (!r || typeof r !== "object" || Array.isArray(r)) return null;
+    if (!r || typeof r !== "object" || Array.isArray(r)) return bad;
     const o = r as Record<string, unknown>;
     if (
       Object.keys(o).some(
@@ -96,18 +99,20 @@ export function parseSheetRows(
           !["login", "absent", "yesterday", "today", "blockers"].includes(k),
       )
     )
-      return null;
+      return bad;
     if (typeof o.login !== "string" || typeof o.absent !== "boolean")
-      return null;
+      return bad;
     const text: Record<string, string> = {};
     for (const k of ["yesterday", "today", "blockers"]) {
       const v = o[k] ?? "";
-      if (typeof v !== "string") return null;
+      if (typeof v !== "string") return bad;
       const cell = sheetCell(v);
-      if ([...cell].length > CELL_MAX) return null;
+      // 欠席の人の文は入れないので、長さも問わない。
+      if (!o.absent && [...cell].length > CELL_MAX)
+        return { error: "sheet_cell_too_long", login: o.login };
       text[k] = cell;
     }
-    if (seen.has(o.login)) return null;
+    if (seen.has(o.login)) return bad;
     seen.add(o.login);
     if (!named.has(o.login)) {
       skipped++;
