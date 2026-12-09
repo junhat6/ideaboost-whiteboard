@@ -319,3 +319,38 @@ test("教室のマイク: 聞き取りの間だけ動いていた meeting-logger
   ]);
   await assert.rejects(readFile(stateFile, "utf8"));
 });
+
+test("教室のマイク: 読むマイクが外れたら待機中に伝え、外れたまま始まった回は一時トークンを使わずに止める", async () => {
+  // 2026-12-09 に実機で、会議用マイクの USB が抜けたまま常駐だけが「待機中」に見えていた。
+  const r = rig();
+  r.c.present(false);
+  assert.deepEqual(r.sent.at(-1), {
+    t: "mic-state",
+    state: "idle",
+    error: "mic_missing",
+  });
+  const before = r.sent.length;
+  r.c.present(false);
+  assert.equal(r.sent.length, before, "変わらなければ送らない");
+
+  r.c.listen({ session: "sess0004" });
+  await r.flush();
+  assert.equal(r.tokens(), 0, "音声の一時トークンを使わない");
+  assert.equal(r.captures.length, 0);
+  assert.deepEqual(r.sent.at(-1), {
+    t: "mic-state",
+    state: "error",
+    session: "sess0004",
+    error: "mic_missing",
+  });
+
+  // 差し直したら待機中に戻る。新しい回は聞き取れる（止まった回は自動でやり直さない）。
+  r.c.present(true);
+  assert.deepEqual(r.sent.at(-1), { t: "mic-state", state: "idle" });
+  r.c.listen({ session: "sess0004" });
+  await r.flush();
+  assert.equal(r.tokens(), 0);
+  r.c.listen({ session: "sess0005" });
+  await r.flush();
+  assert.equal(r.tokens(), 1);
+});

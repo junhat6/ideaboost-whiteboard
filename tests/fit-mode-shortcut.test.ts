@@ -100,6 +100,10 @@ function harness(saved: Record<string, unknown> = {}, total = 12) {
     },
     selectedMilestone: "",
     adapter: {},
+    snapshotPending: false,
+    // 現在 Sprint（ADR 032）。既定は分からない（null）。
+    sprint: null as number | null,
+    currentSprintNumber: () => context.sprint,
     page: 0,
     composing: false,
     commentComposing: false,
@@ -184,7 +188,13 @@ function harness(saved: Record<string, unknown> = {}, total = 12) {
       select.value = String(value);
       select.dispatchEvent(new Event("change", { bubbles: true }));
     },
-    preference: () => JSON.parse(storage.get(selectionKey) || "null"),
+    // 手選びの中身（mode/ids/topN）。選んだときの Sprint（ADR 032）は sprint() で見る。
+    preference: () => {
+      const value = JSON.parse(storage.get(selectionKey) || "null");
+      if (value) delete value.sprint;
+      return value;
+    },
+    sprint: () => JSON.parse(storage.get(selectionKey) || "null")?.sprint,
   };
 }
 
@@ -406,7 +416,7 @@ test("実model: milestone scopeごとに管理対象/auto意図/通常件数/All
     JSON.parse(
       h.storage.get(`idea-boost-whiteboard-display-v2:${secondScope}`)!,
     ),
-    { mode: "manual", ids: ["p7", "missing"], topN: 8 },
+    { mode: "manual", ids: ["p7", "missing"], topN: 8, sprint: null },
   );
   assert.deepEqual(
     JSON.parse(h.storage.get(`idea-boost-whiteboard-rows-v1:${secondScope}`)!),
@@ -465,4 +475,41 @@ test("実model: storage拒否は例外を外へ漏らさずページ内state維�
     ids: ["p0", "p1", "p2", "p3", "p4", "p5"],
     topN: 6,
   });
+});
+
+test("実model: 前の Sprint の手選びは、現在 Sprint が分かったらその Sprint の PBI 全件に戻す（ADR 032）", () => {
+  const ids = ["p0", "p1", "p2", "p3", "p4", "p5"];
+  // 記録の無い古い手選び（Sprint 14 の前に選んだ 6 件）。
+  const h = harness({ [selectionKey]: { mode: "manual", ids, topN: 6 } });
+  h.run(
+    "state.lanes.forEach((l, i) => { l.milestone = i % 3 === 0 ? null : { number: i < 6 ? 13 : 14 }; })",
+  );
+  const sprint14 = ["p7", "p8", "p10", "p11"];
+  // 現在 Sprint が分からないうちは変えない。
+  assert.equal(h.run("alignSelectionToSprint()"), false);
+  assert.deepEqual(h.preference().ids, ids);
+  h.context.sprint = 14;
+  assert.equal(h.run("alignSelectionToSprint()"), true);
+  assert.deepEqual(h.preference(), { mode: "manual", ids: sprint14, topN: 6 });
+  assert.equal(h.sprint(), 14);
+  // 同じ Sprint の間に人が選び直したものは、そのまま残す。
+  h.run('saveDisplay(displayScope(), {mode:"manual", ids:["p7"], topN:6})');
+  assert.equal(h.sprint(), 14);
+  assert.equal(h.run("alignSelectionToSprint()"), false);
+  assert.deepEqual(h.preference().ids, ["p7"]);
+  // 別の Sprint で絞っている・その Sprint の PBI が無い・読み込み中のスナップショットでは変えない。
+  h.context.sprint = 15;
+  assert.equal(h.run("alignSelectionToSprint()"), false);
+  h.context.sprint = 14;
+  h.run(
+    'saveDisplay(displayScope(), {mode:"manual", ids:["p7"], topN:6, sprint:13})',
+  );
+  h.context.selectedMilestone = "13";
+  assert.equal(h.run("alignSelectionToSprint()"), false);
+  h.context.selectedMilestone = "";
+  h.context.snapshotPending = true;
+  assert.equal(h.run("alignSelectionToSprint()"), false);
+  h.context.snapshotPending = false;
+  assert.equal(h.run("alignSelectionToSprint()"), true);
+  assert.deepEqual(h.preference().ids, sprint14);
 });

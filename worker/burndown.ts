@@ -76,7 +76,8 @@ const deferredHoursOf = (tasks: BurnTask[]) =>
   tasks
     .filter(deferredBurnTask)
     .reduce(
-      (sum, t) => sum + (t.estimate !== null && t.estimate > 0 ? t.estimate : 0),
+      (sum, t) =>
+        sum + (t.estimate !== null && t.estimate > 0 ? t.estimate : 0),
       0,
     );
 export const completedBurnTask = (t: BurnTask) =>
@@ -241,6 +242,14 @@ export function summarizeBurn(tasks: BurnTask[], excludedChildren = 0) {
     cancelled: tasks.length - active.length,
     deferred: tasks.filter(deferredBurnTask).length,
     deferredHours: deferredHoursOf(tasks),
+    // 見積の無い、終わっていない作業の件数（2026-12-09）。未見積（unestimated）は完了した作業も数えるため、
+    // 「残り 0h・未見積 1件」が終わったのか残っているのか読めなかった。見送りも終わっていないので含める。
+    // 0h で済んだように見せず、画面は「残り Xh ＋ 見積なし n件」と件数で示す。保存済み summary との照合には使わない。
+    openUnestimated: tasks.filter(
+      (t) =>
+        t.estimate === null &&
+        (deferredBurnTask(t) || (!cancelledBurnTask(t) && !t.complete)),
+    ).length,
   };
 }
 // 古い snapshot も同じ正本判定を検証する。不完全な記録を空の集合にしない。
@@ -1489,7 +1498,17 @@ export class BurnHistory {
         display: boundary
           ? {
               mode: "historical",
-              summary: last?.summaries[String(milestone)] ?? null,
+              // 古い保存 summary には openUnestimated が無い。終了前の最終記録（basis）から数えて足す。
+              summary: (() => {
+                const saved = last?.summaries[String(milestone)] ?? null;
+                return saved && basisTasks !== null
+                  ? {
+                      ...saved,
+                      openUnestimated:
+                        summarizeBurn(basisTasks).openUnestimated,
+                    }
+                  : saved;
+              })(),
               observedAt: last?.observedAt ?? null,
               cutoff: boundary.cutoff,
               policy: boundary.policy,
