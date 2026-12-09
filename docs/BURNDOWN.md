@@ -4,10 +4,12 @@
 
 - 正本は組織Issue Field `Estimate Hours`（Number / Public）。PBI配下の作業Issueの全体見積時間hであり、実績時間・残作業の自己申告・PBI Story points換算ではない。任意、未設定はnull。0は明示値としてのみ認める。
 - 公開fieldのID・型・公開範囲を開始/終了に検証し、Projectの参照field経由で取得する。通常boardの既存作業Issue queryへ同梱し、作業IssueごとのREST waterfallを追加しない。Project外の作業Issueを推定して加えない。
-- スプリントは固定repoの正式milestone番号。view 16のPBIと正式子孫のうち、作業Issue自身または所属PBIのmilestoneが一致する対象。作業Issue自身にmilestoneがある場合はそれを優先し、二重計上しない。担当者・検索filterは集計対象に影響させない。記録（観測）は表示中のPBIに関係なくスプリント全体を保存し、チャートの表示だけをボードで表示中のPBIに絞る（ADR 022）。
+- スプリントは固定repoの正式milestone番号。view 16のPBIと正式子孫のうち、作業Issue自身または所属PBIのmilestoneが一致する対象。作業Issue自身にmilestoneがある場合はそれを優先し、二重計上しない。担当者・検索filterは集計対象に影響させない。記録（観測）は表示中のPBIに関係なくスプリント全体を保存する。チャートの数字と図もスプリント全体で出し、ボードの手選びが一部だけのときはその分を注記の1行にする（ADR 032、ADR 022 を改める）。
 - view 16は`is:open`のため、記録時は進行中スプリントの開始日以降にCloseしたPBIとその子孫も追加で読む（ADR 022）。PBIをCloseしても、その日に完了作業がスプリントから消えないようにする。
 - Status「完了」またはIssue CLOSED/COMPLETEDを完了とする。ただし見送り/CLOSED NOT_PLANNED・DUPLICATEは取消として除外し、完了成果へ含めない。Issue closedだけで理由不明の場合は完了と推定しない。
 - 見送り（2026-12-07、先生の指摘）: Status 見送りと CLOSED NOT_PLANNED の作業は「終わった」のではない。保存済み summary との照合のため取消として `remainingHours`・`estimatedHours` から外す意味は変えず、`deferredHours`（見積の合計）・`deferred`（件数）を別に返す（DUPLICATE は重複なので入れない）。再計算の各観測点と PBI 別の内訳にも基準の `deferredHours` を付ける。画面（バーンダウン・デイリーの Sprint の状況）は残りと全体に `deferredHours` を足し、「残り：Xh（うち見送り Yh）」と内訳を示す。残りの作業を見送りにしただけで赤線が 0 に落ち、終わっていないのに「終わった」に見えていたため。採らない場合、見送りが多い Sprint ほど進み具合が良く見え、振り返りで遅れを見落とす。古い記録・旧 API で `deferredHours` が無いときは 0 として今までどおりの数になる。
+
+- 見積なしの未完了（2026-12-09、ADR 032）: `openUnestimated` は見積が無く終わっていない作業（見送りを含む）の件数。画面は「残り：Xh ＋ 見積なし n件」と示し、見積のある作業が全部終わっても「残り：0h」だけにしない。`unestimated` は完了した作業も数えるので、残りの説明には使わない。
 
 ## 観測履歴
 

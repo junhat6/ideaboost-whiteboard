@@ -41,6 +41,17 @@ export const withDeferred = (summary) =>
     : summary;
 const deferredNote = (summary) =>
   deferredOf(summary) ? `（うち見送り ${hours(deferredOf(summary))}h）` : "";
+// 見積の無い、終わっていない作業（2026-12-09）。残りの時間に足せないので「＋ 見積なし n件」と件数で示し、
+// 見積のある作業が全部終わっても「残り：0h」だけにしない。旧 API（openUnestimated が無い）は今までどおり。
+export function remainingText(shown) {
+  const open =
+    Number.isSafeInteger(shown?.openUnestimated) && shown.openUnestimated > 0
+      ? shown.openUnestimated
+      : 0;
+  if (shown?.estimated)
+    return `残り：${hours(shown.remainingHours)}h${deferredNote(shown)}${open ? ` ＋ 見積なし ${open}件` : ""}`;
+  return open ? `残り：見積なし ${open}件` : "残り：—";
+}
 const displayFor = (data) => {
   const display =
     data.display?.mode === "historical"
@@ -149,14 +160,14 @@ export async function svgToPng(markup, scale = 2, width = 720, height = 490) {
 }
 // バーンダウンの図を 1 枚の画像（SVG 文字列）にする。図の「画像をコピー」と、スプリントレビュー用
 // まとめの「画像をまとめて保存」（#169）が同じ描画を使い、見た目を二重に持たない。図が無ければ null。
-export function burndownImageSvg(raw, pbis = null) {
-  const data = focusOnPbis(raw, pbis);
+// 図はボードの手選びに関係なく、いつも Sprint の全 PBI で描く（2026-12-09、ADR 032）。
+export function burndownImageSvg(data) {
   const drawn = chart(data),
     svg = drawn.querySelector("svg");
   if (!svg) return null;
   const shown = displayFor(data).summary;
   const title =
-    raw.milestones.find((m) => m.number === raw.milestone)?.title ||
+    data.milestones.find((m) => m.number === data.milestone)?.title ||
     "バーンダウン";
   const legend = [...drawn.querySelectorAll(".burn-legend span")].map(
     (span) => ({
@@ -169,9 +180,7 @@ export function burndownImageSvg(raw, pbis = null) {
   return {
     markup: chartImageSvg(svg, {
       title: `${title} バーンダウン`,
-      remaining: shown?.estimated
-        ? `残り：${hours(shown.remainingHours)}h${deferredNote(shown)}`
-        : "残り：—",
+      remaining: remainingText(shown),
       legend,
     }),
     width: 720,
@@ -205,9 +214,14 @@ export function focusOnPbis(data, pbis) {
     Object.entries(map)
       .filter(([pbi]) => selected.has(pbi))
       .map(([, value]) => value);
+  const picked = pick(data.pbis);
   const summary = {
-    ...sum(pick(data.pbis), summaryFields),
+    ...sum(picked, summaryFields),
     excludedChildren: 0,
+    // 旧 API の PBI 別集計には無い。無い PBI があれば 0 と断定しない。
+    ...(picked.every((value) => Number.isSafeInteger(value?.openUnestimated))
+      ? { openUnestimated: sum(picked, ["openUnestimated"]).openUnestimated }
+      : {}),
   };
   return {
     ...data,
@@ -237,6 +251,21 @@ export function focusOnPbis(data, pbis) {
       ),
     },
   };
+}
+// ボードで手選びした PBI がこのスプリントの一部だけのときの注記（ADR 032）。上の数字と図は全 PBI のままにし、
+// 手選びの分は 1 行の参考に下げる。手選びが Sprint の作業のある PBI を全部含む・PBI 別の記録が無いときは出さない。
+export function focusNote(data, pbis) {
+  if (!Array.isArray(pbis) || !data?.pbis || typeof data.pbis !== "object")
+    return null;
+  const all = Object.keys(data.pbis),
+    chosen = new Set(pbis);
+  const inSprint = all.filter((pbi) => chosen.has(pbi)).length;
+  if (inSprint === all.length) return null;
+  const shown = displayFor(focusOnPbis(data, pbis)).summary;
+  const numbers = shown?.estimated
+    ? `残り ${hours(shown.remainingHours)}h / 全体 ${hours(shown.estimatedHours)}h`
+    : "見積のある作業なし";
+  return `上の数字と図はこのスプリントの全PBI ${all.length}件です。ボードで表示中のPBIだけ（${inSprint}件）なら ${numbers}。`;
 }
 // デイリー用の 1 行（#103）: 残りの学校日と、今日の位置の青い理想線との差。
 // 理想は図と同じ定義（最初の学校日に全体見積、最終学校日に 0、学校日 index に沿った直線。
@@ -754,7 +783,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
   copyImage.onclick = () => {
     if (!content.querySelector(".burn-chart svg") || !currentData) return;
     const data = currentData,
-      image = burndownImageSvg(data, pbis);
+      image = burndownImageSvg(data);
     if (!image) return;
     const markup = image.markup;
     // 同じ Sprint の再読み込み（ボードの同期など）では結果を出す。別の Sprint に切り替えた後だけ黙る。
@@ -820,7 +849,8 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
   };
   function render(raw) {
     currentData = raw;
-    const data = focusOnPbis(raw, pbis);
+    // 数字と図は Sprint の全 PBI（ADR 032）。ボードの手選びは下の注記だけに使う。
+    const data = raw;
     const display = displayFor(data),
       shown = display.summary,
       historical = display.mode === "historical";
@@ -856,12 +886,7 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
       content.dataset.renderKey = renderKey;
       const summary = node("div", undefined, "burn-summary");
       summary.append(
-        node(
-          "strong",
-          shown?.estimated
-            ? `残り：${hours(shown.remainingHours)}h${deferredNote(shown)}`
-            : "残り：—",
-        ),
+        node("strong", remainingText(shown)),
         node(
           "span",
           shown
@@ -881,22 +906,8 @@ export function createBurndown({ onPrivate, onFieldPrivate, onClose }) {
         chart(data),
         node("p", observedLabel(display), "burn-note burn-observed"),
       );
-      if (data.focus)
-        content.append(
-          node(
-            "p",
-            `ボードで表示中のPBI ${data.focus.pbis}件のうち、このスプリントの作業がある${data.focus.inSprint}件だけを集計しています。`,
-            "burn-note burn-focus",
-          ),
-        );
-      else if (pbis && !data.pbis)
-        content.append(
-          node(
-            "p",
-            "PBI別の記録がないため、スプリント全体を表示しています。",
-            "burn-note burn-focus",
-          ),
-        );
+      const focus = focusNote(data, pbis);
+      if (focus) content.append(node("p", focus, "burn-note burn-focus"));
       if (shown?.excludedChildren)
         content.append(
           node(
