@@ -22,8 +22,12 @@ test("完了した PBI の行は 1 本のバーにたたまれ、開く・たた
   await expect(row("p0").locator("[data-task]")).toHaveCount(0);
   const bar = row("p0").locator("[data-unfold-lane]");
   await expect(bar).toHaveAttribute("aria-expanded", "false");
-  const folded = await row("p0").evaluate((n) => n.getBoundingClientRect().height);
-  const open = await row("p2").evaluate((n) => n.getBoundingClientRect().height);
+  const folded = await row("p0").evaluate(
+    (n) => n.getBoundingClientRect().height,
+  );
+  const open = await row("p2").evaluate(
+    (n) => n.getBoundingClientRect().height,
+  );
   expect(folded).toBeLessThanOrEqual(41);
   expect(open).toBeGreaterThan(folded * 3);
   // キーボードで開き、同じ行の「たたむ」へ移る。

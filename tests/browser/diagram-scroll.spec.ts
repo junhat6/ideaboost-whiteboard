@@ -211,7 +211,7 @@ test("blue semantic palette and goal whole-line viewport keep strong contrast an
   page,
 }) => {
   const s = await setup(page);
-  s.board.lanes[0].body =
+  s.board.lanes[1].body =
     "## ユーザーに提供する体験\n" +
     "- 長い日本語のデモゴールを省略せずに表示して内容を確認できます。\n".repeat(
       30,
@@ -220,7 +220,11 @@ test("blue semantic palette and goal whole-line viewport keep strong contrast an
     (b) => (window as any).Whiteboard.applySnapshot(b),
     s.board,
   );
-  const goal = page.locator(".goal-text").first();
+  // ながれの受け入れ条件の列は 2026-12-10 から通常は出さない（発表中だけ）。色の対比は計算値で確かめ、
+  // 欄の高さ・送り（旧「整数行で欠けずに送れる」）はこの列を出さなくなったので測らない。
+  const goal = page
+    .locator(".goal-text", { hasText: "長い日本語のデモゴール" })
+    .first();
   const data = await goal.evaluate((el) => {
     const c = getComputedStyle(el),
       p = getComputedStyle(el.parentElement!),
@@ -268,12 +272,6 @@ test("blue semantic palette and goal whole-line viewport keep strong contrast an
   expect(ratio(data.accent, data.pending)).toBeGreaterThan(3);
   expect(ratio(data.border, data.bg)).toBeGreaterThan(3);
   expect(data.padding).toBe("6px");
-  expect(data.scroll).toBeGreaterThan(data.height);
-  expect(
-    Math.abs(data.height / data.line - Math.round(data.height / data.line)),
-  ).toBeLessThan(0.08);
-  await goal.evaluate((el) => (el.scrollTop = el.scrollHeight));
-  expect(await goal.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   console.log("GOAL_VIEWPORT", JSON.stringify(data));
   await page.screenshot({
     path: `.wrangler/blue-board-${page.viewportSize()!.width}.png`,

@@ -550,6 +550,8 @@
             bands.push({
               start: current.start,
               end: current.end,
+              // 帯には題を詰め込まない（切れるため）。件数だけを出し、主題は title（ホバー）に置く。
+              label: `${ys.length} 件`,
               title: ys.map((p) => subject(p.lane.title)).join("・"),
               cls: "",
             });
@@ -574,10 +576,15 @@
         const n = Math.max(1, rows.length);
         return `<div class="vw-gl" data-genre="${key === "sprint" ? "none" : key}" style="--rows:${n}"><span class="vw-gl-name">${key === "sprint" ? "" : '<span class="vw-dot"></span>'}${esc(name)}</span><div class="vw-gt">${bands
           .filter((b) => b.end >= from)
-          .map(
-            (b) =>
-              `<div class="vw-gb ${b.cls}" style="left:${pc(b.start)}%;width:${Math.max(0.6, pc(b.end) - pc(b.start) + 100 / span)}%;top:${6 + b.row * 26}px" title="${esc(b.title)}（${ymd(b.start)}〜${ymd(b.end)}）">${esc(b.title)}</div>`,
-          )
+          .map((b) => {
+            const left = pc(b.start),
+              width = Math.max(0.6, pc(b.end) - pc(b.start) + 100 / span),
+              label = b.label ?? b.title,
+              top = 6 + b.row * 26;
+            // 帯の幅（軸は 1920 幅でおよそ 1% = 15px）に字が収まらなければ、帯の右の外に出して切らない。
+            const fits = width * 12 >= [...label].length * 12 + 16;
+            return `<div class="vw-gb ${b.cls}" style="left:${left}%;width:${width}%;top:${top}px" title="${esc(b.title)}（${ymd(b.start)}〜${ymd(b.end)}）">${fits ? esc(label) : ""}</div>${fits ? "" : `<span class="vw-gbl" style="left:calc(${left + width}% + 6px);top:${top}px">${esc(label)}</span>`}`;
+          })
           .join("")}${marks
           .filter((e) => visible(e.start))
           .map(
@@ -861,9 +868,6 @@
         : "");
     const box = $("#view-filters");
     if (box.innerHTML !== filters) box.innerHTML = filters;
-    // 「ながれ」では板の寸法を変えないよう上の帯を出さず、タブと絞り込みを操作パネルの 2 段目へ移す。
-    const home = tab === "flow" ? $("#view-dock") : $("#view-bar");
-    if (home && tabs.parentElement !== home) home.append(tabs, box);
   }
 
   let queued = false;
@@ -912,7 +916,6 @@
     tab = tabKeys().includes(location.hash.slice(1))
       ? location.hash.slice(1)
       : "now";
-    const dock = $("#view-dock");
     const onClick = (e) => {
       const t = e.target.closest("#view-tabs [data-view]"),
         g = e.target.closest("[data-genre]"),
@@ -937,7 +940,7 @@
         paint();
       }
     };
-    for (const box of [bar, dock]) box?.addEventListener("click", onClick);
+    bar.addEventListener("click", onClick);
     // PBI の行を押すと Task を開く・閉じる。
     $("#view-screen").addEventListener("click", (e) => {
       if (e.target.closest("[data-open-review]")) {

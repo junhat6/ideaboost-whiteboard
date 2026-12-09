@@ -137,43 +137,68 @@
 }
 
 /*
- * ながれ（今までの板）は寸法を変えない（6 PBI・4 件/セルの読みやすさを守る）。上の帯は出さず、タブとジャンルは
- * views.js が操作パネルの 2 段目（#view-dock）へ移す。パネルを開くと（上端に寄せる・「操作」）出る。
- * ほかの画面の間は板を隠す（大きさは保つ）。
+ * ながれ（今までの板）も上の帯を常に出し、迷わず画面を移れるようにする（2026-12-10 オーナー決定。6 PBI が
+ * 1 画面に入ることより優先し、収まらなければ板の中を縦に送る）。板・操作パネル・知らせは帯の下へずらし、
+ * 「操作」は帯の右端に置く。絞り込みは帯のジャンル・人に一本化し、操作パネルの担当者の選択は出さない
+ * （値の正は #assignee-filter のまま。A キーでも帯の人が変わる）。
+ * ながれでは知らせなくてよい物を出さない: PBI の題の副題（「：」の後）、受け入れ条件（Demo goal）の列、
+ * 右下の「進捗」の箱（「今」にある。詳しいバーンダウンへのボタンだけ帯に残す）、付箋の色の凡例、「現在：Sprint …」の行。
  */
+body.has-view-bar[data-view="flow"] main {
+  top: var(--view-bar);
+}
+body.has-view-bar[data-view="flow"] .chrome {
+  top: var(--view-bar);
+}
+/* 閉じた操作パネルは帯の下に残さず、今までどおり画面の外まで上げる。 */
+body.has-view-bar[data-view="flow"] .chrome:not(.controls-open) .control-panel {
+  transform: translateY(calc(-100% - 12px - var(--view-bar)));
+}
+body.has-view-bar[data-view="flow"] .operations {
+  top: 9px;
+  right: 16px;
+  z-index: 25;
+}
+/* 右下の「進捗」の箱（経過・消化の帯とゴール）は「今」と重なるので外し、詳しいバーンダウン（学校の日程の保存を
+   含む操作）へ入る小さなボタンだけを帯の「操作」の左に置く。 */
+body.has-view-bar[data-view="flow"] #burndown-open {
+  top: 9px;
+  bottom: auto;
+  right: 104px;
+  z-index: 25;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
 body.has-view-bar[data-view="flow"] .view-bar {
+  padding-right: 196px;
+}
+body.has-view-bar[data-view="flow"] #sync-warning {
+  top: calc(var(--view-bar) + 52px);
+}
+body.has-view-bar[data-view="flow"]
+  :is(
+    .toolbar-select:has(> #assignee-filter),
+    #burndown-open .sprint-bars,
+    #type-legend,
+    #current-sprint,
+    .pbi-title .title-rest
+  ) {
+  display: none !important;
+}
+/* 受け入れ条件（Demo goal）の列は、発表中（その行の体験と受け入れ条件を映す操作）の間だけ出す。 */
+body.has-view-bar[data-view="flow"] #board:not(.presenting) .board-row {
+  grid-template-columns: minmax(210px, 1.05fr) repeat(4, minmax(190px, 1.35fr));
+}
+body.has-view-bar[data-view="flow"]
+  #board:not(.presenting)
+  :is(.board-row > .goal-cell, .board-head > .cell:last-child) {
   display: none;
 }
-.view-dock {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-.view-dock:empty {
-  display: none;
-}
-/* パネルの 2 段目は 16px の行なので、高さを増やさない小さな形にする（パネル 64px 以下は回帰試験）。 */
-.view-dock .view-tabs {
-  padding: 1px;
-  border-radius: 6px;
-}
-.view-dock :is(.view-tabs button, .vw-chip) {
-  font-size: 11px;
-  line-height: 14px;
-  padding: 0 8px;
-  border-radius: 5px;
-}
-.view-dock .view-filters {
-  margin-left: 0;
-}
-.view-dock .vw-dot {
-  width: 8px;
-  height: 8px;
-}
-/* 人の絞り込みは同じパネルの「担当者」で選べるので、ここではジャンルだけ。 */
-.view-dock :is([data-person], .vw-sep) {
-  display: none;
+@media (max-width: 1250px) {
+  body.has-view-bar[data-view="flow"] #board:not(.presenting) .board-row {
+    grid-template-columns: minmax(155px, 1fr) repeat(4, minmax(150px, 1.25fr));
+  }
 }
 body.has-view-bar:not([data-view="flow"])
   :is(
@@ -630,7 +655,31 @@ body.has-view-bar:not([data-view="flow"])
   transform: rotate(45deg);
   margin-bottom: 3px;
 }
+/* 帯に収まらない題は帯の右の外へ。今日の線は字の下を通す（字と節目は面の色の地で線を隠す）。 */
+.vw-gbl {
+  position: absolute;
+  z-index: 1;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 22px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--soft);
+  white-space: nowrap;
+}
+.vw-gb {
+  z-index: 1;
+}
+.vw-gm {
+  z-index: 1;
+}
+.vw-gm span {
+  background: var(--soft);
+  padding: 0 4px;
+  border-radius: 4px;
+}
 .vw-gt u {
+  z-index: 0;
   position: absolute;
   top: -4px;
   bottom: -4px;

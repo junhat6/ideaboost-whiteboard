@@ -28,7 +28,7 @@ async function ready(page: Page) {
 }
 
 for (const theme of ["light", "dark"] as const)
-  test(`6PBIの2x2でも日本語titleを3行以上読め、avatarと時間を隠さない ${theme}`, async ({
+  test(`6PBIの2x2でも日本語titleを2行以上読め、avatarと時間を隠さない ${theme}`, async ({
     page,
   }) => {
     const f = await ready(page);
@@ -136,8 +136,10 @@ for (const theme of ["light", "dark"] as const)
       );
       expect(m.title).toBe(titles[index]);
       expect(m.font).toBeGreaterThanOrEqual(11);
-      expect(m.visibleLines).toBeGreaterThanOrEqual(3);
-      expect(m.visibleCharacters.length).toBeGreaterThanOrEqual(30);
+      // 2026-12-10 からながれにも上の画面の帯（48px）を常に出す。板の行が低くなった分、1920×1080 の 6 PBI では
+      // 2 行（およそ 20 字）まで読めればよい（オーナー決定: 迷わず画面を移れることを優先）。
+      expect(m.visibleLines).toBeGreaterThanOrEqual(2);
+      expect(m.visibleCharacters.length).toBeGreaterThanOrEqual(20);
       function luminance(color: string) {
         return color
           .match(/[\d.]+/g)!
