@@ -6,6 +6,7 @@ K 教室の Fedora に常駐し、デイリー（/daily）の進行役の画面�
 
 - 依存は Node 22 以上と `parec`（pipewire-pulse）だけ。npm のパッケージは使わない。
 - 言葉と音は保存しない。journal に出すのは状態（connected / starting / listening / reconnecting / relay silent / stopped …）だけ。
+- 中継とのつながりは `relay.mjs`。hello が 15 秒来ない接続・つないだ後 50 秒何も届かない接続は捨ててつなぎ直し、つながっていない間は必ず次の予定を置く（2026-12-09、「接続中」のまま止まった件）。journal は `disconnected no_hello` / `disconnected silent 52s` など。
 - 回の途中で音声認識かマイクの読み取りが切れたら、同じ回の中で自分でつなぎ直す（続けて 5 回まで）。中継から 50 秒返事が無ければ、中継へつなぎ直す（ADR 028 の追記「教室のマイクが途中で切れる」）。
 - 同じマイクを読むほかの処理の設定（既定の入力・音量・形式）は変えない（読むだけの 1 本のストリーム）。
 - 待機中は 20 秒おきに `MIC_SOURCE` が見えるか（`pactl list short sources`）を確かめ、USB が抜けて見えなければ進行役の画面に「マイクが外れています」と出す（journal は `mic missing` / `mic present`）。
@@ -23,7 +24,7 @@ node scripts/access-admin.mjs classroom-mic          # token・ポリシー・Wo
 node scripts/access-admin.mjs classroom-mic-install junhat6@fedora \
   alsa_input.usb-EMEET_EMEET_OfficeCore_M1A_131409988-00.mono-fallback
 ssh junhat6@fedora 'mkdir -p ~/.local/share/ideaboost-classroom-mic ~/.config/systemd/user'
-scp agents/classroom-mic/{classroom-mic.mjs,controller.mjs,pause-logger.mjs,level.mjs} junhat6@fedora:.local/share/ideaboost-classroom-mic/
+scp agents/classroom-mic/{classroom-mic.mjs,controller.mjs,relay.mjs,pause-logger.mjs,level.mjs} junhat6@fedora:.local/share/ideaboost-classroom-mic/
 scp agents/classroom-mic/ideaboost-classroom-mic.service junhat6@fedora:.config/systemd/user/
 ssh junhat6@fedora 'systemctl --user daemon-reload && systemctl --user enable --now ideaboost-classroom-mic'
 ```

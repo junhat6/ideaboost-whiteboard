@@ -15,6 +15,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createController } from "./controller.mjs";
 import { createLoggerPause } from "./pause-logger.mjs";
+import { createRelay } from "./relay.mjs";
 
 const ORIGIN = (process.env.IDEABOOST_ORIGIN || "").replace(/\/+$/, "");
 const ID = process.env.CF_ACCESS_CLIENT_ID || "";
@@ -38,22 +39,10 @@ const CHUNK = 3200; // 100ms（16kHz・16bit・1ch）
 const jstDate = () =>
   new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
 
-let live = null;
 let date = "";
-let retry = 0;
-let timer = null;
-// 中継から最後に何かが届いた時刻と、この接続で生存通知の返事（ack）が届いたか。
-// 回線が黙って切れた（相手の close が届かない半開きの）接続は、送っても失敗にならず何分も気づけない。
-// 返事が途絶えたら自分で閉じてつなぎ直す（ack を返さない古い Worker では、この判定をしない）。
-let heardAt = 0;
-let acked = false;
-const SILENT_MS = 50_000;
-
-function sendLive(m) {
-  if (live?.readyState !== WebSocket.OPEN) return false;
-  live.send(JSON.stringify(m));
-  return true;
-}
+/** @type {ReturnType<typeof createRelay>} */
+let relay;
+const sendLive = (m) => relay.send(m);
 
 // デイリーで教室のマイクを使っている間だけ meeting-logger を止め、終わったら戻す（2026-12-07 オーナー）。
 const loggerPause =
@@ -208,77 +197,34 @@ function checkSource() {
   );
 }
 
-function connect() {
-  clearTimeout(timer);
-  date = jstDate();
-  const url =
-    ORIGIN.replace(/^https:/, "wss:") + "/api/daily/live?date=" + date;
-  let ws;
-  try {
-    ws = new WebSocket(url, { headers: auth });
-  } catch {
-    return schedule();
-  }
-  live = ws;
-  heardAt = Date.now();
-  acked = false;
-  ws.onmessage = (e) => {
-    heardAt = Date.now();
-    let m;
-    try {
-      m = JSON.parse(String(e.data));
-    } catch {
-      return;
-    }
-    if (m.t === "hello") {
-      retry = 0;
-      log(`connected ${date}`);
-      controller.reconnected();
-      controller.listen(m);
-      checkSource();
-    } else if (m.t === "listen") controller.listen(m);
-    else if (m.t === "ack") acked = true;
-  };
-  ws.onerror = () => {};
-  ws.onclose = (e) => {
-    if (live !== ws) return;
-    live = null;
-    log(`disconnected ${e.code}`);
-    // 中継が切れている間は言葉を届けられない。進行役の画面が切れたときと同じく、待ってから止める。
-    controller.listen({ session: null });
-    // 別の常駐プログラムに置き換えられた（同じ token で 2 つ動いている）ときは、取り合わないよう長く待つ。
-    if (e.reason === "replaced") retry = Math.max(retry, 7);
-    schedule();
-  };
-}
-function schedule() {
-  clearTimeout(timer);
-  // 失敗が続くほど間を空ける（認証の失敗で叩き続けない）。最大 5 分。
-  timer = setTimeout(connect, Math.min(300_000, 2000 * 2 ** retry++));
-}
+relay = createRelay({
+  log,
+  open: () => {
+    date = jstDate();
+    const url =
+      ORIGIN.replace(/^https:/, "wss:") + "/api/daily/live?date=" + date;
+    return new WebSocket(url, { headers: auth });
+  },
+  onHello: (m) => {
+    log(`connected ${date}`);
+    controller.reconnected();
+    controller.listen(m);
+    checkSource();
+  },
+  onMessage: (m) => {
+    if (m.t === "listen") controller.listen(m);
+  },
+  // 中継が切れている間は言葉を届けられない。進行役の画面が切れたときと同じく、待ってから止める。
+  onDown: () => controller.listen({ session: null }),
+});
 
 setInterval(() => {
-  if (live && acked && Date.now() - heardAt > SILENT_MS) {
-    // 中継から返事が来ない: 黙って切れた接続を閉じ、つなぎ直す（聞き取り中なら回は猶予の間に戻る）。
-    const old = live;
-    log("relay silent");
-    old.onclose?.({ code: 4001, reason: "silent" });
-    try {
-      old.close();
-    } catch {
-      /* 閉じている */
-    }
-    return;
-  }
+  relay.watch();
   sendLive({ t: "beat" });
   checkSource();
   // 日付が変わったら、聞き取っていない間に今日の中継へつなぎ直す。
-  if (date !== jstDate() && !controller.session && live) {
-    const old = live;
-    live = null;
-    old.close(1000, "new day");
-    connect();
-  }
+  if (date !== jstDate() && !controller.session && relay.connected)
+    relay.reconnect("new_day");
 }, IDLE_BEAT_MS);
 
 for (const sig of ["SIGTERM", "SIGINT"])
@@ -292,4 +238,4 @@ for (const sig of ["SIGTERM", "SIGINT"])
     );
   });
 
-connect();
+relay.connect();
