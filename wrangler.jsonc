@@ -87,8 +87,8 @@
     // AI（GEMINI_API_KEY）と音声（ELEVENLABS_API_KEY）は secret が置かれたときだけ開く。
     "DAILY_DEFAULT_ORDER": "junhat6,mame77,rion0918,noodle345,k-okamoto213,ni-gihub",
     // 画面（板・バーンダウン・今の Sprint・ベロシティ）の読み元（ADR 032）。"github" か "board"（学校のスクラムの記録）。
-    // Sprint 14 は GitHub のまま。Sprint 15 の最初に "board" へ変える（docs/SCRUM-BOT.md の切り替えの手順）。
-    "SCRUM_SOURCE": "github",
+    // 2026-12-09 に "board" へ切り替えた（オーナー指示）。戻すときはここを "github" にして release する（docs/SCRUM-BOT.md）。
+    "SCRUM_SOURCE": "board",
   },
   // 付箋とリモート MCP を実際の AI クライアントで試す dev（ADR 017）。CI・release は deploy しない。
   // 人が `wrangler deploy --env dev` するときだけ使う。本番の値・URL・secret はここへ写さない。
