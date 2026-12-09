@@ -17,6 +17,7 @@
   --status-yellow: #9a6700;
   --status-gray: #57606a;
   --status-red: #cf222e;
+  --status-orange: #bc4c00;
   font-family:
     system-ui,
     -apple-system,
@@ -46,6 +47,7 @@
   --status-green: #7ee787;
   --status-yellow: #e3b341;
   --status-gray: #b7bfcc;
+  --status-orange: #ffa657;
 }
 * {
   box-sizing: border-box;
@@ -223,6 +225,11 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* マイクの状態は進行役が目の端で見るもの。進行役の文字より後に縮める（2026-12-09）。 */
+.head-actions > .voice-state {
+  flex-shrink: 0;
+  max-width: 24em;
+}
 .live-state > span {
   min-width: 0;
   overflow: hidden;
@@ -242,11 +249,48 @@ kbd {
   color: var(--status-red);
   font-size: 14px;
   font-weight: 600;
+  padding: 4px 10px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+}
+/* マイクの状態を色と枠で分ける（2026-12-09）。準備中は灰の点線、つなぎ直し中は橙、切れた・返事が無いは error の面。 */
+.voice-state[data-tone="prep"] {
+  color: var(--muted);
+  border-style: dashed;
+}
+.voice-state[data-tone="retry"] {
+  color: var(--status-orange);
+  border-style: dashed;
+}
+.voice-state[data-tone="lost"] {
+  border-color: var(--error);
+  background: var(--error-surface);
+  color: var(--error);
+}
+/* 言葉が届くたびに一度だけ面を光らせる（マイクが音を拾えていると分かる）。 */
+.voice-state.heard {
+  animation: heard-pulse 0.6s ease-out;
+}
+@keyframes heard-pulse {
+  from {
+    background: color-mix(in srgb, var(--status-red) 18%, transparent);
+  }
+  to {
+    background: transparent;
+  }
 }
 /* 音声入力に使うマイク（この PC / 教室のマイク、#266）。教室のマイクの接続は選択肢の文字で出す */
 .mic-source {
   max-width: 17em;
   font-size: 14px;
+}
+/* 教室のマイクを選んでいるときは、つながっていれば緑の帯、つながっていなければ error の枠（押す前に分かる）。 */
+.mic-source[data-choice="classroom"][data-mic="on"] {
+  box-shadow: inset 4px 0 0 var(--status-green);
+}
+.mic-source[data-choice="classroom"][data-mic="off"] {
+  border: 1px solid var(--error);
+  color: var(--error);
 }
 /* 同じ日の画面どうしの中継: だれの画面に合わせているか */
 .live-state {

@@ -22,7 +22,7 @@ node scripts/access-admin.mjs classroom-mic          # token・ポリシー・Wo
 node scripts/access-admin.mjs classroom-mic-install junhat6@fedora \
   alsa_input.usb-EMEET_EMEET_OfficeCore_M1A_131409988-00.mono-fallback
 ssh junhat6@fedora 'mkdir -p ~/.local/share/ideaboost-classroom-mic ~/.config/systemd/user'
-scp agents/classroom-mic/{classroom-mic.mjs,controller.mjs,pause-logger.mjs} junhat6@fedora:.local/share/ideaboost-classroom-mic/
+scp agents/classroom-mic/{classroom-mic.mjs,controller.mjs,pause-logger.mjs,level.mjs} junhat6@fedora:.local/share/ideaboost-classroom-mic/
 scp agents/classroom-mic/ideaboost-classroom-mic.service junhat6@fedora:.config/systemd/user/
 ssh junhat6@fedora 'systemctl --user daemon-reload && systemctl --user enable --now ideaboost-classroom-mic'
 ```
@@ -30,3 +30,21 @@ ssh junhat6@fedora 'systemctl --user daemon-reload && systemctl --user enable --
 - 状態: `ssh junhat6@fedora 'systemctl --user status ideaboost-classroom-mic; journalctl --user -u ideaboost-classroom-mic -n 20'`
 - 止める: `systemctl --user disable --now ideaboost-classroom-mic`
 - source の名前は `pactl list short sources` で見る。マイクをつなぎ替えたら `classroom-mic-install` で直して再起動する。
+
+## つなぎ方と、常駐が戻るかの確かめ方（2026-12-09）
+
+- mini からは Tailscale で `ssh fedora-raw`（mini の `~/.ssh/config` の名前。教室の PC の Tailscale の IP へ直接）。
+  届かないときは mini で `tailscale status | grep fedora` を見る。`offline, last seen …` なら教室の PC が眠っているか、
+  tailscaled が止まっている（ssh の設定の問題ではない）。
+- 状態をまとめて読む（何も変えない・sudo なし・秘密と言葉は出さない）:
+  `ssh fedora-raw 'bash -s' < agents/classroom-mic/check.sh`
+  - 「再起動・ログアウトの後に戻るか」: `linger: yes`、`tailscaled: enabled=enabled`、`sshd: enabled=enabled`、
+    `ideaboost-classroom-mic: enabled=enabled active=active` がそろえば、再起動・ログアウトの後も人手なしで戻る。
+    `sleep(AC)` が `'suspend'` なら放っておくと眠り、Tailscale から見えなくなる。
+  - 置いてある版: `sha256sum` を手元の `agents/classroom-mic/*.mjs` と比べる。同じなら置き直さない（二重に置かない）。
+- 音の大きさ（雑音の床と、離れた席の声の差）を見る。音は保存しない:
+  `ssh fedora-raw 'cd ~/.local/share/ideaboost-classroom-mic && parec --raw --format=s16le --rate=16000 --channels=1 --device="$(grep ^MIC_SOURCE= ~/.config/ideaboost-classroom-mic/env | cut -d= -f2-)" | node level.mjs 30'`
+  （常駐と同じ読み方の別のストリームで、ほかの処理の設定は変えない。試すときは人のいない時間に、録音済みの試験用の音声を鳴らす。実際の発言を試験に使わない）
+- 教室の PC で一度だけ人が行うこと（sudo が要る。agent はしない）:
+  `sudo systemctl enable --now tailscaled sshd && sudo loginctl enable-linger "$USER"`
+  眠らせないなら、GNOME の設定 →「電源」→「自動サスペンド」を「オフ」（電源につないでいるとき）。

@@ -1899,6 +1899,8 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
     "教室のマイク（待機中）",
   );
   await expect(mic).toHaveValue("classroom");
+  // 押す前から、教室のマイクがつながっているかを選択の色で分ける。
+  await expect(mic).toHaveAttribute("data-mic", "on");
   await page.locator('#phases [data-phase="alice"]').click();
   await page.getByRole("button", { name: "音声入力" }).click();
   await expect(page.locator("#live-state")).toContainText("この画面が進行役");
@@ -1908,10 +1910,16 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
   const session = room.last("listen")!.session as string;
   expect(room.last("listen")!.terms).toContain("Alice");
   await expect(mic).toBeHidden();
+  // 返事が来るまでは「準備中」の形（聞き取り中と見分ける。言葉はまだ届かない）。
+  await expect(page.locator("#voice-state")).toHaveAttribute(
+    "data-tone",
+    "prep",
+  );
   room.say({ t: "mic-state", state: "listening", session });
   await expect(page.locator("#voice-state")).toHaveText(
     "● 教室のマイクで聞き取り中",
   );
+  await expect(page.locator("#voice-state")).toHaveAttribute("data-tone", "on");
 
   // 教室のマイクで聞こえた言葉は、進行役の画面の今の番に入り、見ている画面にも字幕で流れる。
   room.say({ t: "heard", kind: "partial", text: "昨日は企画書", session });
@@ -1936,6 +1944,10 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
   await expect(page.locator("#voice-state")).toHaveText(
     "● 教室のマイクをつなぎ直しています…",
   );
+  await expect(page.locator("#voice-state")).toHaveAttribute(
+    "data-tone",
+    "retry",
+  );
   await expect(
     page.getByRole("button", { name: "音声入力を止める" }),
   ).toBeVisible();
@@ -1954,6 +1966,10 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
   room.drop();
   await expect(page.locator("#voice-state")).toHaveText(
     "● 教室のマイクが切れています",
+  );
+  await expect(page.locator("#voice-state")).toHaveAttribute(
+    "data-tone",
+    "lost",
   );
   await expect(page.locator("#toast")).toContainText(
     "教室のマイクとの接続が切れました。戻れば続きから聞き取ります。",
