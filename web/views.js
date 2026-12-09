@@ -241,7 +241,7 @@
       const rate = elapsed.done ? (total - left) / elapsed.done : null;
       const after = rate === null ? null : Math.max(0, left - rate * restDays);
       say =
-        h[0] === "ok" || after === 0
+        after === 0
           ? `このままなら終わります。残り ${f1(left)}h、あと ${restDays} 日。`
           : after === null
             ? `残り ${f1(left)}h、あと ${restDays} 日。`
@@ -648,8 +648,11 @@
       .filter(([x], i, a) => i === 0 || x > 0 || a.length === 1)
       .sort((a, b) => a[0] - b[0]);
     const [lx, lv] = act.at(-1);
-    const rate = lx > 0 ? (act[0][1] - lv) / lx : null;
-    const end = rate === null ? null : Math.max(0, lv - rate * (N - lx));
+    // 見込みは「今」の 1 文と同じ速さ（終わった学校日あたりに減った時間）で、残りの学校日へ延ばす。
+    const doneDays = el.done;
+    const rate = doneDays > 0 ? (act[0][1] - lv) / doneDays : null;
+    const end =
+      rate === null ? null : Math.max(0, lv - rate * Math.max(0, N - doneDays));
     const top = Math.max(T, ...act.map(([, v]) => v));
     const Wd = 760,
       H = 280,
