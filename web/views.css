@@ -1,0 +1,431 @@
+/* 上のタブと、ながれ以外の画面（2026-12-09、オーナー承認の見本）。色は styles.css の token を使う。 */
+:root {
+  --view-bar: 48px;
+  --g-hack: #7a4fd0;
+  --g-app: #1d5fd6;
+  --g-out: #0e7c86;
+  --g-team: #8a6a00;
+  --g-none: #7d8da8;
+  --vw-good: #18794e;
+  --vw-good-soft: #e3f4ea;
+  --vw-warn: #b25c00;
+  --vw-warn-soft: #fdf0dc;
+  --vw-bad: #c2303a;
+  --vw-bad-soft: #fde8ea;
+}
+:root[data-theme="dark"] {
+  --g-hack: #b69cff;
+  --g-app: #8aa9ff;
+  --g-out: #5cc8d0;
+  --g-team: #e0c060;
+  --g-none: #8394b0;
+  --vw-good: #6fd39a;
+  --vw-good-soft: #1d3a2b;
+  --vw-warn: #f0a750;
+  --vw-warn-soft: #3d2c15;
+  --vw-bad: #ff8b93;
+  --vw-bad-soft: #43222a;
+}
+[data-genre="hack"] {
+  --kc: var(--g-hack);
+}
+[data-genre="app"] {
+  --kc: var(--g-app);
+}
+[data-genre="out"] {
+  --kc: var(--g-out);
+}
+[data-genre="team"] {
+  --kc: var(--g-team);
+}
+[data-genre="none"] {
+  --kc: var(--g-none);
+}
+
+.view-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--view-bar);
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.view-brand {
+  font-weight: 800;
+  font-size: 15px;
+  white-space: nowrap;
+}
+.view-brand small {
+  font-weight: 500;
+  color: var(--muted);
+  font-size: 12px;
+  margin-left: 6px;
+}
+.view-tabs {
+  display: flex;
+  gap: 2px;
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 3px;
+  flex: none;
+}
+.view-tabs button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+  padding: 5px 14px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.view-tabs button:hover {
+  background: transparent;
+  color: var(--ink);
+}
+.view-tabs button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px #0000002a;
+}
+.view-filters {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex: none;
+}
+.vw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 700;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 10px;
+  white-space: nowrap;
+}
+.vw-chip[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--surface);
+  border-color: var(--ink);
+}
+.vw-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 4px;
+}
+.vw-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--kc, var(--g-none));
+  flex: none;
+}
+
+/*
+ * ながれ（今までの板）は寸法を変えない（6 PBI・4 件/セルの読みやすさを守る）。上の帯は出さず、タブとジャンルは
+ * views.js が操作パネルの 2 段目（#view-dock）へ移す。パネルを開くと（上端に寄せる・「操作」）出る。
+ * ほかの画面の間は板を隠す（大きさは保つ）。
+ */
+body.has-view-bar[data-view="flow"] .view-bar {
+  display: none;
+}
+.view-dock {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.view-dock:empty {
+  display: none;
+}
+/* パネルの 2 段目は 16px の行なので、高さを増やさない小さな形にする（パネル 64px 以下は回帰試験）。 */
+.view-dock .view-tabs {
+  padding: 1px;
+  border-radius: 6px;
+}
+.view-dock :is(.view-tabs button, .vw-chip) {
+  font-size: 11px;
+  line-height: 14px;
+  padding: 0 8px;
+  border-radius: 5px;
+}
+.view-dock .view-filters {
+  margin-left: 0;
+}
+.view-dock .vw-dot {
+  width: 8px;
+  height: 8px;
+}
+/* 人の絞り込みは同じパネルの「担当者」で選べるので、ここではジャンルだけ。 */
+.view-dock :is([data-person], .vw-sep) {
+  display: none;
+}
+body.has-view-bar:not([data-view="flow"])
+  :is(
+    main,
+    .chrome,
+    .operations,
+    .connection,
+    .burndown-open,
+    .daily-timer,
+    #save-problems
+  ) {
+  visibility: hidden;
+}
+
+.view-screen {
+  position: fixed;
+  inset: var(--view-bar) 0 0 0;
+  z-index: 15;
+  overflow: auto;
+  background: var(--canvas);
+  color: var(--ink);
+  padding: 18px 20px 28px;
+  font-size: 14px;
+  line-height: 1.6;
+  outline: none;
+}
+.view-screen h2 {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+.vw-cols {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+  min-width: 0;
+}
+.vw-c21 {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  max-width: 1680px;
+  margin: 0 auto;
+}
+.vw-panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  min-width: 0;
+}
+.vw-num {
+  font-variant-numeric: tabular-nums;
+}
+.vw-quiet {
+  margin: 0;
+  color: var(--muted);
+}
+.vw-text {
+  margin: 0;
+}
+.vw-goal {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  white-space: pre-line;
+}
+
+/* 今 */
+.vw-head-line {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.vw-sub {
+  color: var(--muted);
+  font-size: 13px;
+}
+.vw-health {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+  font-size: 15px;
+  border-radius: 999px;
+  padding: 4px 14px;
+}
+.vw-health::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.vw-health.ok {
+  background: var(--vw-good-soft);
+  color: var(--vw-good);
+}
+.vw-health.risk {
+  background: var(--vw-warn-soft);
+  color: var(--vw-warn);
+}
+.vw-health.off {
+  background: var(--vw-bad-soft);
+  color: var(--vw-bad);
+}
+.vw-days {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+.vw-days i {
+  flex: 1;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--line);
+}
+.vw-days i.d {
+  background: var(--accent);
+}
+.vw-days i.t {
+  background: var(--accent);
+  opacity: 0.45;
+}
+.vw-say {
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.45;
+  margin: 10px 0 4px;
+  text-wrap: balance;
+}
+.vw-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.vw-kpi {
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+.vw-kpi b {
+  display: block;
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.vw-kpi span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.vw-area {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) 90px;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 0;
+}
+.vw-area b {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.vw-area .vw-num {
+  text-align: right;
+}
+.vw-track {
+  height: 12px;
+  border-radius: 6px;
+  background: var(--soft);
+  overflow: hidden;
+  display: flex;
+}
+.vw-track i {
+  display: block;
+  height: 100%;
+  background: var(--kc, var(--accent));
+}
+.vw-track i.w {
+  opacity: 0.35;
+}
+.vw-attn {
+  display: grid;
+  gap: 8px;
+}
+.vw-attn > div {
+  border-left: 4px solid var(--vw-warn);
+  background: var(--vw-warn-soft);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.vw-attn > div.b {
+  border-color: var(--vw-bad);
+  background: var(--vw-bad-soft);
+}
+.vw-attn small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.vw-feed {
+  display: grid;
+  gap: 8px;
+}
+.vw-feed > div {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 8px;
+}
+.vw-feed time {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding-top: 2px;
+}
+.vw-avs {
+  display: inline-flex;
+  vertical-align: middle;
+}
+.vw-av {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 800;
+  background: var(--selected);
+  color: var(--ink);
+  flex: none;
+}
+.vw-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.vw-avs .vw-av + .vw-av {
+  margin-left: -6px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+@media (max-width: 900px) {
+  .vw-c21 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vw-kpis {
+    grid-template-columns: 1fr 1fr;
+  }
+  .view-screen {
+    padding: 12px 16px 24px;
+  }
+}

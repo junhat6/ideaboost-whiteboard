@@ -10,8 +10,31 @@
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=2" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2" />
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="views.css" />
   </head>
   <body>
+    <nav id="view-bar" class="view-bar" aria-label="画面と絞り込み">
+      <div class="view-brand">作業ボード<small id="view-sprint"></small></div>
+      <div
+        id="view-tabs"
+        class="view-tabs"
+        role="tablist"
+        aria-label="画面"
+      ></div>
+      <div
+        id="view-filters"
+        class="view-filters"
+        role="group"
+        aria-label="ジャンルと人で絞る"
+      ></div>
+    </nav>
+    <section
+      id="view-screen"
+      class="view-screen"
+      role="tabpanel"
+      tabindex="-1"
+      hidden
+    ></section>
     <aside
       id="save-problems"
       aria-live="polite"
@@ -203,6 +226,12 @@
             </svg>
           </button>
           <div class="toolbar-context">
+            <div
+              id="view-dock"
+              class="view-dock"
+              aria-label="画面と絞り込み"
+              role="group"
+            ></div>
             <div id="current-sprint" class="current-sprint" hidden>
               <span
                 id="current-sprint-label"
@@ -1694,8 +1723,8 @@
         <h3 id="sprint-retro-heading">跡から 3 行（AI）</h3>
         <p class="sprint-retro-help">
           完了・残り・滞留・途中で抜けたタスクの跡から、効いたこと・効かなかったこと・次に試すことを
-          AI がまとめます。押したときだけ作り、同じ日は作り直しません。名前は AI に渡しません。
-          採るかどうかは「試す」「見送る」で決めます。
+          AI がまとめます。押したときだけ作り、同じ日は作り直しません。名前は AI
+          に渡しません。 採るかどうかは「試す」「見送る」で決めます。
         </p>
         <ol id="sprint-retro-lines" class="sprint-retro-lines"></ol>
         <div class="sprint-retro-actions">
@@ -1798,5 +1827,6 @@
     <script src="pbi-task.js"></script>
     <script src="pbi-create.js"></script>
     <script src="meeting.js"></script>
+    <script src="views.js"></script>
   </body>
 </html>

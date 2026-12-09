@@ -36,6 +36,26 @@ export const SCRUM_STATUSES = [
 ] as const;
 export type ScrumStatus = (typeof SCRUM_STATUSES)[number];
 
+/** PBI のジャンル（画面の絞り込みと予定の段）。bot が PBI ごとに書く。 */
+export const SCRUM_GENRES = ["ハッカソン", "アプリ", "発信", "その他"] as const;
+export type ScrumGenre = (typeof SCRUM_GENRES)[number];
+/** 予定（マスタースケジュール）の段。スプリントの段とジャンルの段。 */
+export const PLAN_LANES = ["スプリント", ...SCRUM_GENRES] as const;
+export type PlanLane = (typeof PLAN_LANES)[number];
+/**
+ * 予定の 1 行。節目（date だけ）か帯（start〜end）。ref は bot が決める外の鍵で、同じ ref は上書きする。
+ * 日付は JST の YYYY-MM-DD。
+ */
+export type PlanEntry = {
+  ref: string;
+  kind: "milestone" | "band";
+  lane: PlanLane;
+  title: string;
+  start: string;
+  end: string | null;
+  updatedAt: number;
+};
+
 export const SCRUM_LIMITS = {
   /** 1 回の呼び出しの操作の数。Sprint 1 つ分（PBI 20・Task 60 程度）を 1 回で書ける幅。 */
   ops: 300,
@@ -47,6 +67,9 @@ export const SCRUM_LIMITS = {
   assignees: 10,
   points: 100,
   estimate: 200,
+  /** 予定（節目・帯）の件数と題の長さ。 */
+  plan: 200,
+  planTitle: 40,
   /** requestId を覚えておく日数と件数。 */
   requestDays: 30,
   requests: 3000,
@@ -82,6 +105,8 @@ export type ScrumItem = {
   points: number | null;
   /** Task の見積もり時間（h）。 */
   estimate: number | null;
+  /** PBI のジャンル（SCRUM_GENRES）。Task と未設定は null。 */
+  genre: ScrumGenre | null;
   assignees: string[];
   state: "open" | "closed";
   reason: CloseReason | null;
@@ -153,6 +178,7 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS events_item ON events (item)`,
   `CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, hash TEXT NOT NULL, at INTEGER NOT NULL, result TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS baselines (sprint INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, snapshot TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS plan (ref TEXT PRIMARY KEY, lane TEXT NOT NULL, title TEXT NOT NULL, start TEXT NOT NULL, end TEXT, updated_at INTEGER NOT NULL)`,
 ];
 
 type Row = Record<string, unknown>;
@@ -172,6 +198,7 @@ function rowItem(r: Row): ScrumItem {
     status: (r.status as ScrumStatus) ?? null,
     points: num(r.points),
     estimate: num(r.estimate),
+    genre: (r.genre as ScrumGenre) ?? null,
     assignees: JSON.parse(String(r.assignees ?? "[]")),
     state: r.state === "closed" ? "closed" : "open",
     reason: (r.reason as CloseReason) ?? null,
@@ -188,6 +215,18 @@ function rowSprint(r: Row): ScrumSprint {
     start: (r.start as string) ?? null,
     review: (r.review as string) ?? null,
     goal: String(r.goal ?? ""),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+function rowPlan(r: Row): PlanEntry {
+  return {
+    ref: String(r.ref),
+    kind: r.end ? "band" : "milestone",
+    lane: r.lane as PlanLane,
+    title: String(r.title),
+    start: String(r.start),
+    end: (r.end as string) ?? null,
     updatedAt: Number(r.updated_at),
   };
 }
@@ -211,6 +250,7 @@ export type ScrumOp =
       body?: string;
       status?: ScrumStatus | null;
       points?: number | null;
+      genre?: ScrumGenre | null;
       assignees?: string[];
       rank?: number | null;
       newRef?: string;
@@ -231,7 +271,17 @@ export type ScrumOp =
   | ({ op: "close"; reason?: CloseReason; revision?: number } & Target)
   | ({ op: "reopen"; revision?: number } & Target)
   | { op: "order"; sprint: number; pbis: (number | string)[] }
-  | { op: "baseline"; sprint: number; replace?: boolean };
+  | { op: "baseline"; sprint: number; replace?: boolean }
+  | {
+      op: "plan";
+      ref: string;
+      lane: PlanLane;
+      title: string;
+      date?: string;
+      start?: string;
+      end?: string;
+    }
+  | { op: "unplan"; ref: string };
 
 const OP_KEYS: Record<string, string[]> = {
   sprint: ["op", "number", "title", "start", "review", "goal"],
@@ -245,6 +295,7 @@ const OP_KEYS: Record<string, string[]> = {
     "body",
     "status",
     "points",
+    "genre",
     "assignees",
     "rank",
     "revision",
@@ -267,6 +318,8 @@ const OP_KEYS: Record<string, string[]> = {
   reopen: ["op", "id", "ref", "revision"],
   order: ["op", "sprint", "pbis"],
   baseline: ["op", "sprint", "replace"],
+  plan: ["op", "ref", "lane", "title", "date", "start", "end"],
+  unplan: ["op", "ref"],
 };
 
 const sprintNumber = (v: unknown) =>
@@ -356,6 +409,12 @@ export function validateOp(raw: unknown, index: number): ScrumOp {
           `points は 0〜${SCRUM_LIMITS.points}（小数 2 桁まで）か null`,
         );
       if (
+        v.genre !== undefined &&
+        v.genre !== null &&
+        !SCRUM_GENRES.includes(v.genre as ScrumGenre)
+      )
+        throw bad("genre は " + SCRUM_GENRES.join("・") + " か null");
+      if (
         v.rank !== undefined &&
         v.rank !== null &&
         !(typeof v.rank === "number" && Number.isFinite(v.rank))
@@ -408,6 +467,26 @@ export function validateOp(raw: unknown, index: number): ScrumOp {
       if (v.replace !== undefined && typeof v.replace !== "boolean")
         throw bad("replace は true / false");
       break;
+    case "plan": {
+      if (v.ref === undefined) throw bad("ref が要る");
+      if (!PLAN_LANES.includes(v.lane as PlanLane))
+        throw bad("lane は " + PLAN_LANES.join("・"));
+      if (!text(v.title, SCRUM_LIMITS.planTitle, 1))
+        throw bad(`title は 1〜${SCRUM_LIMITS.planTitle} 文字`);
+      const day = (k: string) =>
+        typeof v[k] === "string" && realDate(v[k] as string);
+      const milestone =
+        v.date !== undefined && v.start === undefined && v.end === undefined;
+      const band = v.date === undefined && day("start") && day("end");
+      if (milestone ? !day("date") : !band)
+        throw bad("節目は date、帯は start と end（YYYY-MM-DD）");
+      if (band && (v.start as string) > (v.end as string))
+        throw bad("start は end より前");
+      break;
+    }
+    case "unplan":
+      if (v.ref === undefined) throw bad("ref が要る");
+      break;
   }
   return v as ScrumOp;
 }
@@ -454,6 +533,8 @@ export type ScrumSnapshot = {
   pbis: ScrumItem[];
   tasks: ScrumItem[];
   baselines: { sprint: number; at: number }[];
+  /** 予定（マスタースケジュールの節目と帯）。Sprint で絞っても全部返す。 */
+  plan: PlanEntry[];
   /** 最後の履歴の番号。変わっていなければ同じ値。 */
   revision: number;
 };
@@ -476,6 +557,9 @@ export class ScrumStore {
       .map((c) => c.name);
     if (!columns.includes("number"))
       storage.sql.exec(`ALTER TABLE items ADD COLUMN number INTEGER`);
+    // 2026-12-09 に足した PBI のジャンル。
+    if (!columns.includes("genre"))
+      storage.sql.exec(`ALTER TABLE items ADD COLUMN genre TEXT`);
     for (const r of this.q(
       `SELECT id, ref FROM items WHERE number IS NULL ORDER BY id`,
     ))
@@ -558,6 +642,7 @@ export class ScrumStore {
           : sprints.filter((s) => s.number === q.sprint),
       pbis,
       tasks,
+      plan: this.q(`SELECT * FROM plan ORDER BY start, ref`).map(rowPlan),
       baselines: this.q(`SELECT sprint, at FROM baselines ORDER BY sprint`)
         .map((r) => ({ sprint: Number(r.sprint), at: Number(r.at) }))
         .filter((b) => q.sprint === undefined || b.sprint === q.sprint),
@@ -826,6 +911,50 @@ export class ScrumStore {
       });
       return { op: op.op, sprint: op.sprint, changed };
     }
+    if (op.op === "plan") {
+      const old = this.q(`SELECT * FROM plan WHERE ref = ?`, op.ref).map(
+        rowPlan,
+      )[0];
+      const next = {
+        lane: op.lane,
+        title: op.title,
+        start: op.date ?? op.start!,
+        end: op.date !== undefined ? null : op.end!,
+      };
+      const changed = (["lane", "title", "start", "end"] as const).filter(
+        (k) => !old || old[k] !== next[k],
+      );
+      if (!old) {
+        const count = Number(this.q(`SELECT COUNT(*) AS n FROM plan`)[0].n);
+        if (count >= SCRUM_LIMITS.plan)
+          throw new ScrumError("plan_full", index);
+      }
+      if (changed.length) {
+        this.q(
+          `INSERT OR REPLACE INTO plan (ref, lane, title, start, end, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+          op.ref,
+          next.lane,
+          next.title,
+          next.start,
+          next.end,
+          at,
+        );
+        log(null, null, "plan", old ?? null, {
+          ref: op.ref,
+          ...next,
+        });
+      }
+      return { op: op.op, ref: op.ref, created: !old, changed };
+    }
+    if (op.op === "unplan") {
+      const old = this.q(`SELECT * FROM plan WHERE ref = ?`, op.ref).map(
+        rowPlan,
+      )[0];
+      if (!old) throw new ScrumError("plan_not_found", index, op.ref);
+      this.q(`DELETE FROM plan WHERE ref = ?`, op.ref);
+      log(null, null, "plan", old, null);
+      return { op: op.op, ref: op.ref, changed: ["plan"] };
+    }
     if (op.op === "baseline") {
       if (
         !this.q(`SELECT number FROM sprints WHERE number = ?`, op.sprint).length
@@ -976,8 +1105,8 @@ export class ScrumStore {
           ) + 1;
       const status = op.status ?? "未整理";
       const row = this.q(
-        `INSERT INTO items (number, kind, ref, parent, sprint, rank, title, body, status, points, estimate, assignees, state, reason, created_at, updated_at, closed_at, revision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?, NULL, 1) RETURNING *`,
+        `INSERT INTO items (number, kind, ref, parent, sprint, rank, title, body, status, points, estimate, genre, assignees, state, reason, created_at, updated_at, closed_at, revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?, NULL, 1) RETURNING *`,
         this.nextNumber(ref),
         op.op,
         ref,
@@ -989,6 +1118,7 @@ export class ScrumStore {
         status,
         op.op === "pbi" ? (op.points ?? null) : null,
         op.op === "task" ? (op.estimate ?? null) : null,
+        op.op === "pbi" ? (op.genre ?? null) : null,
         JSON.stringify(op.assignees ?? []),
         at,
         at,
@@ -1003,6 +1133,7 @@ export class ScrumStore {
         status: row.status,
         points: row.points,
         estimate: row.estimate,
+        genre: row.genre,
         assignees: row.assignees,
         state: row.state,
         reason: row.reason,
@@ -1027,6 +1158,7 @@ export class ScrumStore {
     if (op.newRef !== undefined) next.ref = op.newRef;
     if (op.op === "pbi") {
       if (op.points !== undefined) next.points = op.points;
+      if (op.genre !== undefined) next.genre = op.genre;
       if (op.rank !== undefined) next.rank = op.rank;
     } else {
       if (op.estimate !== undefined) next.estimate = op.estimate;

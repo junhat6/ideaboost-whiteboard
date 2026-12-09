@@ -777,6 +777,73 @@ export function createHandler({
       scan("commit", c?.commit?.message);
     return refs;
   }
+  /**
+   * 「今」の画面の「昨日からの動き」（2026-12-09）。直近 3 日の PR（作った・マージした）と既定のブランチのコミットを、
+   * チーム全体で読む（GitHub は読むだけ。Issue は読まない）。人を比べる数は返さない。5 分使い回す。
+   */
+  let recentWorkCache = null;
+  async function recentWork(env) {
+    if (recentWorkCache && recentWorkCache.until > now())
+      return recentWorkCache.value;
+    const since = new Date(now() - 3 * 86400_000).toISOString();
+    const data = await gql(
+      env,
+      `query RecentWork($since: GitTimestamp!) { repository(owner:"${OWNER}",name:"${REPO}") { isPrivate pullRequests(states:[OPEN,MERGED],first:40,orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { number title isDraft createdAt mergedAt author { login avatarUrl __typename } } } defaultBranchRef { target { ... on Commit { history(first:100,since:$since) { nodes { committedDate messageHeadline author { user { login } } } } } } } } }`,
+      { since },
+    );
+    if (data?.repository?.isPrivate !== false)
+      throw new ApiError(403, "scope_not_public");
+    const repo = data.repository;
+    if (!Array.isArray(repo.pullRequests?.nodes))
+      throw new ApiError(502, "recent_work_unavailable");
+    const after = Date.parse(since);
+    const recent = (v) =>
+      typeof v === "string" &&
+      Number.isFinite(Date.parse(v)) &&
+      Date.parse(v) >= after;
+    const login = (a) =>
+      typeof a?.login === "string" && /^[A-Za-z0-9-]{1,39}$/.test(a.login)
+        ? a.login
+        : null;
+    const prs = repo.pullRequests.nodes
+      .filter(
+        (p) =>
+          p &&
+          Number.isSafeInteger(p.number) &&
+          typeof p.title === "string" &&
+          p.author?.__typename !== "Bot" &&
+          (recent(p.createdAt) || recent(p.mergedAt)),
+      )
+      .map((p) => ({
+        number: p.number,
+        title: p.title.slice(0, 200),
+        url: `https://github.com/${OWNER}/${REPO}/pull/${p.number}`,
+        author: login(p.author),
+        avatarUrl:
+          typeof p.author?.avatarUrl === "string" ? p.author.avatarUrl : null,
+        draft: p.isDraft === true,
+        createdAt: recent(p.createdAt) ? p.createdAt : null,
+        mergedAt: recent(p.mergedAt) ? p.mergedAt : null,
+      }));
+    const nodes = repo.defaultBranchRef?.target?.history?.nodes;
+    const commits = (Array.isArray(nodes) ? nodes : [])
+      .filter((c) => recent(c?.committedDate))
+      .map((c) => ({
+        at: c.committedDate,
+        title: String(c.messageHeadline ?? "").slice(0, 200),
+        author: login(c.author?.user),
+      }));
+    await assertPublic(env);
+    const value = {
+      ok: true,
+      since,
+      prs,
+      commits,
+      fetchedAt: new Date(now()).toISOString(),
+    };
+    recentWorkCache = { value, until: now() + 5 * 60_000 };
+    return value;
+  }
   async function openWork(env) {
     if (openWorkCache && openWorkCache.until > now())
       return openWorkCache.value;
@@ -3076,6 +3143,12 @@ export function createHandler({
           throw new ApiError(409, "scrum_board_read_only");
       }
       if (!configured) throw new ApiError(503, "github_not_configured");
+      if (url.pathname === "/api/recent-work") {
+        if (request.method !== "GET")
+          throw new ApiError(405, "method_not_allowed");
+        if (url.search) throw new ApiError(400, "invalid_query");
+        return reply(await recentWork(env));
+      }
       if (url.pathname === "/api/open-work") {
         if (request.method !== "GET")
           throw new ApiError(405, "method_not_allowed");

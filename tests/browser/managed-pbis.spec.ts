@@ -136,7 +136,7 @@ async function prepare(page: Page, count = 12, legacy = managed(count)) {
       json: { error: "unexpected_fixture_read" },
     });
   });
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator("#board")).toHaveAttribute("aria-busy", "false");
   await expect(page.locator("#fit-mode-trigger")).toBeAttached();
   await expect

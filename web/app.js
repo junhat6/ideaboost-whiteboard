@@ -409,7 +409,11 @@ function selectedIds() {
 }
 function selectedLanes() {
   const ids = new Set(selectedIds());
-  return state.lanes.filter((l) => ids.has(l.id));
+  // 上のタブのジャンルの絞り込み（2026-12-09）。どの画面でも同じ絞り方を続けるため、板の行もここで絞る。
+  const genre = globalThis.BoardViews?.genre?.() || null;
+  return state.lanes.filter(
+    (l) => ids.has(l.id) && (!genre || (l.genre ?? null) === genre),
+  );
 }
 function displayLayout() {
   const key = displayScope();
@@ -1551,6 +1555,7 @@ function loadSprintCalendar() {
     .then((loaded) => {
       sprintCalendar = loaded;
       paintSprintBars();
+      window.BoardViews?.boardChanged?.();
     });
   return sprintCalendarLoading;
 }
@@ -3800,6 +3805,8 @@ function render() {
   if (estimateEditor) queueMicrotask(placeEstimateEditor);
   // 付箋の棚が PBI の題を引き直せるよう知らせる（棚は題が変わったときだけ描き直す）。
   queueMicrotask(() => window.TeamNotes?.boardChanged?.());
+  // 上のタブの画面（今・PBI など）も同じ記録から描き直す。
+  queueMicrotask(() => window.BoardViews?.boardChanged?.());
   if (dragged) clearDrag();
   syncUnestimatedToggle();
   renderTypeLegend();
@@ -11779,6 +11786,23 @@ document
   .forEach((b) => (b.onclick = () => b.closest("dialog").close()));
 window.Whiteboard = {
   statusColumn,
+  canceledLane,
+  avatarNode,
+  /** 今の Sprint の何日目か（学校日）。分からなければ null。 */
+  sprintElapsed: () => sprintElapsed(),
+  /** 今の Sprint（/api/current-sprint の currentSprint）。分からなければ null。 */
+  currentSprint() {
+    const data =
+      currentSprintAdapter === adapter &&
+      currentSprintKey === currentSprintContext()
+        ? currentSprintResult
+        : null;
+    return data?.status === "current" ? clone(data.currentSprint) : null;
+  },
+  /** 上のタブの絞り込み（ジャンル）が変わったときに板を描き直す。 */
+  render: () => render(),
+  /** 板と同じ「今見ている PBI」（共有の表示と絞り込みの後）。 */
+  displayedLaneIds: () => selectedLanes().map((l) => l.id),
   goal,
   goalSections,
   getSnapshot: () => clone(state),

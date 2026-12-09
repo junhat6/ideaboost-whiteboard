@@ -315,7 +315,7 @@ test("unconfigured connection never displays a sample board", async ({
   await page.route("**/api/health", (r) =>
     r.fulfill({ json: { configured: false } }),
   );
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator("#empty")).toContainText("接続できません");
   await page.setViewportSize({ width: 1920, height: 1070 });
   await expect(page.locator("#empty")).toContainText("接続できません");
@@ -539,7 +539,7 @@ test("first load has six-row skeleton, honest slow state, reduced motion and no 
     await gate;
     await r.fulfill({ json: snapshot() });
   });
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator(".skeleton-row")).toHaveCount(6);
   await expect(page.locator("#board")).toHaveAttribute("aria-busy", "true");
   await expect(page.locator("#empty")).toContainText("GitHubから読み込み中");
@@ -570,7 +570,7 @@ test("initial failure survives resize and retries into distinct empty data state
   await page.route("**/api/board", (r) =>
     r.fulfill({ status: 502, json: { error: "github_request_failed" } }),
   );
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator("#empty")).toContainText("502");
   await expect(page.locator("#retry-load")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("resize")));
@@ -614,7 +614,7 @@ test("hanging initial read reaches timeout reason and can retry without a reload
     r.fulfill({ json: { configured: true } }),
   );
   await page.route("**/api/board", () => {});
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator("#empty")).toContainText(
     "制限時間内に届きませんでした",
   );
@@ -787,7 +787,7 @@ test("online recovers initial failure and later offline updates without reload o
         : { json: board },
     );
   });
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator("#retry-load")).toBeVisible();
   fail = false;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
@@ -904,7 +904,7 @@ test("shared snapshot paints actual cards then refreshes immediately, with age a
     fresh.tasks[0].body = "最新の正本本文";
     return route.fulfill({ json: fresh });
   });
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator(".task")).toHaveCount(102);
   await expect(page.locator("#connection")).toBeHidden();
   await expect.poll(() => freshReads).toBe(1);
@@ -932,7 +932,7 @@ test("cached view remains editable on failed refresh and clears on known private
       });
     return route.fulfill({ status: 403, json: { error: fail } });
   });
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator("#sync-warning")).toBeVisible();
   await page.locator(".task-title").first().click();
   await expect(page.locator("#detail-fields")).toBeEnabled();

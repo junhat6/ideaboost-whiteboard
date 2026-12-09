@@ -59,7 +59,7 @@ test("共有が無ければ今の Sprint の PBI 全件を出し、選び直す�
   page,
 }) => {
   const { shared } = await ready(page, null);
-  await page.goto("/");
+  await page.reload();
   await expect(page.locator(".pbi-title")).toHaveCount(4);
   expect(
     await page
@@ -102,7 +102,7 @@ test("今の Sprint の共有は全員に同じに出て、前の Sprint の共�
     sprint: 1,
     revision: "00000000-0000-0000-0000-000000000001",
   });
-  await page.goto("/");
+  await page.reload();
   await expect(page.locator(".pbi-title")).toHaveCount(4);
   const shared = await ready(page, {
     mode: "manual",

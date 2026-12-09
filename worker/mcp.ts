@@ -39,7 +39,13 @@ import { validReviewField } from "./review-notes";
 import { GOAL_HEADINGS, goalCheckItems } from "../web/goal-checks.js";
 import { averageVelocity } from "../web/estimate-input.js";
 import type { ScrumBackend } from "./scrum-api";
-import { SCRUM_LIMITS, SCRUM_STATUSES, sprintSummary } from "./scrum-store";
+import {
+  PLAN_LANES,
+  SCRUM_GENRES,
+  SCRUM_LIMITS,
+  SCRUM_STATUSES,
+  sprintSummary,
+} from "./scrum-store";
 
 export interface McpEnv {
   /**
@@ -1733,6 +1739,7 @@ function server(env: McpEnv) {
             pbis: snap.pbis.map(strip),
             tasks: snap.tasks.map(strip),
             baselines: snap.baselines,
+            plan: snap.plan,
             revision: snap.revision,
             summary: snap.sprints.map((s) => sprintSummary(snap, s.number)),
           },
@@ -1748,10 +1755,15 @@ function server(env: McpEnv) {
       title: "学校のスクラムの記録を書く",
       description:
         "学校のスクラムの記録に、ops の操作を順に、全部か何もしないかで書く（bot の POST /bot/scrum と同じ）。" +
-        "op は sprint（number・title・start・review・goal で Sprint を立てる / 直す）・pbi（id か ref で探し、無ければ作る。sprint・title・status・points・assignees・rank）・" +
+        "op は sprint（number・title・start・review・goal で Sprint を立てる / 直す）・pbi（id か ref で探し、無ければ作る。sprint・title・status・points・genre・assignees・rank）・" +
         "task（pbi に親の PBI の id か ref。title・status・estimate・assignees）・close（reason は completed か not_planned）・reopen・" +
-        "order（sprint と pbis の並び）・baseline（Sprint の最初の重みを残す）。status は " +
+        "order（sprint と pbis の並び）・baseline（Sprint の最初の重みを残す）・" +
+        "plan（予定の画面の節目か帯。ref・lane・title と、節目は date、帯は start と end。同じ ref は上書き）・unplan（ref の予定を消す）。status は " +
         SCRUM_STATUSES.join("・") +
+        "。genre は " +
+        SCRUM_GENRES.join("・") +
+        "。plan の lane は " +
+        PLAN_LANES.join("・") +
         "。read に true か {sprint} を付けると、書いた後の記録も返す。GitHub へは書かない。 " +
         REQUEST_ID_NOTICE +
         " " +
@@ -1769,6 +1781,8 @@ function server(env: McpEnv) {
                 "reopen",
                 "order",
                 "baseline",
+                "plan",
+                "unplan",
               ]),
             }),
           )
