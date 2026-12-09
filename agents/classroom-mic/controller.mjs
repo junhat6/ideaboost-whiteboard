@@ -17,6 +17,7 @@ const BUFFER_CHUNKS = 50;
 const BEAT_MS = 10_000;
 /** つなぎ直しても直らない失敗（その回は止める）。 */
 const FATAL = new Set([
+  "mic_missing",
   "voice_daily_limit",
   "voice_not_configured",
   "device_not_allowed",
@@ -44,6 +45,9 @@ export function createController(deps) {
    */
   let cur = null;
   const done = new Set(); // 止まった回（時間切れ・失敗）。同じ回を自動でやり直さない。
+  // 読むはずのマイク（MIC_SOURCE）が教室の PC から見えない（USB が抜けている）。2026-12-09 に実機で起きた。
+  // 待機中から進行役の画面へ伝え、押す前に分かるようにする。見えないまま始まった回は、音声の一時トークンを使わずに止める。
+  let missing = false;
 
   function report(state, session, error) {
     deps.sendLive({
@@ -207,6 +211,12 @@ export function createController(deps) {
 
   function start(session, terms) {
     stop("idle");
+    if (missing) {
+      done.add(session);
+      log("stopped error mic_missing");
+      report("error", session, "mic_missing");
+      return;
+    }
     const c = {
       session,
       terms,
@@ -254,9 +264,19 @@ export function createController(deps) {
     },
     /** 中継につなぎ直したとき。聞き取り中・つなぎ直し中なら、その状態を伝え直す。 */
     reconnected() {
-      if (!cur) return;
+      if (!cur) {
+        if (missing) report("idle", null, "mic_missing");
+        return;
+      }
       if (cur.open && cur.capture) report("listening", cur.session);
       else if (cur.failures) report("reconnecting", cur.session);
+    },
+    /** 読むマイクが見えるか（待機中に定期的に確かめた結果）。変わったときだけ伝える（回の間は回の状態を優先）。 */
+    present(ok) {
+      if (missing === !ok) return;
+      missing = !ok;
+      log(missing ? "mic missing" : "mic present");
+      if (!cur) report("idle", null, missing ? "mic_missing" : undefined);
     },
     stop,
     get session() {
