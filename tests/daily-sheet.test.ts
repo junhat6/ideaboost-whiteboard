@@ -315,18 +315,27 @@ test("頼みの行: 管理簿の氏名が無い人は落とし、形の違う行
     ],
     skipped: 1,
   });
-  assert.equal(
+  assert.deepEqual(
     parseSheetRows([{ login: "alice", absent: false, name: "x" }], named),
-    null,
+    { error: "sheet_rows_invalid" },
   );
-  assert.equal(
+  // 長すぎる欄は誰の欄かを返す（画面がその人の名前で知らせる）。欠席の人の文は入れないので問わない。
+  assert.deepEqual(
     parseSheetRows(
-      [{ login: "alice", absent: false, today: "あ".repeat(401) }],
+      [{ login: "alice", absent: false, today: "あ".repeat(1001) }],
       named,
     ),
-    null,
+    { error: "sheet_cell_too_long", login: "alice" },
   );
-  assert.equal(parseSheetRows([], named), null);
+  assert.equal(
+    "rows" in
+      parseSheetRows(
+        [{ login: "alice", absent: true, today: "あ".repeat(1001) }],
+        named,
+      ),
+    true,
+  );
+  assert.deepEqual(parseSheetRows([], named), { error: "sheet_rows_invalid" });
 });
 
 const SECRET = "r".repeat(40);
@@ -460,4 +469,59 @@ test("中継の口と頼みの経路: 認証の前は中継の口だけ。公開
   );
   assert.equal(r.status, 403);
   assert.deepEqual(calls, ["claim"]);
+});
+
+// 2026-12-09 の本番の失敗（invalid_request）の再現。ログイン済みのメンバーの POST が、記録の DO の手前で本文を
+// 読めずに断られていた。12/9 と同じ形（6 人・全員記入済み・1 人は長い記入）の頼みが、Worker を通って DO に届くこと。
+test("頼みの経路: ログイン済みのメンバーが押した 6 人分の頼みは、Worker を通って DO に置かれる", async () => {
+  const members = ["m1", "m2", "m3", "m4", "m5", "m6"];
+  const q = new DailySheetQueue(memory());
+  const stub = {
+    sheetEnqueue: (r: string, d: string, rows: never, by: string) =>
+      q.enqueue(r, d, rows, by),
+    sheetStatus: (s: { id?: string; date?: string }) => q.status(s),
+  };
+  const env = {
+    APP_ORIGIN: "https://board.example",
+    DAILY_SHEET_RELAY_SECRET: SECRET,
+    // 架空の氏名。
+    DAILY_SHEET_MEMBERS: JSON.stringify(
+      members.map((login, i) => ({ login, name: `試験${i + 1}` })),
+    ),
+    MEMBER_DIRECTORY: JSON.stringify(
+      Object.fromEntries(members.map((l) => [l, "1"])),
+    ),
+    DAILY_DEFAULT_ORDER: members.join(","),
+    DAILY: { getByName: () => stub },
+  } as never;
+  const w = createWorker(async () => ({ id: "m1", email: "" }) as never);
+  const today = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+  const rows = members.map((login, i) => ({
+    login,
+    absent: false,
+    yesterday: "・架空の作業\n・架空のレビュー",
+    today: i === 5 ? "架空の長い予定、".repeat(20) : "架空の予定",
+    blockers: i === 2 ? "架空の困りごと" : "",
+  }));
+  const res = await w.fetch(
+    new Request("https://board.example/api/daily/sheet", {
+      method: "POST",
+      headers: {
+        Origin: "https://board.example",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        requestId: "r" + "a".repeat(40),
+        date: today,
+        rows,
+      }),
+    }),
+    env,
+  );
+  const body = (await res.json()) as { ok: boolean; job?: { state: string } };
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.equal(body.job?.state, "pending");
+  const claimed = await q.claim();
+  assert.equal(claimed?.rows.length, 6);
+  assert.equal(claimed?.rows[0].yesterday, "架空の作業、架空のレビュー");
 });

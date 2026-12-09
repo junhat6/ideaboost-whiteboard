@@ -18,6 +18,7 @@ import {
   type SheetResult,
   type SheetRowInput,
 } from "./daily-sheet";
+import { ScrumStore, type ScrumSql } from "./scrum-store";
 import { parseSchoolCalendar } from "../web/daily-school-days.js";
 import type { Env } from "./index";
 export { default } from "./index";
@@ -301,5 +302,34 @@ export class WorkTraceCoordinator extends DurableObject<Env> {
   }
   setVerdict(milestone: number, day: string, index: number, verdict: Verdict) {
     return this.store.setVerdict(milestone, day, index, verdict);
+  }
+}
+/**
+ * 学校のスクラムの記録（ADR 032）。全体で 1 つ。SQLite に Sprint・PBI・Task・重み・Status と変更の履歴を持つ。
+ * GitHub には書かない。Worker の内部から RPC でだけ呼ぶ（/bot/scrum・/api/scrum・/mcp）。
+ */
+export class ScrumCoordinator extends DurableObject<Env> {
+  private store: ScrumStore;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.store = new ScrumStore({
+      sql: ctx.storage.sql as unknown as ScrumSql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+    });
+  }
+  read(q: { sprint?: number; body?: boolean } = {}) {
+    return this.store.read(q);
+  }
+  apply(actor: string, requestId: unknown, ops: unknown) {
+    return this.store.apply(actor, requestId, ops);
+  }
+  history(q: { since?: number; limit?: number } = {}) {
+    return this.store.history(q);
+  }
+  flow(sprint: number) {
+    return this.store.flow(sprint);
+  }
+  baseline(sprint: number) {
+    return this.store.baseline(sprint);
   }
 }

@@ -1,4 +1,16 @@
 import {
+  readScrum,
+  scrumBoard,
+  scrumBurndown,
+  scrumCurrentSprint,
+  scrumSource,
+  scrumVelocity,
+  scrumScope,
+  scrumMilestones,
+  scrumAssignees,
+  scrumStoryPoints,
+} from "./scrum-source.mjs";
+import {
   HOURS_META,
   HOURS_VALUE,
   hoursContract,
@@ -2913,6 +2925,96 @@ export function createHandler({
           accessMode:
             env.AUTH_MODE === "public-temporary" ? "public-temporary" : "team",
         });
+      // 読み元の切り替え（ADR 032）。"board" のときは、板・バーンダウン・今の Sprint・ベロシティを学校のスクラムの記録から
+      // 読み、Issue へ書く経路を閉じる（記録が正本なので、GitHub の Issue を板から直させない）。既定は GitHub。
+      if (scrumSource(env) === "board") {
+        const scrum = async () => {
+          try {
+            return await readScrum(env);
+          } catch {
+            throw new ApiError(503, "scrum_unavailable");
+          }
+        };
+        if (url.pathname === "/api/board" && request.method === "GET") {
+          if (
+            [...url.searchParams.keys()].some(
+              (k) => k !== "milestone" && k !== "closed",
+            ) ||
+            url.searchParams.getAll("milestone").length > 1 ||
+            url.searchParams.getAll("closed").length > 1 ||
+            (url.searchParams.has("closed") &&
+              url.searchParams.get("closed") !== "recent")
+          )
+            throw new ApiError(400, "invalid_query");
+          const value = url.searchParams.get("milestone");
+          if (value !== null && !/^[1-9]\d{0,8}$/.test(value))
+            throw new ApiError(400, "invalid_milestone");
+          return reply(
+            scrumBoard(await scrum(), env, {
+              milestone: value === null ? null : Number(value),
+              recentClosed: url.searchParams.get("closed") === "recent",
+              now: now(),
+            }),
+          );
+        }
+        if (url.pathname === "/api/burndown" && request.method === "GET")
+          return reply(
+            scrumBurndown(await scrum(), env, {
+              now: now(),
+              comments: url.searchParams.get("comments") === "1",
+            }),
+          );
+        if (url.pathname === "/api/current-sprint") {
+          if (request.method !== "GET")
+            throw new ApiError(405, "method_not_allowed");
+          if (url.search) throw new ApiError(400, "invalid_query");
+          return reply(scrumCurrentSprint(await scrum(), now()));
+        }
+        if (url.pathname === "/api/velocity") {
+          if (request.method !== "GET")
+            throw new ApiError(405, "method_not_allowed");
+          if (url.search) throw new ApiError(400, "invalid_query");
+          try {
+            return reply(scrumVelocity(await scrum(), now()));
+          } catch (error) {
+            if (error instanceof ApiError) throw error;
+            throw new ApiError(503, "sprint_catalog_unavailable");
+          }
+        }
+        if (url.pathname === "/api/scope" && request.method === "GET")
+          return reply(scrumScope(await scrum(), env));
+        if (url.pathname === "/api/milestones") {
+          if (request.method !== "GET")
+            throw new ApiError(405, "method_not_allowed");
+          return reply(scrumMilestones(await scrum()));
+        }
+        if (url.pathname === "/api/assignees" && request.method === "GET")
+          return reply(scrumAssignees(await scrum()));
+        if (url.pathname === "/api/story-points" && request.method === "GET") {
+          const raw = url.searchParams.get("issues") ?? "";
+          if (!/^[1-9]\d{0,8}(,[1-9]\d{0,8}){0,5}$/.test(raw))
+            throw new ApiError(400, "invalid_query");
+          return reply(
+            scrumStoryPoints(await scrum(), raw.split(",").map(Number)),
+          );
+        }
+        // 最終形（オーナー決定、2026-12-09）: board の間は GitHub の Issue・Project に頼らない。Issue 番号の経路
+        // （詳細・コメント・リアクション・紐づく PR・作成・並べ替え）と、付箋 / 下書きからの Issue 作成は読みも書きもしない。
+        // PR・コミットの跡（/api/open-work、デイリーの活動）は読む。
+        if (url.pathname.startsWith("/api/issues/"))
+          throw new ApiError(
+            request.method === "GET" ? 404 : 409,
+            request.method === "GET"
+              ? "scrum_board_no_issue"
+              : "scrum_board_read_only",
+          );
+        if (
+          request.method === "POST" &&
+          (url.pathname.startsWith("/api/pbi-drafts/") ||
+            /^\/api\/team-notes\/[^/]+\/issue$/.test(url.pathname))
+        )
+          throw new ApiError(409, "scrum_board_read_only");
+      }
       if (!configured) throw new ApiError(503, "github_not_configured");
       if (url.pathname === "/api/open-work") {
         if (request.method !== "GET")

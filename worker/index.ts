@@ -6,6 +6,12 @@ import { handleDaily, dailyJstDate } from "../server/daily.mjs";
 import { handleWorkTrace } from "./work-trace";
 import { handleGoalIngest, INGEST_PATH } from "./goal-counts";
 import {
+  scrumApp,
+  isScrumPath,
+  SCRUM_BOT_PATH,
+  type ScrumBackend,
+} from "./scrum-api";
+import {
   handleSheetRelay,
   parseSheetRows,
   RELAY_PATH,
@@ -99,6 +105,13 @@ export interface Env extends AuthConfig {
    * 無ければ受け口は 404、画面のボタンはコピーのまま（ADR 031）。値は mini のキーチェーンと 1Password の Automation 保管庫にだけ置く。
    */
   DAILY_SHEET_RELAY_SECRET?: string;
+  /** 学校のスクラムの記録（ADR 032）。無ければ /bot/scrum・/api/scrum は 503。 */
+  SCRUM?: DurableObjectNamespace<import("./entry").ScrumCoordinator>;
+  /**
+   * ideaboost bot が /bot/scrum に書く合言葉（secret、32 文字以上）。無ければ /bot/scrum は 404。
+   * 値は 1Password の Automation 保管庫・mini のキーチェーン・wrangler secret にだけ置く（ADR 032）。
+   */
+  SCRUM_BOT_SECRET?: string;
   /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
   GEMINI_API_KEY?: string;
   /** ElevenLabs の API キー（secret）。Worker の外へ出さず、音声認識の一時トークンだけを発行する。無ければ音声は閉じる。 */
@@ -192,6 +205,14 @@ export function dailyRoster(env: Env) {
 const DAILY_PAGES = ["/daily", "/daily.html"];
 /** 管理簿へ入れる頼みの置き場（DAILY の別のインスタンス。デイリーの記録とは storage を分ける）。 */
 const SHEET_QUEUE_NAME = "engineer-first/idea-boost:daily-sheet";
+/** 学校のスクラムの記録の DO の名前（全体で 1 つ、ADR 032）。 */
+export const SCRUM_STORE_NAME = "engineer-first/idea-boost:scrum";
+/** DO の RPC の stub を、入口が使う形として渡す（stub の型の展開が深すぎるので形だけ合わせる）。 */
+const scrumBackend = (
+  ns: DurableObjectNamespace<import("./entry").ScrumCoordinator>,
+) => ns.getByName(SCRUM_STORE_NAME) as unknown as ScrumBackend;
+const isScrumBotPath = (path: string) =>
+  path === SCRUM_BOT_PATH || path.startsWith(SCRUM_BOT_PATH + "/");
 const isDailyPath = (path: string) =>
   DAILY_PAGES.includes(path) ||
   /^\/daily(?:\.|-|\/)/.test(path) ||
@@ -251,10 +272,10 @@ async function routeMcp(
   user: { id: string },
   api: typeof handleApi,
 ) {
-  // 匿名の MCP は作らない。付箋か MCP のどちらかが無効なら、存在しない経路と同じ 404。
+  // 匿名の MCP は作らない。MCP が無効なら、存在しない経路と同じ 404。付箋が無効（2026-12-09 に画面から外した）でも
+  // 読むだけの board_* は使えるよう MCP は開き、付箋の道具だけを出さない。
   if (
     env.AUTH_MODE === "public-temporary" ||
-    env.TEAM_NOTES_ENABLED !== "true" ||
     env.TEAM_NOTES_MCP_ENABLED !== "true"
   )
     throw new AccessError(404, "not_found");
@@ -278,7 +299,9 @@ async function routeMcp(
   if (new URL(request.url).search) throw new AccessError(400, "invalid_query");
   if (Number(request.headers.get("content-length") ?? 0) > MCP_BODY_MAX)
     throw new AccessError(413, "body_too_large");
-  if (!env.TEAM_NOTES) throw new AccessError(503, "team_notes_not_configured");
+  const notesEnabled = env.TEAM_NOTES_ENABLED === "true";
+  if (notesEnabled && !env.TEAM_NOTES)
+    throw new AccessError(503, "team_notes_not_configured");
   // JSON-RPC の batch（配列の本文）は受け付けない。2025-06-18 以降の MCP 仕様に batch は無く、
   // 2025 版の経路（SDK の legacy）で受けると、1 回の要求で道具を何十回も呼べてしまう
   // （制限の無い notes_list を並べれば DO の全件読みが重なる）。1 要求 1 メッセージに限る。
@@ -293,11 +316,11 @@ async function routeMcp(
   }
   if (Array.isArray(parsed))
     throw new AccessError(400, "mcp_batch_not_supported");
-  const notes = env.TEAM_NOTES.getByName(
-    "engineer-first/idea-boost:team-notes",
-  );
+  const notes = notesEnabled
+    ? env.TEAM_NOTES!.getByName("engineer-first/idea-boost:team-notes")
+    : undefined;
   const response = await handleMcp(new Request(request, { body }), {
-    notes,
+    ...(notes ? { notes } : {}),
     limiter: env.MCP_LIMITER,
     user,
     // board_pbis の読み取り（#135）。画面の既定の読み取りと同じ GET /api/board を、検証済みの利用者で
@@ -377,6 +400,8 @@ async function routeMcp(
           },
         }
       : {}),
+    // 学校のスクラムの記録（ADR 032）。bot の /bot/scrum と同じ DO の RPC。
+    ...(env.SCRUM ? { scrum: () => scrumBackend(env.SCRUM!) } : {}),
     // board_daily の読み取り（#270）。画面と同じデイリーの記録の DO の GET を、名簿を付けて読む。
     // /mcp はチームモード（ログイン必須）でだけ開くので、公開モードで /daily を 404 にする境界と同じ範囲になる。書き込みの経路は渡さない。
     ...(env.DAILY
@@ -453,6 +478,22 @@ export function createWorker(
             ),
           );
         }
+        // ideaboost bot が学校のスクラムの記録を書く口（ADR 032）。mini は Access の内側に入らないので、認証の前に、
+        // /bot/scrum の下だけを合言葉で受ける。できるのはスクラムの記録の読み書きだけ（Issue・付箋・デイリーへは進めない）。
+        // 公開モードでは置かない。
+        if (
+          isScrumBotPath(new URL(request.url).pathname) &&
+          env.AUTH_MODE !== "public-temporary"
+        ) {
+          const ns = env.SCRUM;
+          if (!ns) throw new AccessError(404, "not_found");
+          return secure(
+            await scrumApp.fetch(request, {
+              store: () => scrumBackend(ns),
+              botSecret: env.SCRUM_BOT_SECRET,
+            }),
+          );
+        }
         let user;
         if (env.AUTH_MODE === "public-temporary") {
           const url = new URL(request.url);
@@ -476,6 +517,7 @@ export function createWorker(
           if (
             isDailyPath(url.pathname) ||
             isWorkTracePath(url.pathname) ||
+            isScrumPath(url.pathname) ||
             url.pathname === "/api/goal-counts"
           )
             throw new AccessError(404, "not_found");
@@ -499,7 +541,8 @@ export function createWorker(
                   key:
                     (url.pathname === "/api/team-notes"
                       ? "public-notes-"
-                      : url.pathname === "/api/review-notes"
+                      : url.pathname === "/api/review-notes" ||
+                          url.pathname === "/api/board-display"
                         ? "public-review-"
                         : "public-") +
                     (request.method === "POST" ? "write" : "read"),
@@ -614,6 +657,17 @@ export function createWorker(
         }
         if (new URL(request.url).pathname === "/mcp")
           return secure(await routeMcp(request, env, user, api));
+        // 学校のスクラムの記録の読み取り（ADR 032）。ログイン済みのメンバーだけ（service token・マイクは上で止まる）。
+        if (isScrumPath(new URL(request.url).pathname)) {
+          if (!env.SCRUM) throw new AccessError(503, "scrum_not_configured");
+          const ns = env.SCRUM;
+          return secure(
+            await scrumApp.fetch(request, {
+              store: () => scrumBackend(ns),
+              member: user.id,
+            }),
+          );
+        }
         if (!["GET", "HEAD", "POST"].includes(request.method))
           return secure(new Response(null, { status: 405 }));
         if (
@@ -660,6 +714,21 @@ export function createWorker(
             throw new AccessError(400, "invalid_query");
           if (!env.HISTORY || env.ESTIMATE_HOURS_READ_ENABLED !== "true")
             throw new AccessError(503, "estimate_hours_unavailable");
+          return secure(
+            await env.HISTORY.getByName(
+              "engineer-first/idea-boost:observations-v1",
+            ).fetch(internal),
+          );
+        }
+        // ボードの表示の共有（ADR 033）。どの PBI を出すかを観測履歴と同じ DO に 1 件だけ置き、GitHub へは書かない。
+        // GET・POST とも query なし。
+        if (new URL(request.url).pathname === "/api/board-display") {
+          if (new URL(request.url).search)
+            throw new AccessError(400, "invalid_query");
+          if (request.method !== "GET" && request.method !== "POST")
+            throw new AccessError(405, "method_not_allowed");
+          if (!env.HISTORY)
+            throw new AccessError(503, "board_display_unavailable");
           return secure(
             await env.HISTORY.getByName(
               "engineer-first/idea-boost:observations-v1",
@@ -1143,7 +1212,9 @@ export function createWorker(
             throw new AccessError(400, "invalid_query");
           let body: Record<string, unknown>;
           try {
-            const raw = await request.text();
+            // 本文は internal から読む。internal を作ったときに元の request の本文はそちらへ移っていて、
+            // request.text() は「使用済み」で失敗する（2026-12-09 の本番の invalid_request の原因）。
+            const raw = await internal.text();
             if (raw.length > 30_000) throw new Error("too_large");
             body = JSON.parse(raw);
           } catch {
@@ -1165,7 +1236,13 @@ export function createWorker(
             dailySheetMembers(env, dailyRoster(env)).map((m) => m.login),
           );
           const parsed = parseSheetRows(body.rows, named);
-          if (!parsed) throw new AccessError(400, "invalid_request");
+          if ("error" in parsed)
+            return secure(
+              Response.json(
+                { ok: false, error: parsed.error, login: parsed.login },
+                { status: 400 },
+              ),
+            );
           if (!parsed.rows.length) throw new AccessError(400, "no_sheet_rows");
           let queued;
           try {

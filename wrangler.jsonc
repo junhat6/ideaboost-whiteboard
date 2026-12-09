@@ -13,6 +13,8 @@
       { "name": "DAILY", "class_name": "DailyScrumCoordinator" },
       // 作業の跡（PR の推定の直し・振り返りの 3 行、2026-12-07）。全体で 1 つ。GitHub には書かない。
       { "name": "WORK_TRACE", "class_name": "WorkTraceCoordinator" },
+      // 学校のスクラムの記録（ADR 032）。全体で 1 つ。GitHub には書かない。
+      { "name": "SCRUM", "class_name": "ScrumCoordinator" },
     ],
   },
   "migrations": [
@@ -22,6 +24,7 @@
     { "tag": "v4", "new_sqlite_classes": ["MeetingsBudget"] },
     { "tag": "v5", "new_sqlite_classes": ["DailyScrumCoordinator"] },
     { "tag": "v6", "new_sqlite_classes": ["WorkTraceCoordinator"] },
+    { "tag": "v7", "new_sqlite_classes": ["ScrumCoordinator"] },
   ],
   "compatibility_date": "2026-10-26",
   "ratelimits": [
@@ -70,9 +73,10 @@
   "vars": {
     "GITHUB_APP_ID": "5473658",
     "GITHUB_INSTALLATION_ID": "175301060",
-    // チームの付箋は本番で有効（2026-11-25 オーナー方針、ADR 016）。public-temporary の間は
-    // 実 Issue の編集と同じく、秘密の path・Origin・共有の rate limit の内側で匿名で書ける。
-    "TEAM_NOTES_ENABLED": "true",
+    // チームの付箋は 2026-12-09 に画面から外した（オーナー「必要ない気がしてきた」、ADR 033）。
+    // "false" で棚・付箋の Issue 化・PBI 行の「付箋」・MCP の付箋の道具が消える。保存済みの付箋は DO に残り、
+    // "true" に戻せば元どおり出る（ADR 016）。
+    "TEAM_NOTES_ENABLED": "false",
     // リモート MCP（/mcp）もフラグは有効。ただし Worker は public-temporary では常に 404 を返す（匿名の MCP は作らない）。
     // ログイン必須化（AUTH_MODE を外す）と同時に、Access の JWT で認証されたメンバーにだけ開く（ADR 018）。
     "TEAM_NOTES_MCP_ENABLED": "true",
@@ -82,6 +86,9 @@
     // デイリースクラム（ADR 028）の既定の発表順。画面で並べ替えた順が優先する。メンバーは MEMBER_DIRECTORY が正本。
     // AI（GEMINI_API_KEY）と音声（ELEVENLABS_API_KEY）は secret が置かれたときだけ開く。
     "DAILY_DEFAULT_ORDER": "junhat6,mame77,rion0918,noodle345,k-okamoto213,ni-gihub",
+    // 画面（板・バーンダウン・今の Sprint・ベロシティ）の読み元（ADR 032）。"github" か "board"（学校のスクラムの記録）。
+    // Sprint 14 は GitHub のまま。Sprint 15 の最初に "board" へ変える（docs/SCRUM-BOT.md の切り替えの手順）。
+    "SCRUM_SOURCE": "github",
   },
   // 付箋とリモート MCP を実際の AI クライアントで試す dev（ADR 017）。CI・release は deploy しない。
   // 人が `wrangler deploy --env dev` するときだけ使う。本番の値・URL・secret はここへ写さない。
@@ -97,6 +104,7 @@
           { "name": "TEAM_NOTES", "class_name": "TeamNotesCoordinator" },
           { "name": "DAILY", "class_name": "DailyScrumCoordinator" },
           { "name": "WORK_TRACE", "class_name": "WorkTraceCoordinator" },
+          { "name": "SCRUM", "class_name": "ScrumCoordinator" },
         ],
       },
       // ratelimits の PUBLIC_LIMITER は置かない。dev は public-temporary を使わず、

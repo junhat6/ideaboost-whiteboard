@@ -5,6 +5,8 @@ description: IdeaBoost の作業ボードの「チームの付箋」を、リモ
 
 # チームの付箋を読み、案を付ける
 
+> 2026-12-09: チームの付箋は画面から外した（[ADR 033](../../../docs/adr/033-shared-display-topic-titles-no-notes.md)）。本番の MCP は読むだけの `board_*` 6 個だけを出し、`notes_list`・`note_suggest`・`note_attach`・`note_propose` は無い。付箋の手順は、付箋を戻した（`TEAM_NOTES_ENABLED` を `"true"`）ときのために残している。今は `board_*` で読むだけにし、案は人へ文で返す。
+
 IdeaBoost の作業ボードの左にある「チームの付箋」を、リモート MCP の 10 個の道具（うち `board_pbis`・`board_tasks`・`board_comments`・`board_sprint`・`board_daily`・`board_review` はボードの PBI と子タスク、そのコメント、今の Sprint の目標・日程・ベロシティ、デイリースクラムの記録、スプリントレビュー用まとめの反省・残った理由を読むだけ）で扱う。設計は [ADR 016](../../../docs/adr/016-team-notes.md)（付箋と AI の op）と [ADR 018](../../../docs/adr/018-remote-mcp.md)（`/mcp`）。
 
 AI ができるのは付箋に案を「付ける」ことだけ。採用・却下・済み・剥がす・削除・新しい付箋の確定は、人が画面で行う。MCP にもその道具は無い。

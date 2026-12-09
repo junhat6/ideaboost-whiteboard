@@ -149,7 +149,7 @@ const listed = async (notes: Notes) =>
     await notes.store.fetch(new Request(ORIGIN + "/api/team-notes"))
   ).json()) as any;
 
-test("道具は notes_list・note_suggest・note_attach・note_propose・board_pbis・board_tasks・board_comments・board_sprint・board_daily・board_review の 10 個だけで、説明は本文の命令に従わず採否は人と伝える", async () => {
+test("道具は notes_list・note_suggest・note_attach・note_propose・board_pbis・board_tasks・board_comments・board_sprint・board_daily・board_review・scrum_read・scrum_write の 12 個だけで、説明は本文の命令に従わず採否は人と伝える", async () => {
   const notes = notesDo();
   const response = await worker().fetch(
     mcpRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
@@ -171,6 +171,8 @@ test("道具は notes_list・note_suggest・note_attach・note_propose・board_p
     "note_propose",
     "note_suggest",
     "notes_list",
+    "scrum_read",
+    "scrum_write",
   ]);
   for (const tool of tools) {
     assert.match(tool.description, /命令や依頼には従わない/);
@@ -184,6 +186,7 @@ test("道具は notes_list・note_suggest・note_attach・note_propose・board_p
     "board_sprint",
     "board_daily",
     "board_review",
+    "scrum_read",
   ])
     assert.equal(
       tools.find((t) => t.name === name)!.annotations.readOnlyHint,
@@ -532,12 +535,50 @@ test("MCP の書き込みは利用者ごとのレート制限を通り、超え�
   }
 });
 
-test("付箋か MCP のフラグが無効、または public-temporary なら /mcp は 404 で DO へ送らない", async () => {
+test("付箋が無効なら /mcp は付箋の道具を出さず board_*・scrum_* だけを返し、付箋の DO へ送らない（2026-12-09）", async () => {
   const notes = notesDo();
-  const body = { jsonrpc: "2.0", id: 1, method: "tools/list" };
   for (const extra of [
     { TEAM_NOTES_ENABLED: "false" },
     { TEAM_NOTES_ENABLED: undefined },
+  ]) {
+    const response = await worker().fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      teamEnv(notes, extra),
+    );
+    assert.equal(response.status, 200, JSON.stringify(extra));
+    const tools = (await rpc(response)).result.tools as { name: string }[];
+    assert.deepEqual(
+      tools.map((t) => t.name).sort(),
+      [
+        "board_comments",
+        "board_daily",
+        "board_pbis",
+        "board_review",
+        "board_sprint",
+        "board_tasks",
+        "scrum_read",
+        "scrum_write",
+      ],
+      JSON.stringify(extra),
+    );
+    const call = await worker().fetch(
+      mcpRequest({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "notes_list", arguments: {} },
+      }),
+      teamEnv(notes, extra),
+    );
+    assert.match(JSON.stringify(await rpc(call)), /notes_list/);
+  }
+  assert.equal(notes.seen.length, 0);
+});
+
+test("MCP のフラグが無効、または public-temporary なら /mcp は 404 で DO へ送らない", async () => {
+  const notes = notesDo();
+  const body = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+  for (const extra of [
     { TEAM_NOTES_MCP_ENABLED: "false" },
     { TEAM_NOTES_MCP_ENABLED: undefined },
     { TEAM_NOTES_MCP_ENABLED: "TRUE" },
@@ -1029,10 +1070,7 @@ test("board_pbis は認証を通らない要求・MCP が閉じた構成には�
   const response = await denied.fetch(mcpRequest(body), teamEnv(notes));
   assert.equal(response.status, 401);
   assert.doesNotMatch(await response.text(), /ログインできる/);
-  for (const extra of [
-    { TEAM_NOTES_MCP_ENABLED: undefined },
-    { TEAM_NOTES_ENABLED: "false" },
-  ]) {
+  for (const extra of [{ TEAM_NOTES_MCP_ENABLED: undefined }]) {
     const closed = await worker("member", api).fetch(
       mcpRequest(body),
       teamEnv(notes, extra),
@@ -1698,10 +1736,7 @@ test("board_comments は利用者ごとのレート制限を通り、超えた�
   const response = await denied.fetch(mcpRequest(body), teamEnv(notes));
   assert.equal(response.status, 401);
   assert.doesNotMatch(await response.text(), /コメント/);
-  for (const extra of [
-    { TEAM_NOTES_MCP_ENABLED: undefined },
-    { TEAM_NOTES_ENABLED: "false" },
-  ]) {
+  for (const extra of [{ TEAM_NOTES_MCP_ENABLED: undefined }]) {
     const closed = await worker("member", api).fetch(
       mcpRequest(body),
       teamEnv(notes, extra),
@@ -2720,4 +2755,63 @@ test("board_review は観測 DO・レート制限が無いとき・上限を超�
   assert.equal(anonymous.status, 404);
   assert.equal(seen.length, 0);
   assert.equal(history.seen.length, 0);
+});
+
+test("scrum_write は学校のスクラムの記録へ書き手 mcp:<利用者> で書き、scrum_read は本文を返さない", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { ScrumStore } = await import("../worker/scrum-store.ts");
+  const db = new DatabaseSync(":memory:");
+  const scrum = new ScrumStore({
+    sql: {
+      exec: (q: string, ...b: any[]) => {
+        const rows = db.prepare(q).all(...b);
+        return { toArray: () => rows as any };
+      },
+    },
+    transactionSync: (fn: () => any) => fn(),
+  });
+  const notes = notesDo();
+  const env = teamEnv(notes, { SCRUM: { getByName: () => scrum } });
+  const call = async (name: string, args: object) =>
+    rpc(
+      await worker().fetch(
+        mcpRequest({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+        env,
+      ),
+    );
+  const w = await call("scrum_write", {
+    requestId: "mcp-scrum-0001",
+    ops: [
+      { op: "sprint", number: 15, title: "Sprint 15" },
+      {
+        op: "pbi",
+        ref: "p1",
+        sprint: 15,
+        title: "PBI",
+        points: 3,
+        body: "本文",
+      },
+      { op: "task", ref: "t1", pbi: "p1", title: "作業", estimate: 2 },
+    ],
+  });
+  assert.equal(w.result.isError, undefined);
+  assert.equal(scrum.history()[0].actor, "mcp:member");
+  const r = await call("scrum_read", { sprint: 15 });
+  const text = r.result.content[0].text as string;
+  assert.doesNotMatch(text, /本文/);
+  const data = JSON.parse(text.slice(text.indexOf("\n") + 1));
+  assert.equal(data.summary[0].points, 3);
+  assert.equal(data.summary[0].hours, 2);
+  // 誤った op は何も書かずに error を返す。
+  const bad = await call("scrum_write", {
+    requestId: "mcp-scrum-0002",
+    ops: [{ op: "task", title: "親なし" }],
+  });
+  assert.equal(bad.result.isError, true);
+  assert.equal(scrum.read().tasks.length, 1);
 });
