@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { burnPace, chart, focusOnPbis } from "../web/burndown.js";
+import {
+  burnPace,
+  chart,
+  focusNote,
+  focusOnPbis,
+  remainingText,
+} from "../web/burndown.js";
 
 // Minimal read-only DOM for executing the actual chart export without Chromium.
 class Element {
@@ -474,6 +480,58 @@ test("表示中のPBIだけを合計し、PBI別の内訳がない応答は全�
   const legacy = { ...sprint(null), pbis: undefined };
   assert.equal(focusOnPbis(legacy, ["OPEN"]), legacy);
   assert.equal(focusOnPbis(sprint(null), null).current.remainingHours, 9);
+  // 数字と図は Sprint の全 PBI のまま。手選びが一部だけなら、その分は注記の 1 行（ADR 032）。
+  assert.equal(
+    focusNote(sprint(null), ["OPEN", "CLOSED", "NOT_IN_SPRINT"]),
+    "上の数字と図はこのスプリントの全PBI 3件です。ボードで表示中のPBIだけ（2件）なら 残り 4h / 全体 15h。",
+  );
+  assert.equal(focusNote(sprint(null), ["OPEN", "CLOSED", "OTHER"]), null);
+  assert.equal(focusNote(sprint(null), null), null);
+  assert.equal(focusNote(legacy, ["OPEN"]), null);
+});
+
+// 見積の無い未完了（2026-12-09）。見積のある作業が全部終わっても「残り：0h」だけにせず、件数で示す。
+test("remainingText never shows bare 0h while unestimated work is unfinished", () => {
+  const base = { estimated: 2, remainingHours: 0, estimatedHours: 5 };
+  assert.equal(remainingText(base), "残り：0h");
+  assert.equal(
+    remainingText({ ...base, openUnestimated: 2 }),
+    "残り：0h ＋ 見積なし 2件",
+  );
+  assert.equal(
+    remainingText({
+      ...base,
+      remainingHours: 3,
+      deferredHours: 3,
+      openUnestimated: 1,
+    }),
+    "残り：3h（うち見送り 3h） ＋ 見積なし 1件",
+  );
+  assert.equal(
+    remainingText({ estimated: 0, remainingHours: 0, openUnestimated: 3 }),
+    "残り：見積なし 3件",
+  );
+  assert.equal(remainingText({ estimated: 0, remainingHours: 0 }), "残り：—");
+  assert.equal(remainingText(null), "残り：—");
+  // 旧 API の PBI 別集計に openUnestimated が無ければ、絞った合計でも 0 と断定しない。
+  const data = {
+    current: {},
+    display: { mode: "live" },
+    pbis: {
+      A: {
+        remainingHours: 0,
+        estimatedHours: 1,
+        estimated: 1,
+        openUnestimated: 1,
+      },
+      B: { remainingHours: 0, estimatedHours: 1, estimated: 1 },
+    },
+  };
+  assert.equal(focusOnPbis(data, ["A"]).current.openUnestimated, 1);
+  assert.equal(
+    "openUnestimated" in focusOnPbis(data, ["A", "B"]).current,
+    false,
+  );
 });
 
 // デイリー用の 1 行（#103）。図の青線と同じ定義の理想と比べ、確かめられない場面では出さない。

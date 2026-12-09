@@ -166,11 +166,13 @@ async function visibleIds(page: Page) {
       elements.map((element) => (element as HTMLElement).dataset.pbi),
     );
 }
+// 手選びの中身（mode/ids/topN）。選んだときの Sprint（ADR 032）はここでは見ない。
 async function selection(page: Page) {
-  return page.evaluate(
-    (key) => JSON.parse(localStorage.getItem(key) || "null"),
-    selectionKey,
-  );
+  return page.evaluate((key) => {
+    const value = JSON.parse(localStorage.getItem(key) || "null");
+    if (value) delete value.sprint;
+    return value;
+  }, selectionKey);
 }
 async function refresh(page: Page) {
   await controls(page);

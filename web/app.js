@@ -190,6 +190,10 @@ function saveDisplay(key, preference) {
     mode: preference.mode,
     ids: [...preference.ids],
     topN: preference.topN,
+    // 選んだときの現在 Sprint（2026-12-09、ADR 032）。Sprint が変わったら今の Sprint の全 PBI に戻す。
+    sprint: Object.hasOwn(preference, "sprint")
+      ? preference.sprint
+      : currentSprintNumber(),
   };
   displaySelections.set(key, value);
   // Never rewrite the legacy array: older bundles can still restore manual membership.
@@ -210,6 +214,7 @@ function displaySelection() {
         mode: saved.mode,
         ids: [...new Set(saved.ids)],
         topN: Number(saved.topN),
+        sprint: Number.isSafeInteger(saved.sprint) ? saved.sprint : null,
       });
     } else {
       const legacy = readDisplayPreference(DISPLAY_KEY + ":" + key);
@@ -217,10 +222,39 @@ function displaySelection() {
         Array.isArray(legacy) && legacy.every((id) => typeof id === "string")
           ? [...new Set(legacy)]
           : state.lanes.slice(0, DEFAULT_ROWS).map((l) => l.id);
-      saveDisplay(key, { mode: "manual", ids, topN: DEFAULT_ROWS });
+      // 初めての表示では Sprint を記さない（現在 Sprint が分かった時点で、その全 PBI に合わせる）。
+      saveDisplay(key, {
+        mode: "manual",
+        ids,
+        topN: DEFAULT_ROWS,
+        sprint: null,
+      });
     }
   }
   return displaySelections.get(key);
+}
+// 手選びを今の Sprint に合わせる（2026-12-09、ADR 032）。選んだときと現在 Sprint が違えば（記録の無い古い
+// 選択を含む）、今の Sprint の PBI 全件に戻す。古い手選び（例：前の Sprint の 6 件）が残ってボードの数字を
+// 狭めないように。人に選び直させない。現在 Sprint が分からない・別の Sprint で絞っている・その Sprint の
+// PBI が読めていないときは変えない。戻したら true。
+function alignSelectionToSprint() {
+  const sprint = currentSprintNumber();
+  if (!adapter || snapshotPending || !sprint) return false;
+  if (selectedMilestone && Number(selectedMilestone) !== sprint) return false;
+  const selection = displaySelection();
+  if (selection.sprint === sprint) return false;
+  const ids = state.lanes
+    .filter((l) => l.milestone?.number === sprint)
+    .map((l) => l.id);
+  if (!ids.length) return false;
+  saveDisplay(displayScope(), {
+    mode: "manual",
+    ids,
+    topN: selection.topN,
+    sprint,
+  });
+  resetBoardPage();
+  return true;
 }
 function selectedIds() {
   const selection = displaySelection();
@@ -1435,7 +1469,14 @@ function sprintGoalLine() {
   return line ? [...line].slice(0, 80).join("") : "";
 }
 function sprintConsumed() {
-  const lanes = new Set(selectedLanes().map((l) => l.id)),
+  // 現在 Sprint の PBI が読めていれば、ボードの手選びに関係なくその全件で数える（ADR 032）。
+  const sprint = currentSprintNumber(),
+    inSprint = sprint
+      ? state.lanes.filter((l) => l.milestone?.number === sprint)
+      : [];
+  const lanes = new Set(
+      (inSprint.length ? inSprint : selectedLanes()).map((l) => l.id),
+    ),
     hours = hoursOf(lanes);
   if (!hours) return null;
   let deferred = 0;
@@ -1774,6 +1815,16 @@ function clearCurrentSprint() {
   currentSprintResult = null;
   currentSprintUntil = 0;
   paintCurrentSprint();
+}
+// 確かめた現在 Sprint の番号。分からなければ null。
+function currentSprintNumber() {
+  const data =
+    currentSprintAdapter === adapter &&
+    currentSprintKey === currentSprintContext()
+      ? currentSprintResult
+      : null;
+  const n = data?.status === "current" ? data.currentSprint?.number : null;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 function paintCurrentSprint() {
   const root = $("#current-sprint");
@@ -2409,6 +2460,7 @@ async function refreshCurrentSprint(force = false) {
     if (currentSprintFlight === token) {
       currentSprintFlight = null;
       paintCurrentSprint();
+      if (!loading && !pickerDraft && alignSelectionToSprint()) render();
       if (currentSprintQueued) {
         currentSprintQueued = false;
         void refreshCurrentSprint(true);
@@ -3575,6 +3627,7 @@ function render() {
     renderInitial();
     return;
   }
+  if (!loading && !pickerDraft) alignSelectionToSprint();
   syncAssigneeFilter();
   if ($("#list-dialog").open) renderIssueList();
   $("#sync-warning").hidden = !stale || !lastReadError || loading;
@@ -10436,10 +10489,23 @@ function reviewSprint() {
 }
 // まとめに写す残りの見積時間。ボードの PBI 行（laneHours）と担当者候補（assigneeHours）と
 // 同じ値を渡し、数え方を二重に持たない。見積が使えない間は渡さず、まとめに列も節も出さない。
-function reviewHours() {
+// まとめの対象 PBI（2026-12-09、ADR 032）。Sprint が分かれば、ボードの手選びに関係なくその Sprint の PBI 全件。
+// 古い手選び（前の Sprint の 6 件など）で計画 SP・残り・バーンダウンが狭まらないように。Sprint が分からない
+// （サンプル表示・「既定のビュー範囲」で現在 Sprint も無い）・その Sprint の PBI が読めていないときは、従来どおり
+// ボードで表示中の PBI。
+function reviewLanes(sprint) {
+  if (adapter && Number.isSafeInteger(sprint?.milestone)) {
+    const lanes = state.lanes.filter(
+      (l) => l.milestone?.number === sprint.milestone,
+    );
+    if (lanes.length) return { lanes, whole: true };
+  }
+  return { lanes: selectedLanes(), whole: false };
+}
+function reviewHours(lanes) {
   if (!adapter || snapshotPending || state.scope?.estimateHoursField !== true)
     return undefined;
-  const values = assigneeHours(),
+  const values = assigneeHours(new Set(lanes.map((l) => l.id))),
     names = new Map();
   for (const t of state.tasks)
     for (const a of t.assignees || [])
@@ -10744,21 +10810,24 @@ async function openSprintReview() {
     resetReviewShare(adapter && sprint.sprint ? sprint.milestone : null);
   }
   const fetched = state.fetchedAt || lastReceivedAt;
+  const target = reviewLanes(sprint);
   const reviewInput = {
-    lanes: selectedLanes(),
+    lanes: target.lanes,
     tasks: state.tasks,
     points: reviewStoryPoints,
     goal,
     goalSections,
     ...sprint,
     at: fetched || "",
-    hours: reviewHours(),
+    hours: reviewHours(target.lanes),
   };
   reviewModel = reviewModule.reviewModel(reviewInput);
   const lanes = reviewModel.pbis.length;
   $("#sprint-review-scope").textContent = [
     [reviewModel.sprint, reviewModel.period].filter(Boolean).join(" "),
-    `ボードで表示中の PBI ${lanes}件`,
+    target.whole
+      ? `${reviewModel.sprint} の PBI ${lanes}件`
+      : `ボードで表示中の PBI ${lanes}件`,
     fetched ? `${sprintDateFormat.format(new Date(fetched))} 時点` : "",
     adapter ? "" : "サンプル表示",
   ]
@@ -11224,12 +11293,7 @@ async function reviewBurndownImage(model, burn) {
     title !== model.sprint
   )
     return { skip: "この Sprint の記録がありません" };
-  return (
-    burn.burndownImageSvg(
-      data,
-      model.pbis.map((p) => p.id),
-    ) || { skip: "図がありません" }
-  );
+  return burn.burndownImageSvg(data) || { skip: "図がありません" };
 }
 // まとめの画像 9 枚を、スライドの順（表紙 → ボード → バーンダウン → ベロシティ → PBI 一覧 → デモゴール →
 // 残ったタスク → 次の Sprint の候補 #312 → 反省）に [名前, 作る関数] で返す。「画像をまとめて保存」（#169）と「スライドで映す」（#223）

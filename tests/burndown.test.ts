@@ -144,7 +144,33 @@ test("未設定を0見積と混同せず取消を成果から分ける", () => {
     // 見送りは取消として残り・全体から外したまま、別に数える（画面は残りに足す、2026-12-07）。
     deferred: 1,
     deferredHours: 3,
+    // 見積の無い未完了（2026-12-09）。完了した未見積・見積のある作業は数えない。
+    openUnestimated: 1,
   });
+  // 見積の無い作業が完了すると数えず、見積の無い見送りは終わっていないので数える。
+  const done = f.data.tasks.find((t: any) => t.estimate === null);
+  assert.equal(
+    summarizeBurn(
+      f.data.tasks.map((t: any) =>
+        t === done ? { ...t, status: "完了", complete: true } : t,
+      ),
+    ).openUnestimated,
+    0,
+  );
+  assert.equal(
+    summarizeBurn([
+      ...f.data.tasks,
+      {
+        id: "d",
+        parent: "p",
+        estimate: null,
+        status: "見送り",
+        complete: false,
+        milestone: 9,
+      },
+    ]).openUnestimated,
+    2,
+  );
   assert.equal(validateBurnSource(f.data), true);
   f.data.tasks[0].estimate = "2";
   assert.equal(validateBurnSource(f.data), false);
