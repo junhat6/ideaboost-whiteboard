@@ -70,7 +70,7 @@ async function start(page: Page) {
       });
     return route.fulfill({ status: 404, json: { error: "unexpected" } });
   });
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator("#board")).toHaveAttribute("aria-busy", "false");
   return reads;
 }

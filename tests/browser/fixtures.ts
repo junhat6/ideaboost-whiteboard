@@ -114,6 +114,9 @@ export async function setup(
       return route.fulfill({ status: 503, json: { ok: false } });
     if (p === "/api/open-work" && route.request().method() === "GET")
       return route.fulfill({ status: 503, json: { ok: false } });
+    // 「今」の昨日からの動き（PR・コミットの跡）。既定は読めない（出さない）。
+    if (p === "/api/recent-work" && route.request().method() === "GET")
+      return route.fulfill({ status: 503, json: { ok: false } });
     // 作業の跡（PR の推定の直し・振り返りの 3 行）。既定は読めない（直す・AI を出さない）。
     if (
       (p === "/api/work-trace" || p.startsWith("/api/work-trace/")) &&
@@ -247,7 +250,9 @@ export async function setup(
     });
     return route.fulfill({ json: { ok: true, issue } });
   });
-  await page.goto(prefix + "/");
+  // 同じ URL・hash への goto は読み直さないので、二度目の setup は reload にする。
+  if (new URL(page.url(), "http://x").hash === "#flow") await page.reload();
+  else await page.goto(prefix + "/#flow");
   await expect(page.locator(".pbi-title")).toHaveCount(6);
   await shelfSettled(page);
   return {

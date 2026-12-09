@@ -68,10 +68,12 @@ const STATUS: Record<string, number> = {
   item_not_found: 404,
   pbi_not_found: 404,
   sprint_not_found: 404,
+  plan_not_found: 404,
   conflict: 409,
   ref_taken: 409,
   request_id_reused: 409,
   items_full: 507,
+  plan_full: 507,
 };
 
 /** 合言葉の比較（長さと中身で時間が変わりにくい形）。 */

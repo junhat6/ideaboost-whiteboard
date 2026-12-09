@@ -13,6 +13,8 @@
 - Sprint を立てる: `{"op":"sprint","number":15,"title":"Sprint 15","start":"2026-12-18","review":"2026-12-24","goal":"…"}`
 - PBI をまとめて書く: `{"op":"pbi","ref":"pbi-login","sprint":15,"title":"…","points":3,"status":"着手可能","assignees":["junhat6"]}` を並べる。同じ `ref` は作り直さずに直す（`id` でも指せる）。
 - Task を足す: `{"op":"task","ref":"task-1","pbi":"pbi-login","title":"…","estimate":2}`。閉じる: `{"op":"close","ref":"task-1"}`（`"reason":"not_planned"` で見送り）。開き直す: `reopen`。
+- ジャンル: PBI に `"genre":"ハッカソン"`（`ハッカソン・アプリ・発信・その他`、外すときは `null`）。画面の絞り込みと予定の段に使う。
+- 予定（画面の「予定」の節目と帯）: 節目は `{"op":"plan","ref":"hack-deadline","lane":"ハッカソン","title":"申込締切","date":"2027-01-10"}`、帯は `{"op":"plan","ref":"hack-dev","lane":"ハッカソン","title":"開発","start":"2027-01-16","end":"2027-01-22"}`。`lane` は `スプリント・ハッカソン・アプリ・発信・その他`。同じ `ref` は上書き、消すのは `{"op":"unplan","ref":"hack-dev"}`。読むと `plan` に並ぶ（Sprint で絞っても全部）。
 - 並べ替え: `{"op":"order","sprint":15,"pbis":["pbi-b","pbi-a"]}`。スプリント最初の重みを残す: `{"op":"baseline","sprint":15}`（Sprint の初日に 1 回）。
 - 履歴とバーンダウン: `GET /bot/scrum/history?since=<seq>`、`GET /bot/scrum/flow?sprint=15`（日ごとの残り・途中で増えた / 抜けた Task）、`GET /bot/scrum/baseline?sprint=15`。
 - 失敗は `{"ok":false,"error":"…","index":<何番目の op か>}`。`result_unknown` のときは自動で送り直さず、GET で確かめてから同じ `requestId` で送るか決める。

@@ -3,6 +3,7 @@
  * - 1 回の書き込みで Sprint・PBI・Task・重み・閉じるまで書け、途中で 1 つでも誤れば何も残らない
  * - requestId の送り直しは二重に書かず、別の本文での使い回しは断る
  * - 変更の履歴から、バーンダウンの残りと「途中で増えた・抜けた」を後から計算できる
+ * - PBI のジャンルと予定（節目・帯）を bot が書け、同じ ref は上書き・unplan で消せ、誤った形は何も残さない
  * - bot の口は合言葉が無ければ存在せず、違えば何も読めない。メンバーの口は読むだけ。公開モードでは存在しない
  */
 import test from "node:test";
@@ -100,6 +101,82 @@ test("1 回の呼び出しで Sprint を立て、PBI と Task と重みを書き
       "points",
     ]);
   assert.equal(s.read().pbis.find((p) => p.ref === "p1")!.points, 2);
+});
+
+test("PBI のジャンルと予定の節目・帯を書け、同じ ref は上書きし、誤った形は断る", () => {
+  const { s } = store();
+  assert.equal(
+    s.apply("bot", rid(), [
+      ...SPRINT_15,
+      { op: "pbi", ref: "p1", genre: "ハッカソン" },
+      {
+        op: "plan",
+        ref: "deadline",
+        lane: "ハッカソン",
+        title: "申込締切",
+        date: "2027-01-10",
+      },
+      {
+        op: "plan",
+        ref: "dev",
+        lane: "ハッカソン",
+        title: "開発",
+        start: "2027-01-16",
+        end: "2027-01-22",
+      },
+    ]).ok,
+    true,
+  );
+  let snap = s.read({ sprint: 15 });
+  assert.equal(snap.pbis.find((p) => p.ref === "p1")!.genre, "ハッカソン");
+  assert.equal(snap.pbis.find((p) => p.ref === "p2")!.genre, null);
+  assert.deepEqual(
+    snap.plan.map((e) => [e.ref, e.kind, e.start, e.end]),
+    [
+      ["deadline", "milestone", "2027-01-10", null],
+      ["dev", "band", "2027-01-16", "2027-01-22"],
+    ],
+  );
+  s.apply("bot", rid(), [
+    {
+      op: "plan",
+      ref: "deadline",
+      lane: "ハッカソン",
+      title: "申込締切",
+      date: "2027-01-12",
+    },
+    { op: "unplan", ref: "dev" },
+  ]);
+  snap = s.read({});
+  assert.deepEqual(
+    snap.plan.map((e) => [e.ref, e.start]),
+    [["deadline", "2027-01-12"]],
+  );
+  for (const bad of [
+    { op: "pbi", ref: "p1", genre: "趣味" },
+    { op: "plan", ref: "x", lane: "趣味", title: "a", date: "2027-01-01" },
+    {
+      op: "plan",
+      ref: "x",
+      lane: "アプリ",
+      title: "a",
+      start: "2027-01-05",
+      end: "2027-01-01",
+    },
+    {
+      op: "plan",
+      ref: "x",
+      lane: "アプリ",
+      title: "a",
+      date: "2027-01-01",
+      end: "2027-01-02",
+    },
+    { op: "unplan", ref: "none" },
+  ]) {
+    const r = s.apply("bot", rid(), [bad]);
+    assert.equal(r.ok, false, JSON.stringify(bad));
+  }
+  assert.equal(s.read({}).plan.length, 1);
 });
 
 test("途中の 1 つが誤れば、前の操作も含めて何も残らない", () => {

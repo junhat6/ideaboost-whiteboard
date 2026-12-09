@@ -116,6 +116,8 @@ function issueOf(item, { sprints, tasksOf, hours, pbiSprint }) {
     body: item.body,
     author: null,
     type: item.kind === "pbi" ? "PBI" : "Task",
+    // ジャンル（ハッカソン・アプリ・発信・その他）。画面の絞り込みと予定の段に使う。PBI だけ。
+    ...(item.kind === "pbi" ? { genre: item.genre ?? null } : {}),
     assignees: item.assignees.map((login) => ({
       login,
       name: null,
@@ -244,6 +246,8 @@ export async function scrumBoard(
     lanes,
     tasks,
     unparented: { complete: true, tasks: [] },
+    // 予定（マスタースケジュールの節目と帯）。bot が記録へ書いたもの。
+    plan: Array.isArray(snap.plan) ? snap.plan : [],
     assigneeOptions: [],
     scope: {
       ...(points ? { storyPointsField: true } : {}),

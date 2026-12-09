@@ -317,7 +317,7 @@ test("接続していない（サンプル表示・未設定）なら出さず�
   await page.route("**/api/health", (r) =>
     r.fulfill({ json: { configured: false } }),
   );
-  await page.goto("/");
+  await page.goto("/#flow");
   await expect(page.locator("#empty")).toContainText("接続できません");
   await expect(page.locator("#pbi-create-open")).toBeHidden();
   await page.locator("#board").focus();

@@ -26,6 +26,8 @@ const allowed = new Map([
   ["/pbi-task.js", "pbi-task.js"],
   ["/pbi-create.js", "pbi-create.js"],
   ["/meeting.js", "meeting.js"],
+  ["/views.js", "views.js"],
+  ["/views.css", "views.css"],
   ["/styles.css", "styles.css"],
   ["/daily", "daily.html"],
   ["/daily.js", "daily.js"],

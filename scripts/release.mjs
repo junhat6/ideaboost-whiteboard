@@ -5,6 +5,7 @@
 //   npm run release                        origin/develop の先頭を昇格（CI → merge → 配信 → tag）
 //   npm run release -- --sha <sha>         develop 上の特定 SHA を昇格
 //   npm run release -- --version v1.2.0    tag 名を指定（既定は直近 v* の patch +1、無ければ v1.0.0）
+//   npm run release -- --replace           開いているほかの昇格 PR（自分の赤い候補）を閉じて置き換える
 //   npm run release -- --continue          merge 済みで配信待ち/失敗中の main を見届け直し、成功なら tag
 //
 // 終了コード: 0 成功・変更なし / 10 リリースCI赤 / 11 main の CI・配信が赤 / 12 前提違反 / 1 その他
@@ -259,6 +260,13 @@ async function main() {
     return;
   }
 
+  // 前の列車の配信（main への push の Verify）が終わっていなければ待つ。終わる前に次を作ると、develop へ main が
+  // 戻る前の候補になり、前の列車と取り合う。
+  const deploying = (ghJson("run", "list", "--workflow", WORKFLOW, "--branch", PROD, "--event", "push", "--json", "databaseId,status", "-L", "5") || []).filter(
+    (r) => r.status !== "completed",
+  );
+  if (deploying.length)
+    throw new Stop(13, `main の配信（Verify run ${deploying.map((r) => r.databaseId).join("、")}）が終わっていません。終わってからやり直してください。`);
   const sha = git("rev-parse", option("--sha") || `origin/${TRUNK}`);
   if (!isAncestor(sha, `origin/${TRUNK}`)) throw new Stop(12, `${sha.slice(0, 7)} は origin/${TRUNK} の履歴にありません`);
   if (!isAncestor(prodSha, sha))
@@ -274,12 +282,21 @@ async function main() {
   if (flag("--plan")) return;
 
   const branch = `rc/${sha.slice(0, 7)}`;
-  // 古い候補の PR は閉じる（列車は常に1本）。
-  for (const pr of ghJson("pr", "list", "--repo", REPO, "--base", PROD, "--state", "open", "--json", "number,headRefName", "-L", "50") || []) {
-    if (pr.headRefName.startsWith("rc/") && pr.headRefName !== branch) {
-      gh("pr", "close", String(pr.number), "--repo", REPO, "--delete-branch", "--comment", `新しい候補 ${branch} に置き換えます。`);
-      log(`古い候補 PR #${pr.number}（${pr.headRefName}）を閉じました`);
-    }
+  // 列車は常に 1 本。ほかの昇格 PR が開いていれば、別の人（agent）のリリースが走っている見込みなので止まる
+  // （黙って閉じると、その人の待ちが merge できずに終わり、変更が本番に出ないまま残る。2026-12-09 に起きた）。
+  // 自分の赤い候補を置き換えるときだけ --replace で閉じる。
+  const others = (ghJson("pr", "list", "--repo", REPO, "--base", PROD, "--state", "open", "--json", "number,headRefName", "-L", "50") || []).filter(
+    (pr) => pr.headRefName.startsWith("rc/") && pr.headRefName !== branch,
+  );
+  if (others.length && !flag("--replace"))
+    throw new Stop(13, [
+      `ほかの昇格 PR が開いています: ${others.map((pr) => `#${pr.number}（${pr.headRefName}）`).join("、")}。`,
+      "その列車が merge・配信まで終わるのを待ってから、やり直してください（main の Verify が終わり、develop に main が戻るまで）。",
+      "自分の赤い候補を置き換えるときだけ --replace を付けます。",
+    ].join("\n"));
+  for (const pr of others) {
+    gh("pr", "close", String(pr.number), "--repo", REPO, "--delete-branch", "--comment", `新しい候補 ${branch} に置き換えます（--replace）。`);
+    log(`古い候補 PR #${pr.number}（${pr.headRefName}）を閉じました`);
   }
   git("push", "-q", "origin", `${sha}:refs/heads/${branch}`);
   let pr = (ghJson("pr", "list", "--repo", REPO, "--head", branch, "--base", PROD, "--state", "open", "--json", "number", "-L", "1") || [])[0]?.number;
