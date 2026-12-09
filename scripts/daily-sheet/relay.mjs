@@ -58,13 +58,53 @@ async function secret(cfg) {
   return stdout.trim();
 }
 
+/**
+ * gog に渡す環境。mini の gog は鍵を暗号化ファイル（file keyring）に置き、その合言葉をログインシェル（~/.zshenv）が
+ * GOG_KEYRING_PASSWORD に入れている。launchd の常駐はシェルを通らないので、同じファイルから読んで gog にだけ渡す
+ * （2026-12-09: 常駐だけ「no TTY available for keyring file backend password prompt」で落ちた）。値はログに出さない。
+ */
+const KEYRING_PASS =
+  process.env.GOG_KEYRING_PASS_FILE ||
+  join(homedir(), ".local/state/gog-setup/keyring-pass");
+async function gogEnv() {
+  if (process.env.GOG_KEYRING_PASSWORD) return process.env;
+  try {
+    const pass = (await readFile(KEYRING_PASS, "utf8")).trim();
+    if (pass)
+      return {
+        ...process.env,
+        GOG_KEYRING_BACKEND: "file",
+        GOG_KEYRING_PASSWORD: pass,
+      };
+  } catch {
+    /* ファイルが無ければ gog の既定（キーチェーン）に任せる */
+  }
+  return process.env;
+}
+/** gog の失敗の種類。標準エラーには氏名やメールが混ざりうるので、種類だけを取り出して返す・記録する。 */
+export function gogFailure(stderr) {
+  const s = String(stderr ?? "");
+  if (/keyring/i.test(s)) return "gog_keyring";
+  if (/invalid_grant|expired|revoked|unauthorized_client|reauth/i.test(s))
+    return "gog_auth_expired";
+  if (/PERMISSION_DENIED|403|insufficient/i.test(s)) return "gog_permission";
+  if (/timeout|ETIMEDOUT|ENOTFOUND|ECONNRESET|network|dial tcp/i.test(s))
+    return "gog_network";
+  return "gog_failed";
+}
 async function gog(cfg, argv) {
-  const { stdout } = await run(
-    GOG,
-    [...argv, "-a", cfg.account, "--json", "--no-input"],
-    { maxBuffer: 32 * 1024 * 1024, timeout: 60_000 },
-  );
-  return JSON.parse(stdout);
+  try {
+    const { stdout } = await run(
+      GOG,
+      [...argv, "-a", cfg.account, "--json", "--no-input"],
+      { maxBuffer: 32 * 1024 * 1024, timeout: 60_000, env: await gogEnv() },
+    );
+    return JSON.parse(stdout);
+  } catch (e) {
+    const err = new Error("gog failed");
+    err.kind = e?.killed ? "gog_network" : gogFailure(e?.stderr);
+    throw err;
+  }
 }
 const range = (cfg, from, to = "") =>
   `'${cfg.tab.replaceAll("'", "''")}'!A${from}:L${to}`;
@@ -110,8 +150,26 @@ async function batchUpdate(cfg, cells, input) {
 }
 const jstYear = () => new Date(Date.now() + 9 * 3600_000).getUTCFullYear();
 
+/** 失敗の知らせ。原因と、人が次にすることを書く。 */
+export function failureMessage(kind, wrote) {
+  const why =
+    {
+      gog_keyring:
+        "mini の常駐が Google の鍵（gog）を開けませんでした。mini の設定の問題で、作業ボードの係が直します。",
+      gog_auth_expired:
+        "mini の学校のアカウントの Google の許可が切れています。作業ボードの係が mini で許可をやり直します。",
+      gog_permission:
+        "mini の学校のアカウントに管理簿を書く権限がありません（共有の設定を確かめてください）。",
+      gog_network:
+        "mini から Google へつながりませんでした（通信）。少し待ってもう一度押してください。",
+    }[kind] ?? "mini から管理簿を読み書きできませんでした。";
+  return wrote
+    ? `${why} 書いている途中で止まったので、管理簿の今日の行を見て確かめてください（もう一度押しても行は増えません）。`
+    : `${why} 管理簿には何も書いていません。今日の分は「コピーする」で貼れます。`;
+}
+
 /** 1 件の頼みを管理簿へ入れる。結果は作業ボードへ返す形（中身・氏名を含めない）。 */
-export async function apply(cfg, job, { write = true } = {}) {
+export async function apply(cfg, job, { write = true, stage = {} } = {}) {
   const values = await readTable(cfg);
   const plan = planWrite({
     tab: cfg.tab,
@@ -141,6 +199,7 @@ export async function apply(cfg, job, { write = true } = {}) {
   };
   if (!write) return { ok: true, dryRun: true, ...base };
   // 日付（A）だけはシートに日付として読ませる（USER_ENTERED）。ほかは書いた文字のまま（RAW。"=" で始まる文も数式にしない）。
+  stage.wrote = true;
   await batchUpdate(
     cfg,
     plan.cells.filter((c) => c.input === "USER_ENTERED"),
@@ -182,16 +241,23 @@ async function once(cfg, token) {
   if (!job) return false;
   log("job", job.id, "rows", job.rows.length);
   let result;
+  const stage = { wrote: false };
   try {
-    result = await apply(cfg, job);
+    result = await apply(cfg, job, { stage });
   } catch (e) {
-    // gog の失敗（権限・通信）。標準エラーに中身が混ざりうるので、種類だけを返す。
-    log("job", job.id, "gog failed", e?.code ?? "", e?.killed ? "timeout" : "");
+    // gog の失敗。標準エラーに中身が混ざりうるので、種類だけを返す・記録する。
+    const kind = e?.kind ?? "gog_failed";
+    log(
+      "job",
+      job.id,
+      "gog failed",
+      kind,
+      stage.wrote ? "after-write" : "before-write",
+    );
     result = {
       ok: false,
-      error: "sheet_unavailable",
-      message:
-        "mini から管理簿を読み書きできませんでした（Google の許可か通信）。管理簿を見て、入っていなければコピーで貼ってください。",
+      error: kind,
+      message: failureMessage(kind, stage.wrote),
     };
   }
   log(
@@ -223,7 +289,14 @@ function interval() {
 async function main() {
   const cfg = await loadConfig();
   if (args.has("--dry-run")) {
-    const values = await readTable(cfg);
+    let values;
+    try {
+      values = await readTable(cfg);
+    } catch (e) {
+      console.log(`管理簿を読めません: ${e?.kind ?? "gog_failed"}`);
+      process.exitCode = 1;
+      return;
+    }
     console.log(
       headerOk(values)
         ? `表の形 OK（${cfg.tab}、${HEADER_ROW} 行目が見出し、${HEADER_ROW + values.length - 1} 行目まで記入あり）`
@@ -237,6 +310,15 @@ async function main() {
     return;
   }
   log("start", cfg.tab);
+  // 起動したら、書かずに読むだけで確かめる（常駐の環境で gog が使えるか）。結果の種類だけを記録する。
+  try {
+    log(
+      "self-check",
+      headerOk(await readTable(cfg)) ? "ok" : "header_mismatch",
+    );
+  } catch (e) {
+    log("self-check failed", e?.kind ?? "gog_failed");
+  }
   let wait = 0;
   for (;;) {
     await sleep(wait);
