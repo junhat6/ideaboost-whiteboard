@@ -52,7 +52,11 @@ for (const theme of ["light", "dark"] as const)
           p = person.getBoundingClientRect(),
           h = amount.getBoundingClientRect(),
           css = getComputedStyle(button);
-        const node = text.firstChild!;
+        // 題の主題（ADR 033）で主題と説明が別の要素になっても、題の全文字を順に測る。
+        const nodes: Text[] = [];
+        const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode())
+          nodes.push(n as Text);
         const visible = [] as {
           char: string;
           top: number;
@@ -61,34 +65,42 @@ for (const theme of ["light", "dark"] as const)
           bottom: number;
         }[];
         const glyphs = [];
-        for (let i = 0; i < node.textContent!.length; i++) {
-          const range = document.createRange();
-          range.setStart(node, i);
-          range.setEnd(node, i + 1);
-          const r = range.getBoundingClientRect();
-          if (r.width) glyphs.push({char: node.textContent![i], top: r.top, bottom: r.bottom, left: r.left, right: r.right});
-          if (
-            r.width &&
-            r.top >= area.top - 1 &&
-            r.bottom <= area.bottom + 1 &&
-            r.left >= area.left - 1 &&
-            r.right <= area.right + 1
-          )
-            visible.push({
-              char: node.textContent![i],
-              top: r.top,
-              left: r.left,
-              right: r.right,
-              bottom: r.bottom,
-            });
-        }
+        for (const node of nodes)
+          for (let i = 0; i < node.textContent!.length; i++) {
+            const range = document.createRange();
+            range.setStart(node, i);
+            range.setEnd(node, i + 1);
+            const r = range.getBoundingClientRect();
+            if (r.width)
+              glyphs.push({
+                char: node.textContent![i],
+                top: r.top,
+                bottom: r.bottom,
+                left: r.left,
+                right: r.right,
+              });
+            if (
+              r.width &&
+              r.top >= area.top - 1 &&
+              r.bottom <= area.bottom + 1 &&
+              r.left >= area.left - 1 &&
+              r.right <= area.right + 1
+            )
+              visible.push({
+                char: node.textContent![i],
+                top: r.top,
+                left: r.left,
+                right: r.right,
+                bottom: r.bottom,
+              });
+          }
         const intersects = (r: (typeof visible)[number], box: DOMRect) =>
           r.left < box.right &&
           r.right > box.left &&
           r.top < box.bottom &&
           r.bottom > box.top;
         return {
-          title: node.textContent,
+          title: text.textContent,
           glyphs,
           textArea: area.toJSON(),
           buttonArea: buttonBox.toJSON(),
@@ -113,7 +125,15 @@ for (const theme of ["light", "dark"] as const)
           scrollable: text.scrollHeight > text.clientHeight + 1,
         };
       });
-      console.log(JSON.stringify({metric: "compact-title-card", width: page.viewportSize()!.width, theme, index, ...m}));
+      console.log(
+        JSON.stringify({
+          metric: "compact-title-card",
+          width: page.viewportSize()!.width,
+          theme,
+          index,
+          ...m,
+        }),
+      );
       expect(m.title).toBe(titles[index]);
       expect(m.font).toBeGreaterThanOrEqual(11);
       expect(m.visibleLines).toBeGreaterThanOrEqual(3);

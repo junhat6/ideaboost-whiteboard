@@ -513,3 +513,64 @@ test("実model: 前の Sprint の手選びは、現在 Sprint が分かったら
   assert.equal(h.run("alignSelectionToSprint()"), true);
   assert.deepEqual(h.preference().ids, sprint14);
 });
+
+test("実model: 表示はチームで共有し（ADR 033）、選んだ Sprint が今と違えば今の Sprint の PBI 全件に戻す", async () => {
+  const ids = ["p0", "p1", "p2", "p3", "p4", "p5"];
+  // このブラウザーに残った古い手選び。共有が読めれば使わない。
+  const h = harness({ [selectionKey]: { mode: "manual", ids, topN: 6 } });
+  h.run(
+    "state.lanes.forEach((l, i) => { l.milestone = i % 3 === 0 ? null : { number: i < 6 ? 13 : 14 }; })",
+  );
+  const posts: any[] = [];
+  h.context.announce = () => {};
+  h.context.crypto = crypto;
+  h.context.fetch = async (_url: string, init?: any) => {
+    const body = init?.body ? JSON.parse(init.body) : null;
+    if (body) posts.push(body);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        display: body
+          ? { ...body, revision: "r-" + posts.length }
+          : h.context.serverDisplay,
+      }),
+    };
+  };
+  h.context.sprint = 14;
+  // 共有がまだ無い（null）→ 今の Sprint の PBI 全件。
+  h.context.serverDisplay = null;
+  await h.run("loadSharedDisplay()");
+  assert.deepEqual([...h.run("selectedIds()")], ["p7", "p8", "p10", "p11"]);
+  // 前の Sprint の共有は使わない。
+  h.context.serverDisplay = {
+    mode: "manual",
+    ids: ["p1"],
+    topN: 6,
+    sprint: 13,
+    revision: "r-old",
+  };
+  await h.run("loadSharedDisplay()");
+  assert.deepEqual([...h.run("selectedIds()")], ["p7", "p8", "p10", "p11"]);
+  // 今の Sprint の共有は全員に同じに出る。
+  h.context.serverDisplay = {
+    ...h.context.serverDisplay,
+    sprint: 14,
+    ids: ["p8"],
+  };
+  await h.run("loadSharedDisplay()");
+  assert.deepEqual([...h.run("selectedIds()")], ["p8"]);
+  // 選び直すと共有へ送る（前に読んだ revision を期待値にする）。
+  await h.run(
+    'saveDisplay(displayScope(), {mode:"manual", ids:["p7","p8"], topN:6})',
+  );
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].ids, ["p7", "p8"]);
+  assert.equal(posts[0].sprint, 14);
+  assert.equal(posts[0].expectedRevision, "r-old");
+  assert.deepEqual([...h.run("selectedIds()")], ["p7", "p8"]);
+  // 共有が読めない・現在 Sprint が分からないときは、このブラウザーの選択のまま。
+  h.context.sprint = null;
+  assert.equal(h.run("sharedSelection()"), null);
+});

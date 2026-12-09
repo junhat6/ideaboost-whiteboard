@@ -1909,3 +1909,77 @@ test("学校日程だけの GET は保存済みの日程を返し、GitHub の�
   assert.equal((await read("?milestone=x")).status, 400);
   assert.equal(f.reads, before);
 });
+
+// ボードの表示の共有（ADR 033）。誰かが選んだ PBI は全員に同じに出る。revision で競合を検出し、同じ requestId は同じ結果。
+test("ボードの表示（ADR 033）は 1 件を共有し、revision で競合を検出し、同じ requestId は同じ結果で、GitHub を読まない", async () => {
+  const f = fixture();
+  const read = async () =>
+    (
+      await f.history.fetch(new Request("https://test/api/board-display"))
+    ).json();
+  const write = (body: Record<string, unknown>, origin = "https://test") =>
+    f.history.fetch(
+      reviewWrite(body, origin, "https://test/api/board-display"),
+    );
+  assert.deepEqual(await read(), { ok: true, display: null });
+  const id = crypto.randomUUID();
+  const choice = {
+    mode: "manual",
+    ids: ["I_a", "I_b"],
+    topN: 6,
+    sprint: 14,
+    expectedRevision: "0",
+  };
+  const first: any = await (await write({ ...choice, requestId: id })).json();
+  assert.equal(first.ok, true);
+  assert.deepEqual(first.display.ids, ["I_a", "I_b"]);
+  assert.match(first.display.revision, /^[a-f0-9-]{36}$/);
+  assert.deepEqual((await read()).display, first.display);
+  // 同じ requestId は同じ結果。中身が違えば 409（上書きしない）。
+  assert.deepEqual(
+    await (await write({ ...choice, requestId: id })).json(),
+    first,
+  );
+  assert.equal(
+    (await write({ ...choice, ids: ["I_c"], requestId: id })).status,
+    409,
+  );
+  // 古い revision の書き込みは競合。今の値を返し、上書きしない。
+  const stale = await write({ ...choice, requestId: crypto.randomUUID() });
+  assert.equal(stale.status, 409);
+  assert.deepEqual(((await stale.json()) as any).display, first.display);
+  const next: any = await (
+    await write({
+      ...choice,
+      mode: "top",
+      ids: [],
+      topN: 3,
+      expectedRevision: first.display.revision,
+      requestId: crypto.randomUUID(),
+    })
+  ).json();
+  assert.equal(next.display.mode, "top");
+  assert.notEqual(next.display.revision, first.display.revision);
+  // 別の Origin・形の違う本文・query は受け取らない。
+  assert.equal(
+    (await write({ ...choice, requestId: crypto.randomUUID() }, "https://evil"))
+      .status,
+    403,
+  );
+  for (const bad of [
+    { ...choice, requestId: crypto.randomUUID(), extra: 1 },
+    { ...choice, requestId: crypto.randomUUID(), ids: ["a", "a"] },
+    { ...choice, requestId: crypto.randomUUID(), ids: ["<b>"] },
+    { ...choice, requestId: crypto.randomUUID(), sprint: 0 },
+    { ...choice, requestId: crypto.randomUUID(), mode: "all" },
+    { ...choice, requestId: "x" },
+  ])
+    assert.equal((await write(bad)).status, 400, JSON.stringify(bad));
+  assert.equal(
+    (await f.history.fetch(new Request("https://test/api/board-display?x=1")))
+      .status,
+    400,
+  );
+  // 表示の読み書きは GitHub の観測を走らせない。
+  assert.equal(f.reads, 0);
+});
