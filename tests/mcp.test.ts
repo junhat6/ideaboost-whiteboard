@@ -535,7 +535,7 @@ test("MCP の書き込みは利用者ごとのレート制限を通り、超え�
   }
 });
 
-test("付箋が無効なら /mcp は付箋の道具を出さず board_* だけを返し、付箋の DO へ送らない（2026-12-09）", async () => {
+test("付箋が無効なら /mcp は付箋の道具を出さず board_*・scrum_* だけを返し、付箋の DO へ送らない（2026-12-09）", async () => {
   const notes = notesDo();
   for (const extra of [
     { TEAM_NOTES_ENABLED: "false" },
@@ -556,6 +556,8 @@ test("付箋が無効なら /mcp は付箋の道具を出さず board_* だけ�
         "board_review",
         "board_sprint",
         "board_tasks",
+        "scrum_read",
+        "scrum_write",
       ],
       JSON.stringify(extra),
     );
