@@ -29,6 +29,8 @@
   ];
   const TABS = [
     ["now", "今"],
+    ["plan", "予定"],
+    ["pbi", "PBI"],
     ["flow", "ながれ"],
   ];
   const tabKeys = () => TABS.map(([k]) => k);
@@ -443,7 +445,153 @@
       .join("")}</div>`;
   }
 
-  const VIEWS = { now: viewNow };
+  // ---- PBI ----
+  const opened = new Set();
+  function pbiState(p) {
+    if (p.finished) return "done";
+    if (p.waiting.length) return "stuck";
+    return p.started ? "doing" : "";
+  }
+  function viewPbi(m) {
+    const groups = [...GENRES.map(([n]) => n), null]
+      .map((g) => {
+        const ys = m.pbis.filter((p) => (p.lane.genre ?? null) === g);
+        if (!ys.length) return "";
+        const sp = ys.reduce((a, p) => a + (m.points[p.lane.number] ?? 0), 0);
+        const left = ys.reduce((a, p) => a + p.left, 0);
+        return (
+          `<h2 class="vw-grp" data-genre="${genreKey(g)}"><span class="vw-dot"></span>${esc(g ?? "未設定")}<span>${f1(sp)} SP ／ 残り ${f1(left)}h</span></h2>` +
+          ys
+            .map((p) => {
+              const id = p.lane.id,
+                open = opened.has(id),
+                st = pbiState(p),
+                rate = p.tasks.length ? (p.done / p.tasks.length) * 100 : 0,
+                sp = m.points[p.lane.number];
+              const row = `<button type="button" class="vw-prow" data-pbi="${esc(id)}" aria-expanded="${open}" aria-controls="vw-tasks-${esc(id)}"><span class="vw-st ${st}" style="--p:${rate}%" aria-label="${st === "done" ? "済み" : st === "stuck" ? "返事待ち" : st === "doing" ? "作業中" : "これから"}"></span><span class="vw-ttl">${esc(subject(p.lane.title))}${p.waiting.length && !p.finished ? ' <span class="vw-pill w">返事待ち</span>' : ""}</span><span class="vw-track" aria-hidden="true"><i style="width:${rate}%"></i></span><span class="vw-cnt vw-num">${p.done}/${p.tasks.length}</span>${avatars(owners(p))}<span class="vw-sp vw-num">${typeof sp === "number" ? `${f1(sp)} SP` : ""}</span></button>`;
+              const tasks = open
+                ? `<div class="vw-tasks" id="vw-tasks-${esc(id)}">${
+                    p.tasks.length
+                      ? p.tasks
+                          .map(
+                            (t) =>
+                              `<div><span class="vw-st sm ${complete(t) ? "done" : columnOf(t) === "Wait" ? "stuck" : ""}"></span>${complete(t) ? `<s>${esc(t.title)}</s>` : esc(t.title)}${columnOf(t) === "Wait" && !complete(t) ? '<span class="vw-pill w">返事待ち</span>' : ""}<span class="vw-h vw-num">${typeof t.estimateHours === "number" ? f1(t.estimateHours) + "h" : ""}</span>${t.assignees?.length ? avatars(t.assignees) : ""}</div>`,
+                          )
+                          .join("")
+                      : '<p class="vw-quiet">Task はまだありません</p>'
+                  }</div>`
+                : "";
+              return row + tasks;
+            })
+            .join("")
+        );
+      })
+      .join("");
+    return `<div class="vw-wide">${groups || '<p class="vw-quiet">PBI はありません</p>'}</div>`;
+  }
+
+  // ---- 予定 ----
+  const dayNum = (d) => Date.parse(d + "T00:00:00Z") / 86400_000;
+  const PLAN_END = "2027-02-08";
+  function viewPlan(m) {
+    const plan = Array.isArray(m.snap.plan) ? m.snap.plan : [];
+    const sprints = (m.snap.scope?.milestones || [])
+      .map((s) => {
+        const w = s.assignmentWindow;
+        if (!w) return null;
+        return {
+          number: s.number,
+          title: s.title,
+          start: jstDay(Date.parse(w.startAt)),
+          end: jstDay(Date.parse(w.endAt) - 1),
+          review: s.dueOn ? s.dueOn.slice(0, 10) : null,
+        };
+      })
+      .filter(Boolean);
+    const today = jstDay(Date.now());
+    const current = sprints.find((s) => s.start <= today && today <= s.end);
+    const from = current?.start ?? today;
+    const last = [PLAN_END, ...plan.map((e) => e.end || e.start)].sort().at(-1);
+    const span = Math.max(14, dayNum(last) - dayNum(from) + 3);
+    const pc = (d) => ((dayNum(d) - dayNum(from)) / span) * 100;
+    const visible = (d) =>
+      dayNum(d) >= dayNum(from) && dayNum(d) <= dayNum(from) + span;
+    const lanes = [["スプリント", "sprint"], ...GENRES].filter(
+      ([n]) => !genre || n === "スプリント" || n === genre,
+    );
+    const months = [];
+    for (
+      let d = new Date(from + "T00:00:00Z");
+      dayNum(d.toISOString().slice(0, 10)) <= dayNum(from) + span;
+      d.setUTCDate(d.getUTCDate() + 1)
+    )
+      if (d.getUTCDate() === 1 || !months.length)
+        months.push([d.toISOString().slice(0, 10), `${d.getUTCMonth() + 1}月`]);
+    const body = lanes
+      .map(([name, key]) => {
+        const bands = [],
+          marks = [];
+        if (key === "sprint") {
+          for (const s of sprints)
+            if (s.end >= from)
+              bands.push({
+                start: s.start < from ? from : s.start,
+                end: s.end,
+                title: s.title.replace(/^Sprint\s*/, "S"),
+                cls: s === current ? "now" : "",
+              });
+        } else {
+          // 記録の Sprint ごとに、そのジャンルの PBI の主題を帯にする（今の Sprint で絞り込みの範囲）。
+          const ys = m.pbis.filter((p) => p.lane.genre === name);
+          if (current && ys.length)
+            bands.push({
+              start: current.start,
+              end: current.end,
+              title: ys.map((p) => subject(p.lane.title)).join("・"),
+              cls: "",
+            });
+        }
+        for (const e of plan)
+          if (e.lane === name)
+            (e.end ? bands : marks).push({
+              start: e.start < from ? from : e.start,
+              end: e.end,
+              title: e.title,
+              cls: "",
+            });
+        const rows = [];
+        for (const b of bands
+          .filter((b) => b.end >= from)
+          .sort((a, b) => a.start.localeCompare(b.start))) {
+          let r = rows.findIndex((end) => end < b.start);
+          if (r < 0) r = rows.push("") - 1;
+          rows[r] = b.end;
+          b.row = r;
+        }
+        const n = Math.max(1, rows.length);
+        return `<div class="vw-gl" data-genre="${key === "sprint" ? "none" : key}" style="--rows:${n}"><span class="vw-gl-name">${key === "sprint" ? "" : '<span class="vw-dot"></span>'}${esc(name)}</span><div class="vw-gt">${bands
+          .filter((b) => b.end >= from)
+          .map(
+            (b) =>
+              `<div class="vw-gb ${b.cls}" style="left:${pc(b.start)}%;width:${Math.max(0.6, pc(b.end) - pc(b.start) + 100 / span)}%;top:${6 + b.row * 26}px" title="${esc(b.title)}（${ymd(b.start)}〜${ymd(b.end)}）">${esc(b.title)}</div>`,
+          )
+          .join("")}${marks
+          .filter((e) => visible(e.start))
+          .map(
+            (e) =>
+              `<div class="vw-gm" style="left:${pc(e.start) + 50 / span}%"><i></i><span>${esc(e.title)} ${ymd(e.start)}</span></div>`,
+          )
+          .join(
+            "",
+          )}<u style="left:${pc(today) + 50 / span}%" aria-hidden="true"></u></div></div>`;
+      })
+      .join("");
+    return `<div class="vw-panel vw-gantt" role="img" aria-label="予定 ${ymd(from)}〜${ymd(last)}"><div class="vw-gh"><span></span><div class="vw-gt">${months
+      .map(([d, t]) => `<b style="left:${pc(d)}%">${t}</b>`)
+      .join("")}</div></div>${body}</div>`;
+  }
+
+  const VIEWS = { now: viewNow, plan: viewPlan, pbi: viewPbi };
 
   // ---- 枠（タブと絞り込み） ----
   function paintBar(m) {
@@ -549,6 +697,18 @@
       }
     };
     for (const box of [bar, dock]) box?.addEventListener("click", onClick);
+    // PBI の行を押すと Task を開く・閉じる。
+    $("#view-screen").addEventListener("click", (e) => {
+      const row = e.target.closest("[data-pbi]");
+      if (!row) return;
+      const id = row.dataset.pbi;
+      if (opened.has(id)) opened.delete(id);
+      else opened.add(id);
+      paint();
+      requestAnimationFrame(() =>
+        $(`#view-screen [data-pbi="${CSS.escape(id)}"]`)?.focus(),
+      );
+    });
     $("#view-tabs").addEventListener("keydown", (e) => {
       const keys = tabKeys(),
         i = keys.indexOf(tab);
