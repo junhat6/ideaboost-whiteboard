@@ -23,16 +23,21 @@ Status は `未整理・壁打ち中・着手可能・作業中・レビュー�
 
 `node scripts/scrum-import.mjs --milestone 14 --dry-run` で GitHub（ラベル `scrum-record`）を読んで数字だけ出し、`--dry-run` を外し、鍵を `SCRUM_BOT_SECRET="$(op read 'op://Automation/ideaboost SCRUM_BOT_SECRET/credential')"` で渡すと `/bot/scrum` へ 1 回で書いて、読み直した数字（PBI の件数・SP・Task の件数・見積もり時間・未設定・閉じた Task）が GitHub と一致するか照らす。GitHub は読むだけ。ref は `github:<番号>` なので、何度流しても増えない。
 
-## 読み元の切り替え（Sprint 15 の最初に 1 回）
+終わった Sprint は `--done-only` を付けると、ベロシティの分（Sprint と、完了で閉じた PBI の題・SP）だけを写す（本文・Task は写さない）。板のベロシティは直近 3 つの終わった Sprint を数えるので、切り替える前に入れておく。
 
-画面の読み元は `wrangler.jsonc` の `SCRUM_SOURCE` の 1 か所で決まる（`github` が今、`board` が記録）。
+## 読み元の切り替え（2026-12-09 に board へ切り替えた）
 
-1. bot が Sprint 15 を立てる: `{"op":"sprint","number":15,"title":"Sprint 15","start":"<開始日>","review":"<レビュー日>","goal":"…"}` と、Sprint 15 の PBI・Task（Sprint 14 から持ち越すものは `{"op":"pbi","ref":"github:<番号>","sprint":15}` で Sprint だけ移す）。
-2. Sprint 14 の最後の状態を取り込み直す: `node scripts/scrum-import.mjs --milestone 14`（数字の一致を確かめる）。
+画面の読み元は `wrangler.jsonc` の `SCRUM_SOURCE` の 1 か所で決まる（`github` が前、`board` が記録）。
+
+1. 終わった直近 3 Sprint のベロシティの分を入れる: `--milestone 11 --done-only`・`12`・`13`（それぞれ数字の一致を確かめる）。
+2. 今の Sprint の最後の状態を取り込み直す: `node scripts/scrum-import.mjs --milestone 14`（数字の一致を確かめる）。
 3. `SCRUM_SOURCE` を `"board"` にして develop へ入れ、`npm run release` で本番へ出す。
-4. 開始日に `{"op":"baseline","sprint":15}` で最初の重みを残す。
-5. 本番の板で Sprint 15 の PBI・SP・Task の時間が bot の `summary` と同じかを見る。戻すときは `SCRUM_SOURCE` を `"github"` に戻して出し直す（記録は消えない）。
+4. 本番の板・デイリー・レビュー用まとめで、PBI の件数・SP・Task の時間・ベロシティが取り込みの数字と同じかを見る。
 
-`board` の間、GitHub の Issue・Project は読みも書きもしない。板の上の編集（Status・見積もり・担当・Close・タスク作成）と Issue 番号の経路（詳細のコメント・リアクション・紐づく PR）は閉じる（書き込みは 409 `scrum_board_read_only`、読み取りは 404 `scrum_board_no_issue`）。PR・コミットの跡（Issue なしの PR、デイリーの活動）は今までどおり読む。記録の直しは bot か MCP の `scrum_write` で行う。記録だけの PBI・Task の番号は `100000 + id` で表示する（GitHub の Issue 番号と重ならない）。
+**戻し方**: `wrangler.jsonc` の `SCRUM_SOURCE` を `"github"` に戻して develop へ入れ、`npm run release` で出し直す。記録は消えない（DO に残る）。ただし board の間に板で直したものは GitHub の Issue へは入っていないので、戻した後は GitHub の値が見える（必要なら人が GitHub で直す）。
+
+次の Sprint（15 から）は Issue・Project を使わない。bot が `{"op":"sprint","number":15,…}` と PBI・Task を書き（Sprint 14 から持ち越すものは `{"op":"pbi","ref":"github:<番号>","sprint":15}` で Sprint だけ移す）、開始日に `{"op":"baseline","sprint":15}` で最初の重みを残す。
+
+`board` の間、GitHub の Issue・Project は読みも書きもしない。板の上の編集（題・本文・担当・Status・Close / 再開・SP・見積もり・親・Sprint、＋タスク、PBI 作成、PBI の並べ替え）は記録へ書く（画面の操作は前と同じ）。Issue 番号の残りの経路（詳細のコメント・リアクション・紐づく PR、付箋からの Issue 作成）は閉じる（書き込みは 409 `scrum_board_read_only`、読み取りは 404 `scrum_board_no_issue`）。PR・コミットの跡（Issue なしの PR、デイリーの活動）は今までどおり読む。記録だけの PBI・Task の番号は短い番号（その時点の最大の番号 + 1）で、取り込んだものは元の Issue 番号のまま。
 
 2026-12-09 に本番の記録へ Sprint 14 を取り込み、GitHub と一致した: PBI 16 件・34 SP（未設定 0）、Task 46 件・見積もり 129.5 h（未設定 1 件）、閉じた Task 8 件。取り込み直しの変更は 0 件。

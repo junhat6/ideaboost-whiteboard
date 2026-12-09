@@ -61,6 +61,13 @@
     issue.url === ISSUE_BASE + issue.number
       ? issue.url
       : null;
+  // 学校のスクラムの記録（SCRUM_SOURCE=board、ADR 032）で作ったものは GitHub の URL を持たない。番号だけで受け取る。
+  const created = (issue) =>
+    !!href(issue) ||
+    (Number.isSafeInteger(issue?.number) &&
+      issue.number > 0 &&
+      issue.url === null &&
+      issue.source === "scrum");
 
   function openPbis() {
     let lanes = [];
@@ -154,7 +161,7 @@
     box.hidden = !text;
     if (!text) return;
     box.append(document.createTextNode(text));
-    if (link) {
+    if (link?.href) {
       const a = document.createElement("a");
       a.textContent = link.label;
       a.href = link.href;
@@ -172,12 +179,15 @@
     list.replaceChildren(
       ...made.map(({ issue, title, parent }) => {
         const li = document.createElement("li");
-        const a = document.createElement("a");
-        a.href = issue.url;
+        const url = href(issue);
+        const a = document.createElement(url ? "a" : "span");
         a.textContent = `#${issue.number}`;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.referrerPolicy = "no-referrer";
+        if (url) {
+          a.href = url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.referrerPolicy = "no-referrer";
+        }
         const text = document.createElement("span");
         text.className = "task-made-title";
         text.textContent = title;
@@ -316,13 +326,13 @@
       const pending = window.Whiteboard?.createTask?.(parent, body);
       if (!pending) throw new Error("unavailable");
       issue = (await pending).issue;
-      if (!href(issue)) {
+      if (!created(issue)) {
         // 成功の形で番号が読めない。作れたかどうかを示せないので結果不明として止める。
         issue = null;
         throw Object.assign(new Error("invalid"), { ambiguous: true });
       }
     } catch (e) {
-      if (e.latestIssue && href(e.latestIssue)) {
+      if (e.latestIssue && created(e.latestIssue)) {
         issue = e.latestIssue;
         warning =
           e.serverError === "partial_issue"

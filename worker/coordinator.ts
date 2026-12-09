@@ -40,7 +40,9 @@ const ANONYMOUS = "public-anonymous";
 const ownedKey = async (user: string) => "comments-by:" + (await digest(user));
 interface IssueReceipt {
   number: number;
-  url: string;
+  /** 学校のスクラムの記録（SCRUM_SOURCE=board、ADR 032）で作ったものは URL が無い（source: "scrum"）。 */
+  url: string | null;
+  source?: "scrum";
 }
 /** Persist only request digests and outcomes, never GitHub Issue content or credentials. */
 interface RecordEntry {
@@ -347,12 +349,14 @@ export class MutationCoordinator {
     };
     // An upstream timeout can still complete after our readback. Keep the fence on uncertainty.
     if (outcome.ambiguous) return response;
-    const issued =
-      creates &&
-      Number.isSafeInteger(outcome.issue?.number) &&
-      typeof outcome.issue?.url === "string"
-        ? // Issue の内容（タイトルなど）は残さない。番号と URL だけ。
-          { number: outcome.issue!.number, url: outcome.issue!.url }
+    const issued: IssueReceipt | null =
+      creates && Number.isSafeInteger(outcome.issue?.number)
+        ? typeof outcome.issue?.url === "string"
+          ? // Issue の内容（タイトルなど）は残さない。番号と URL だけ。
+            { number: outcome.issue!.number, url: outcome.issue!.url }
+          : outcome.issue?.url === null && outcome.issue?.source === "scrum"
+            ? { number: outcome.issue!.number, url: null, source: "scrum" }
+            : null
         : null;
     await this.storage.transaction(async (tx) => {
       await tx.put(key, {

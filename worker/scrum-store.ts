@@ -42,7 +42,7 @@ export const SCRUM_LIMITS = {
   /** 保存できる PBI と Task の合計。学校の 1 年分（数十 Sprint）でも足りる。 */
   items: 5000,
   title: 256,
-  body: 20000,
+  body: 60000,
   goal: 4000,
   assignees: 10,
   points: 100,
@@ -62,6 +62,11 @@ export type ItemKind = "pbi" | "task";
 export type CloseReason = "completed" | "not_planned";
 export type ScrumItem = {
   id: number;
+  /**
+   * 人に見せる番号（#番号）。記録の中で重ならない。GitHub から取り込んだもの（ref が github:<番号>）は元の Issue 番号、
+   * 記録だけのものは作った時点の最大の番号の次（Sprint 14 の続きの短い番号）。
+   */
+  number: number;
   kind: ItemKind;
   ref: string | null;
   /** Task の親の PBI の id。PBI では null。 */
@@ -156,6 +161,7 @@ const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 function rowItem(r: Row): ScrumItem {
   return {
     id: Number(r.id),
+    number: Number(r.number),
     kind: r.kind as ItemKind,
     ref: (r.ref as string) ?? null,
     pbi: num(r.parent),
@@ -433,6 +439,7 @@ export type ApplyResult =
       results: {
         op: string;
         id?: number;
+        number?: number;
         ref?: string | null;
         sprint?: number;
         created?: boolean;
@@ -462,6 +469,36 @@ export class ScrumStore {
     private now: () => number = Date.now,
   ) {
     for (const s of SCHEMA) storage.sql.exec(s);
+    // 第 2 段（2026-12-09）で足した番号の列。古い表には足して、無い行に番号を振る。
+    const columns = storage.sql
+      .exec(`PRAGMA table_info(items)`)
+      .toArray()
+      .map((c) => c.name);
+    if (!columns.includes("number"))
+      storage.sql.exec(`ALTER TABLE items ADD COLUMN number INTEGER`);
+    for (const r of this.q(
+      `SELECT id, ref FROM items WHERE number IS NULL ORDER BY id`,
+    ))
+      this.q(
+        `UPDATE items SET number = ? WHERE id = ?`,
+        this.nextNumber(r.ref as string | null),
+        Number(r.id),
+      );
+    storage.sql.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS items_number ON items (number)`,
+    );
+  }
+  /** 新しい行の番号。github:<番号> の ref で、その番号が空いていればそれ、ほかは最大の次。 */
+  private nextNumber(ref: string | null) {
+    const gh = /^github:(\d{1,9})$/.exec(ref ?? "");
+    if (
+      gh &&
+      !this.q(`SELECT id FROM items WHERE number = ?`, Number(gh[1])).length
+    )
+      return Number(gh[1]);
+    return (
+      Number(this.q(`SELECT COALESCE(MAX(number), 0) AS n FROM items`)[0].n) + 1
+    );
   }
   private q(query: string, ...b: (string | number | null)[]) {
     return this.storage.sql.exec(query, ...b).toArray();
@@ -511,12 +548,8 @@ export class ScrumStore {
       const used = new Set(tasks.map((t) => t.pbi));
       pbis = pbis.filter((p) => p.sprint === q.sprint || used.has(p.id));
     }
-    pbis.sort(
-      (a, b) =>
-        (a.sprint ?? 1e9) - (b.sprint ?? 1e9) ||
-        (a.rank ?? 1e12) - (b.rank ?? 1e12) ||
-        a.id - b.id,
-    );
+    // 並び順は全体で 1 本（板の PBI の並べ替えは Sprint をまたいで見えている順を入れ替える）。
+    pbis.sort((a, b) => (a.rank ?? 1e12) - (b.rank ?? 1e12) || a.id - b.id);
     if (q.body === false) for (const i of [...pbis, ...tasks]) i.body = "";
     return {
       sprints:
@@ -765,36 +798,25 @@ export class ScrumStore {
           "pbis に同じ PBI が 2 回ある",
         );
       const changed: string[] = [];
-      ids.forEach((p, n) => {
-        const rank = n + 1;
+      for (const p of ids)
         if (p.sprint !== op.sprint)
           throw new ScrumError(
             "invalid_op",
             index,
             `${p.ref ?? p.id} は Sprint ${op.sprint} に無い`,
           );
+      // 並べた PBI が今持っている順位を小さい順に取り、並べた順に配り直す（ほかの PBI の順位は動かさない）。
+      let top = Number(
+        this.q(
+          `SELECT COALESCE(MAX(rank), 0) AS r FROM items WHERE kind = 'pbi'`,
+        )[0].r,
+      );
+      const ranks = ids.map((p) => p.rank ?? ++top).sort((a, b) => a - b);
+      ids.forEach((p, n) => {
+        const rank = ranks[n];
         if (p.rank === rank) return;
         this.q(
-          `UPDATE items SET rank = ?, updated_at = ?, revision = revision + 1 WHERE id = ?`,
-          rank,
-          at,
-          p.id,
-        );
-        log(p.id, p.sprint, "rank", p.rank, rank);
-        changed.push(String(p.id));
-      });
-      // 並べた PBI の後ろへ、並べなかった同じ Sprint の PBI を今の順のまま置く。
-      const rest = this.q(
-        `SELECT * FROM items WHERE kind = 'pbi' AND sprint = ? ORDER BY COALESCE(rank, 1e12), id`,
-        op.sprint,
-      )
-        .map(rowItem)
-        .filter((p) => !ids.some((i) => i.id === p.id));
-      rest.forEach((p, n) => {
-        const rank = ids.length + n + 1;
-        if (p.rank === rank) return;
-        this.q(
-          `UPDATE items SET rank = ?, updated_at = ?, revision = revision + 1 WHERE id = ?`,
+          `UPDATE items SET rank = ?, updated_at = MAX(?, updated_at + 1), revision = revision + 1 WHERE id = ?`,
           rank,
           at,
           p.id,
@@ -894,7 +916,7 @@ export class ScrumStore {
       if (!changed.length)
         return { op: op.op, id: old.id, ref: old.ref, changed };
       this.q(
-        `UPDATE items SET state = ?, reason = ?, status = ?, closed_at = ?, updated_at = ?, revision = revision + 1 WHERE id = ?`,
+        `UPDATE items SET state = ?, reason = ?, status = ?, closed_at = ?, updated_at = MAX(?, updated_at + 1), revision = revision + 1 WHERE id = ?`,
         next.state,
         next.reason,
         next.status,
@@ -949,14 +971,14 @@ export class ScrumStore {
           op.rank ??
           Number(
             this.q(
-              `SELECT COALESCE(MAX(rank), 0) AS r FROM items WHERE kind = 'pbi' AND sprint IS ?`,
-              sprint,
+              `SELECT COALESCE(MAX(rank), 0) AS r FROM items WHERE kind = 'pbi'`,
             )[0].r,
           ) + 1;
       const status = op.status ?? "未整理";
       const row = this.q(
-        `INSERT INTO items (kind, ref, parent, sprint, rank, title, body, status, points, estimate, assignees, state, reason, created_at, updated_at, closed_at, revision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?, NULL, 1) RETURNING *`,
+        `INSERT INTO items (number, kind, ref, parent, sprint, rank, title, body, status, points, estimate, assignees, state, reason, created_at, updated_at, closed_at, revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?, NULL, 1) RETURNING *`,
+        this.nextNumber(ref),
         op.op,
         ref,
         parent?.id ?? null,
@@ -988,6 +1010,7 @@ export class ScrumStore {
       return {
         op: op.op,
         id: row.id,
+        number: row.number,
         ref: row.ref,
         created: true,
         changed: ["create"],
@@ -1029,7 +1052,8 @@ export class ScrumStore {
         : (v as string | number | null);
     });
     this.q(
-      `UPDATE items SET ${sets}, updated_at = ?, revision = revision + 1 WHERE id = ?`,
+      // updated_at は項目ごとに必ず進める（板の版 expectedRevision はこの時刻。同じミリ秒の 2 回目の変更も別の版にする）。
+      `UPDATE items SET ${sets}, updated_at = MAX(?, updated_at + 1), revision = revision + 1 WHERE id = ?`,
       ...values,
       at,
       old.id,
