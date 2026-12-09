@@ -10,6 +10,13 @@
 - 評価の軸は 2 つ: (1) ideaboost bot が快適か（1 回の呼び出しで書ける。今の定時まとめや automation を損なわない）(2) 学校のスクラムの決まりに乗れるか（PBI → Task の木、Story points、ベロシティ、バーンダウン、スプリント最初の重み、3 スプリント先までのリファインメント、レビュー用まとめ）。
 - 段階移行: Sprint 14（〜12/17 のレビュー）は今までどおり GitHub から読む。Sprint 15 からボードを正本にする。
 
+## 最終形（オーナー決定、2026-12-09）
+
+- 作業ボードが頼るのは「Cloudflare に持つ自分のデータ」と「GitHub の PR・コミット（跡）」だけ。Sprint 15 から GitHub Issues・Project には頼らない。
+- 非公開リポジトリへの Issue の写しは作らない。ボードはオーナー 1 人が管理し、学校に進め方を見せるための物。
+- そのため `SCRUM_SOURCE=board` の間は、板・バーンダウン・今の Sprint・ベロシティ・Sprint の候補・担当の候補・SP・板の写しの鍵（`/api/scope`）を記録から返し、Issue 番号の経路（詳細・コメント・リアクション・紐づく PR）は読みも書きもしない（GET は 404 `scrum_board_no_issue`、書き込みは 409 `scrum_board_read_only`）。付箋・下書きからの Issue 作成も閉じる。
+- 残す GitHub の読み取りは PR とコミットの跡だけ: Issue なしの PR（`/api/open-work`）と、デイリーの活動（`board` の間は検索を `is:pr` に絞り、Issue のコメントは読まない。コミットは読む）。
+
 ## 判断
 
 ### 保存先
@@ -33,7 +40,8 @@
 
 - 画面（板・バーンダウン・レビュー用まとめ・デイリー）が読む `/api/board`・`/api/burndown`・`/api/current-sprint`・`/api/velocity` の元を、`SCRUM_SOURCE`（`github` / `board`、既定 `github`）の 1 か所で切り替える。`board` のときは保存先の記録を今の GitHub の読み取りと同じ形に直して返す（`server/scrum-source.mjs`）。
 - `board` の間、板の上の Issue への書き込み（`/api/issues/*`・`/api/pbi-drafts/*` の POST）は 409 で閉じる。記録が正本なのに板から GitHub の Issue を直すと、二つの正本ができるため。画面からの記録への書き込みは次の段。
-- 記録から作った PBI・Task の番号は、GitHub から取り込んだものは元の Issue 番号、記録だけのものは `100000 + id`（GitHub の Issue 番号と重ならない。コメントなど Issue 番号で GitHub を読む経路は、無い番号として閉じる）。
+- 記録から作った PBI・Task の番号は、GitHub から取り込んだものは元の Issue 番号、記録だけのものは `100000 + id`（GitHub の Issue 番号と重ならない）。番号は表示と板の中の照合にだけ使い、GitHub の Issue を引きには行かない。
+- 板の写し（worker/reader.ts、60 秒）の鍵に記録の版（events の最後の番号）を入れ、bot が書いたら次の読み取りで新しい記録になる。
 - `board` で記録が読めないときは 503 にし、GitHub へ黙って戻さない（二つの元を混ぜない）。
 - 本番は `github` のまま。切り替えは Sprint 15 の最初に行う（手順は docs/SCRUM-BOT.md）。
 - 確かめたこと（2026-12-09、対象は Sprint 14 の実データを読み取りだけで取り込んだ一時の記録、`.validation/` で実施して片付けた）: 記録から作った板は今の画面でそのまま描け、PBI 16 件・計 34 SP、Task 46 件・見積もり 129.5 h（未設定 1 件）が GitHub と一致した。

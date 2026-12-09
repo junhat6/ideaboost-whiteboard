@@ -255,3 +255,64 @@ test("読み元は既定で GitHub。board のときだけ記録から読み、�
   assert.equal(missing!.status, 503);
   assert.deepEqual(calls, []);
 });
+
+test("最終形: board の間は GitHub の Issue・Project を読まず、板の写しの鍵は記録が変わると変わる", async () => {
+  const { s } = imported();
+  const calls: string[] = [];
+  const handler = createHandler({
+    fetch: (async (url: string) => {
+      calls.push(String(url));
+      return new Response("{}", { status: 500 });
+    }) as never,
+  });
+  const env = {
+    ...ENV,
+    GITHUB_APP_ID: "1",
+    GITHUB_INSTALLATION_ID: "2",
+    GITHUB_APP_PRIVATE_KEY: "k",
+    SCRUM: { getByName: () => s },
+  };
+  const get = (path: string) =>
+    handler(
+      new Request("https://board.example" + path, {
+        headers: { "x-verified-user-id": "m" },
+      }),
+      env,
+    );
+  for (const path of [
+    "/api/issues/12/comments?page=1",
+    "/api/issues/12/pull-requests",
+  ])
+    assert.equal((await get(path))!.status, 404, path);
+  const sp = (await (await get(
+    "/api/story-points?issues=10,20",
+  ))!.json()) as any;
+  assert.deepEqual(sp.values, { 10: 3, 20: 5 });
+  const ms = (await (await get("/api/milestones"))!.json()) as any;
+  assert.deepEqual(
+    ms.milestones.map((m: any) => m.number),
+    [14],
+  );
+  const who = (await (await get("/api/assignees"))!.json()) as any;
+  assert.deepEqual(
+    who.assigneeOptions.map((a: any) => a.login),
+    ["noodle345"],
+  );
+  // worker/reader.ts は板の scope から同じ並びを作って /api/scope の鍵と比べる。
+  const key = async () =>
+    ((await (await get("/api/scope"))!.json()) as any).scopeKey;
+  const board = (await (await get("/api/board"))!.json()) as any;
+  const composed = JSON.stringify([
+    board.scope.viewFilter,
+    board.scope.statusOptions,
+    board.scope.statusColors,
+    board.scope.storyPointsField,
+    board.scope.estimateHoursField,
+  ]);
+  assert.equal(await key(), composed);
+  s.apply("bot", "bot-test-00003", [
+    { op: "pbi", ref: "github:10", points: 8 },
+  ]);
+  assert.notEqual(await key(), composed);
+  assert.deepEqual(calls, []);
+});

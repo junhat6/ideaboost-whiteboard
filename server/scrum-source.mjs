@@ -210,7 +210,8 @@ export function scrumBoard(
       projectNumber: PROJECT,
       projectUrl: `https://github.com/orgs/${OWNER}/projects/${PROJECT}`,
       viewNumber: 16,
-      viewFilter: "scrum-store",
+      // 記録の版を入れる。板の写し（worker/reader.ts）は /api/scope の鍵と比べ、記録が変われば読み直す。
+      viewFilter: `scrum-store:r${snap.revision}`,
       filterApplied: true,
       filterTarget: "PBI rows",
       childTasksExpanded: true,
@@ -341,5 +342,53 @@ export function scrumVelocity(snap, now = Date.now()) {
       };
     }),
     checkedAt: new Date(now).toISOString(),
+  };
+}
+
+/** GET /api/scope と同じ形。板の写しの鍵（worker/reader.ts が scrumBoard の scope と比べる並び）。 */
+export function scrumScope(snap, env) {
+  return {
+    ok: true,
+    scopeKey: JSON.stringify([
+      `scrum-store:r${snap.revision}`,
+      STATUS_COLORS.map(([name]) => name),
+      STATUS_COLORS.map(([name, color]) => ({ name, color })),
+      ...(env.STORY_POINTS_READ_ENABLED === "true" ? [true] : []),
+      ...(env.ESTIMATE_HOURS_READ_ENABLED === "true" ? [true] : []),
+    ]),
+  };
+}
+
+/** GET /api/milestones と同じ形（開いた Sprint の候補）。 */
+export function scrumMilestones(snap) {
+  return {
+    milestones: snap.sprints.map((s) => {
+      const m = sprintMilestone(s);
+      return { number: m.number, title: m.title, dueOn: m.dueOn };
+    }),
+  };
+}
+
+/** GET /api/story-points と同じ形（番号 → SP、未設定は null）。 */
+export function scrumStoryPoints(snap, numbers) {
+  const by = new Map(snap.pbis.map((p) => [displayNumber(p), p.points]));
+  return {
+    values: Object.fromEntries(
+      numbers.filter((n) => by.has(n)).map((n) => [n, by.get(n)]),
+    ),
+  };
+}
+
+/** GET /api/assignees と同じ形（記録に出てくる login）。 */
+export function scrumAssignees(snap) {
+  const logins = [
+    ...new Set([...snap.pbis, ...snap.tasks].flatMap((i) => i.assignees)),
+  ].sort();
+  return {
+    assigneeOptions: logins.map((login) => ({
+      login,
+      name: null,
+      avatarUrl: `https://avatars.githubusercontent.com/${login}`,
+    })),
   };
 }

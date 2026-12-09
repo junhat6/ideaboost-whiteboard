@@ -4,6 +4,7 @@
 // (2) Gemini での下書き・音声の振り分け（GEMINI_API_KEY が無ければ閉じる）、
 // (3) ElevenLabs の音声認識の一時トークンの発行（ELEVENLABS_API_KEY が無ければ閉じる）、だけを行う。
 // GitHub へは書かない（Issue mutation の DO queue は通さない）。発言・本文・キーはログにもエラーにも出さない。
+import { scrumSource } from "./scrum-source.mjs";
 import { appJwt } from "./github.mjs";
 import { GeminiError } from "./gemini.mjs";
 import { aiJson, aiAvailable } from "./ai.mjs";
@@ -618,14 +619,16 @@ export function createDailyHandler({
   }
 
   async function activity(env, login, sinceDate, date) {
-    const key = `${login}|${sinceDate}|${date}`;
+    const key = `${login}|${sinceDate}|${date}|${scrumSource(env)}`;
     const hit = cache.get(key);
     if (hit && hit.until > now()) return hit.value;
     const since = jstStart(sinceDate);
     const until = Math.min(jstStart(date) + DAY, now() + 60_000);
     const iso = new Date(since).toISOString();
+    // 読み元が記録（ADR 032 の最終形）の間は、Issue を読まず PR とコミットの跡だけにする。
+    const prOnly = scrumSource(env) === "board";
     const q = encodeURIComponent(
-      `repo:${OWNER}/${REPO} involves:${login} updated:>=${iso.slice(0, 19)}Z`,
+      `repo:${OWNER}/${REPO}${prOnly ? " is:pr" : ""} involves:${login} updated:>=${iso.slice(0, 19)}Z`,
     );
     const [search, commits, comments, open] = await Promise.all([
       gh(env, `/search/issues?q=${q}&sort=updated&order=desc&per_page=50`),
@@ -634,10 +637,12 @@ export function createDailyHandler({
         `/repos/${OWNER}/${REPO}/commits?author=${login}&since=${iso}&per_page=30`,
         // commit は補助。読み取り専用トークンで読めない構成でも、PR・Issue の案は出す。
       ).catch(() => []),
-      gh(
-        env,
-        `/repos/${OWNER}/${REPO}/issues/comments?since=${iso}&sort=updated&direction=desc&per_page=100`,
-      ),
+      prOnly
+        ? []
+        : gh(
+            env,
+            `/repos/${OWNER}/${REPO}/issues/comments?since=${iso}&sort=updated&direction=desc&per_page=100`,
+          ),
       gh(
         env,
         `/search/issues?q=${encodeURIComponent(`repo:${OWNER}/${REPO} is:pr is:open author:${login}`)}&per_page=10`,
