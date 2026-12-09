@@ -1212,7 +1212,9 @@ export function createWorker(
             throw new AccessError(400, "invalid_query");
           let body: Record<string, unknown>;
           try {
-            const raw = await request.text();
+            // 本文は internal から読む。internal を作ったときに元の request の本文はそちらへ移っていて、
+            // request.text() は「使用済み」で失敗する（2026-12-09 の本番の invalid_request の原因）。
+            const raw = await internal.text();
             if (raw.length > 30_000) throw new Error("too_large");
             body = JSON.parse(raw);
           } catch {
@@ -1234,7 +1236,13 @@ export function createWorker(
             dailySheetMembers(env, dailyRoster(env)).map((m) => m.login),
           );
           const parsed = parseSheetRows(body.rows, named);
-          if (!parsed) throw new AccessError(400, "invalid_request");
+          if ("error" in parsed)
+            return secure(
+              Response.json(
+                { ok: false, error: parsed.error, login: parsed.login },
+                { status: 400 },
+              ),
+            );
           if (!parsed.rows.length) throw new AccessError(400, "no_sheet_rows");
           let queued;
           try {

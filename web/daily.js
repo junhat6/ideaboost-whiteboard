@@ -4320,6 +4320,20 @@ function sheetRange(result) {
       : `${result.firstRow}〜${result.lastRow} 行目`;
   return `${result.tab || "管理簿"} の ${rows}`;
 }
+// 頼みを置けなかったときの知らせ。コードだけにせず、次に何をすればよいかを書く（2026-12-09 の invalid_request）。
+function sheetError(data) {
+  const code = data?.error || "service_unavailable";
+  const copy = "今日の分は「コピーする」で管理簿に貼れます。";
+  if (code === "sheet_cell_too_long")
+    return `${data.login ? memberName(data.login) + " さんの" : ""}記入が長すぎて、管理簿の 1 セルに入れられません。その人の欄を短くしてから、もう一度押してください。${copy}`;
+  if (code === "invalid_date")
+    return `管理簿へ入れられるのは今日から 7 日前までの日だけです。${copy}`;
+  if (["invalid_request", "sheet_rows_invalid", "invalid_query"].includes(code))
+    return `作業ボードが管理簿へ入れる頼みを受け付けませんでした（${code}）。画面を読み込み直してもう一度押し、同じなら作業ボードの係に知らせてください。${copy}`;
+  if (code === "not_found")
+    return `いまは管理簿へ直接入れられない設定です。画面を読み込み直してください。${copy}`;
+  return `${message(code)} ${copy}`;
+}
 async function insertSheet() {
   if (!state.day || state.sheetJob) return;
   const date = state.date;
@@ -4336,11 +4350,7 @@ async function insertSheet() {
     state.sheetJob = null;
     renderSheetButton();
     // 結果が分からないときも自動では送り直さない（同じ日をもう一度押しても行は増えないので、人が押し直せる）。
-    return toast(
-      message(r.data.error || "service_unavailable"),
-      copyAction,
-      12000,
-    );
+    return toast(sheetError(r.data), copyAction, 15000);
   }
   state.sheetJob = { id: r.data.job.id, date };
   if (!r.data.relay?.alive)
