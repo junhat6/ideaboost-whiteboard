@@ -59,7 +59,7 @@ npm run release -- --continue             # merge 済みの main の配信を見
 `scripts/release.mjs` の順序:
 
 1. SHA が origin/develop の履歴にあり、origin/main を含むこと（main にしか無い commit が無いこと）を確かめる。
-2. `rc/<sha7>` を push し、main 向けの昇格 PR を作る（古い rc PR は閉じる。列車は常に 1 本）。
+2. `rc/<sha7>` を push し、main 向けの昇格 PR を作る。列車は常に 1 本: ほかの昇格 PR が開いている、または main の配信（push の Verify）が終わっていなければ **exit 13** で止まる（別の人・agent のリリースが走っている。黙って閉じると、その人の待ちが merge できずに終わり、変更が本番に出ないまま残る。2026-12-09 に起きた）。
 3. PR の `check` を待つ。赤なら **exit 10**。
 4. green なら merge（merge commit）。main への push で Verify run が check → auth-check → deploy → smoke を行う。それを見届け、赤なら **exit 11**。
 5. 成功したら tag `vX.Y.Z` と GitHub Release（commit 件名の一覧。URL や個人情報は書かない）を作る。
@@ -71,8 +71,9 @@ npm run release -- --continue             # merge 済みの main の配信を見
 
 | 出たもの | やること |
 | --- | --- |
-| exit 10（昇格 PR の CI 赤） | `gh run view <id> --log-failed` で原因を特定 → develop で最小の修正 → 手元で該当テストを通して push → `npm run release` をやり直す（新しい rc が古い PR を置き換える）。runner 都合の一時失敗と判断したら `gh run rerun <id> --failed` → 同じコマンドで続きから |
+| exit 10（昇格 PR の CI 赤） | `gh run view <id> --log-failed` で原因を特定 → develop で最小の修正 → 手元で該当テストを通して push → `npm run release -- --replace` をやり直す（自分の赤い rc を閉じて置き換える）。runner 都合の一時失敗と判断したら `gh run rerun <id> --failed` → 同じコマンドで続きから |
 | exit 11（main の CI・配信が赤） | 本番は前の版のまま（deploy は check 成功が前提）。一時失敗なら `gh run rerun <id> --failed` → `npm run release -- --continue`。コードの問題なら develop で直して `npm run release` |
+| exit 13（ほかの列車が走っている） | ほかの昇格 PR が merge・配信まで終わり、develop に main が戻るのを待ってから `npm run release`。その PR が自分の赤い候補なら `--replace` |
 | exit 12（前提違反） | 表示どおり。main にしか無い commit があれば develop で `git merge origin/main` して push |
 | smoke 失敗 | deploy は済んでいる。[ACTIONS-DEPLOYMENT.md](ACTIONS-DEPLOYMENT.md)「失敗と戻し方」で Version を照合し、必要なら rollback。自動 rollback はしない（既存方針） |
 
