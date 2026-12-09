@@ -525,3 +525,20 @@ test("頼みの経路: ログイン済みのメンバーが押した 6 人分の
   assert.equal(claimed?.rows.length, 6);
   assert.equal(claimed?.rows[0].yesterday, "架空の作業、架空のレビュー");
 });
+
+// 2026-12-09: 常駐（launchd）だけ gog の鍵ファイルを開けずに落ちた。失敗の種類を標準エラーから取り出し
+// （中身は返さない）、書く前か途中かで人がすることを分けて知らせる。
+test("中継の失敗の知らせ: gog の失敗の種類と、書く前か途中かで次にすることを分ける", async () => {
+  const { gogFailure, failureMessage } =
+    await import("../scripts/daily-sheet/relay.mjs");
+  assert.equal(
+    gogFailure(
+      "read encoded file keyring item: no TTY available for keyring file backend password prompt",
+    ),
+    "gog_keyring",
+  );
+  assert.equal(gogFailure("oauth2: invalid_grant"), "gog_auth_expired");
+  assert.equal(gogFailure("something else"), "gog_failed");
+  assert.match(failureMessage("gog_keyring", false), /何も書いていません/);
+  assert.match(failureMessage("gog_network", true), /途中で止まった/);
+});

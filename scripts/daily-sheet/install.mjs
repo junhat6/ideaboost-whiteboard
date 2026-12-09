@@ -88,6 +88,31 @@ writeFileSync(
 </plist>
 `,
 );
+// 常駐と同じ環境（launchd の plist と同じ HOME・PATH だけ、シェルの設定を通らない）で、書かずに読めるかを先に確かめる。
+// 読めなければ入れ替えない（今の常駐を止めずに済む）。
+const PATHS = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+try {
+  const out = execFileSync(node, [join(DEST, "relay.mjs"), "--dry-run"], {
+    cwd: DEST,
+    env: { HOME, PATH: PATHS },
+    encoding: "utf8",
+  });
+  console.log(`常駐の環境で読めました: ${out.trim()}`);
+} catch (e) {
+  console.error(
+    `常駐の環境では管理簿を読めませんでした: ${String(e.stdout ?? "").trim() || "relay.mjs が落ちました"}`,
+  );
+  process.exit(1);
+}
 bootout();
-execFileSync("launchctl", ["bootstrap", domain, PLIST]);
+// bootout は止め終わるのを待たずに戻るので、bootstrap が「Input/output error」になることがある。少し待って数回試す。
+for (let n = 0; ; n++) {
+  try {
+    execFileSync("launchctl", ["bootstrap", domain, PLIST], { stdio: "pipe" });
+    break;
+  } catch (e) {
+    if (n >= 5) throw e;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  }
+}
 console.log(`起動しました（${LABEL}）。ログ: ${LOG}`);

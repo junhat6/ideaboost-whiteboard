@@ -6,10 +6,15 @@
  *   node scripts/scrum-import.mjs --milestone 14 --dry-run   読んで数字を出すだけ（書かない）
  *   node scripts/scrum-import.mjs --milestone 14             /bot/scrum へ 1 回で書き、読み直して数字を照らす
  *
- * 宛先は SCRUM_BOT_URL（既定は Access の外の旧ホストの /bot/scrum）。鍵は SCRUM_BOT_SECRET か、無ければ
- * 1Password の Automation 保管庫（`op read`）から読む。鍵の値は表示・ログに出さない。
+ * 宛先は SCRUM_BOT_URL（既定は Access の外の旧ホストの /bot/scrum）。鍵は環境変数 SCRUM_BOT_SECRET で渡す
+ * （`SCRUM_BOT_SECRET="$(op read 'op://Automation/ideaboost SCRUM_BOT_SECRET/credential')"`）。鍵の値は表示・ログに出さない。
  * 照らす数字: PBI の件数・SP の合計・Task の件数・見積もり時間の合計（見送りを除く）・未設定の件数・閉じた Task の件数。
  * 1 つでも違えば失敗（終了コード 1）。
+ *
+ *   node scripts/scrum-import.mjs --milestone 13 --done-only [--dry-run]
+ *     終わった Sprint のベロシティの分だけ（Sprint と、完了で閉じた PBI の題・SP）を写す。板のベロシティは直近 3 つの
+ *     終わった Sprint を数えるので、board へ切り替える前に、その Sprint をこれで入れる（数え方は GET /api/velocity と同じ:
+ *     ラベルを問わず milestone の CLOSED・COMPLETED の PBI）。本文・Task は写さない。
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -33,9 +38,10 @@ const STATUSES = [
 ];
 
 function args(argv) {
-  const out = { dryRun: false, milestone: null };
+  const out = { dryRun: false, doneOnly: false, milestone: null };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--dry-run") out.dryRun = true;
+    else if (argv[i] === "--done-only") out.doneOnly = true;
     else if (argv[i] === "--milestone") out.milestone = Number(argv[++i]);
     else throw new Error(`知らない引数: ${argv[i]}`);
   }
@@ -58,13 +64,16 @@ const FIELD = (name, alias) =>
   `${alias}:fieldValueByName(name:"${name}"){ __typename ... on ProjectV2ItemIssueFieldValue{issueFieldValue{... on IssueFieldNumberValue{value}}} ... on ProjectV2ItemFieldNumberValue{number} ... on ProjectV2ItemFieldSingleSelectValue{name} }`;
 
 /** マイルストーンと、その scrum-record の Issue を全部読む（読み取りだけ）。 */
-export async function readGithub(milestone) {
+export async function readGithub(milestone, { doneOnly = false } = {}) {
   const issues = [];
+  const filter = doneOnly
+    ? "states:[CLOSED]"
+    : `labels:["${LABEL}"],states:[OPEN,CLOSED]`;
   let after = null,
     meta = null;
   for (let page = 0; page < 20; page++) {
     const data = await gql(
-      `query($number:Int!,$after:String){repository(owner:"${OWNER}",name:"${REPO}"){milestone(number:$number){number title description dueOn issues(first:50,after:$after,labels:["${LABEL}"],states:[OPEN,CLOSED]){totalCount pageInfo{hasNextPage endCursor} nodes{number title body state stateReason createdAt issueType{name} assignees(first:20){nodes{login}} parent{number} subIssuesSummary{total} projectItems(first:10){nodes{project{number} ${FIELD("Status", "status")} ${FIELD("Story points", "sp")} ${FIELD("Estimate Hours", "hours")}}}}}}}}`,
+      `query($number:Int!,$after:String){repository(owner:"${OWNER}",name:"${REPO}"){milestone(number:$number){number title description dueOn issues(first:50,after:$after,${filter}){totalCount pageInfo{hasNextPage endCursor} nodes{number title body state stateReason createdAt issueType{name} assignees(first:20){nodes{login}} parent{number} subIssuesSummary{total} projectItems(first:10${doneOnly ? ",includeArchived:true" : ""}){nodes{project{number} ${FIELD("Status", "status")} ${FIELD("Story points", "sp")} ${FIELD("Estimate Hours", "hours")}}}}}}}}`,
       { number: milestone, ...(after ? { after } : {}) },
     );
     const m = data.repository.milestone;
@@ -78,6 +87,7 @@ export async function readGithub(milestone) {
     }
     after = m.issues.pageInfo.endCursor;
   }
+  if (doneOnly) return { meta, issues, order: [] };
   // PBI の並びは Project 3 の並び（POSITION）。
   const order = [];
   after = null;
@@ -102,7 +112,14 @@ const value = (v) =>
     : (v.issueFieldValue?.value ?? v.number ?? v.name ?? null);
 
 /** GitHub の読み取りを、記録の操作（ops）と、照らすための数字に直す。 */
-export function toOps({ meta, issues, order }) {
+export function toOps({ meta, issues, order }, { doneOnly = false } = {}) {
+  if (doneOnly)
+    issues = issues.filter(
+      (i) =>
+        i.issueType?.name === "PBI" &&
+        i.state === "CLOSED" &&
+        i.stateReason === "COMPLETED",
+    );
   const item = (i) => {
     const own = i.projectItems.nodes.filter(
       (n) => n.project.number === PROJECT,
@@ -179,7 +196,7 @@ export function toOps({ meta, issues, order }) {
         ref: ref(p.number),
         sprint: meta.number,
         title: p.title,
-        body: p.body,
+        ...(doneOnly ? {} : { body: p.body }),
         status: p.status,
         points: p.sp,
         assignees: p.assignees,
@@ -226,20 +243,26 @@ export function toOps({ meta, issues, order }) {
 }
 
 async function secret() {
-  if (process.env.SCRUM_BOT_SECRET) return process.env.SCRUM_BOT_SECRET;
-  const { stdout } = await run("op", ["read", SECRET_REF]);
-  return stdout.trim();
+  // 子のプロセスから op を呼ぶと 1Password の認可が時間切れになることがある（2026-12-09）。鍵は呼ぶ側の
+  // シェルで op read して環境変数で渡す。値は表示・ログに出さない。
+  const key = process.env.SCRUM_BOT_SECRET;
+  if (!key)
+    throw new Error(
+      `鍵がありません。SCRUM_BOT_SECRET="$(op read '${SECRET_REF}')" を付けて実行してください`,
+    );
+  return key;
 }
 
 async function main() {
   const a = args(process.argv.slice(2));
-  const { ops, expected } = toOps(await readGithub(a.milestone));
+  const opt = { doneOnly: a.doneOnly };
+  const { ops, expected } = toOps(await readGithub(a.milestone, opt), opt);
   console.log("GitHub から読んだ数字:", JSON.stringify(expected));
   if (a.dryRun)
     return console.log(`書いていません（--dry-run）。操作 ${ops.length} 件。`);
   const url = process.env.SCRUM_BOT_URL || DEFAULT_URL;
   const key = await secret();
-  const requestId = `import-m${a.milestone}-${Date.now()}`;
+  const requestId = `import-m${a.milestone}${a.doneOnly ? "-done" : ""}-${Date.now()}`;
   const r = await fetch(url, {
     method: "POST",
     headers: {

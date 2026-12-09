@@ -95,6 +95,7 @@ Cloudflare OAuthとGitHub sudo本人確認は完了。指定アカウントだ�
   - 入れる・入れ直す: リポジトリで `node scripts/daily-sheet/install.mjs`（写して launchd に入れ直す）。表の形だけ確かめる（書かない）: `node ~/ideaboost-daily-sheet/relay.mjs --dry-run`。
   - 止める: `node scripts/daily-sheet/install.mjs --uninstall`（plist を外す。設定と合言葉は残る）。頼みは Worker に残り、戻したら入る（3 日まで）。経路ごと止めるときは `npx wrangler secret delete DAILY_SHEET_RELAY_SECRET --name ideaboost-whiteboard`（ボタンはコピーに戻る）。
   - 期が変わったら: 設定の `tab` を新しいタブの名前にして `launchctl kickstart -k gui/$(id -u)/com.junhat6.ideaboost-daily-sheet`。新しい番号のタブができると、入れたときの知らせに出る。13 行目の見出しの並びが違うタブには書かずに止まる。
+  - 常駐が動くか: `install.mjs` が常駐と同じ環境（HOME と PATH だけ）で読むだけの確かめをしてから入れ替える。常駐は起動のたびにログへ `self-check ok` か失敗の種類（`gog_keyring` など）を書く。gog の鍵の合言葉は `~/.local/state/gog-setup/keyring-pass` から読む（launchd は `~/.zshenv` を通らない）。
   - 試すとき: 学校のシートで試し書きをしない。個人の Drive に同じ形のスプレッドシートを作り、`DAILY_SHEET_CONFIG=<試しの設定> node scripts/daily-sheet/relay.mjs --once` で確かめる。
 - 学校のカレンダー（登校日）は secret `SCHOOL_CALENDAR`（ADR 028 追記「デイリーを登校日に合わせる」）。学校の「プロジェクトカレンダー」（Google スプレッドシート、タブ「2026」、灰色でない行が登校日）から取り込む。学校の予定表なので、中身とスプレッドシートの ID はリポジトリ・Issue・ログに書かない（ID はオーナーが知っている URL の `/d/` と `/edit` の間）。
   - 取り込み直す（カレンダーが直されたとき。mini で、gog の school アカウントと wrangler のログインがあること）:

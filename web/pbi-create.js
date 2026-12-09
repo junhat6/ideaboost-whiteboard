@@ -66,6 +66,13 @@
     issue.url === ISSUE_BASE + issue.number
       ? issue.url
       : null;
+  // 学校のスクラムの記録（SCRUM_SOURCE=board、ADR 032）で作ったものは GitHub の URL を持たない。番号だけで受け取る。
+  const created = (issue) =>
+    !!href(issue) ||
+    (Number.isSafeInteger(issue?.number) &&
+      issue.number > 0 &&
+      issue.url === null &&
+      issue.source === "scrum");
   const newDraftId = () =>
     "d_" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
 
@@ -122,7 +129,7 @@
     box.hidden = !text;
     if (!text) return;
     box.append(document.createTextNode(text));
-    if (link) {
+    if (link?.href) {
       const a = document.createElement("a");
       a.textContent = link.label;
       a.href = link.href;
@@ -232,13 +239,13 @@
       const pending = window.Whiteboard?.createPbi?.(sent.id, body);
       if (!pending) throw new Error("unavailable");
       issue = (await pending).issue;
-      if (!href(issue)) {
+      if (!created(issue)) {
         // 成功の形で番号が読めない。作れたかどうかを示せないので結果不明として止める。
         issue = null;
         throw Object.assign(new Error("invalid"), { ambiguous: true });
       }
     } catch (e) {
-      if (e.latestIssue && href(e.latestIssue)) {
+      if (e.latestIssue && created(e.latestIssue)) {
         issue = e.latestIssue;
         warning =
           e.serverError === "draft_already_issued"

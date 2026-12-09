@@ -39,11 +39,26 @@
 ### 読み元の切り替え（第 1 段では GitHub のまま）
 
 - 画面（板・バーンダウン・レビュー用まとめ・デイリー）が読む `/api/board`・`/api/burndown`・`/api/current-sprint`・`/api/velocity` の元を、`SCRUM_SOURCE`（`github` / `board`、既定 `github`）の 1 か所で切り替える。`board` のときは保存先の記録を今の GitHub の読み取りと同じ形に直して返す（`server/scrum-source.mjs`）。
-- `board` の間、板の上の Issue への書き込み（`/api/issues/*`・`/api/pbi-drafts/*` の POST）は 409 で閉じる。記録が正本なのに板から GitHub の Issue を直すと、二つの正本ができるため。画面からの記録への書き込みは次の段。
-- 記録から作った PBI・Task の番号は、GitHub から取り込んだものは元の Issue 番号、記録だけのものは `100000 + id`（GitHub の Issue 番号と重ならない）。番号は表示と板の中の照合にだけ使い、GitHub の Issue を引きには行かない。
+- `board` の間、Issue 番号の残りの経路（詳細のコメント・リアクション・紐づく PR、付箋からの Issue 作成）は閉じる。記録が正本なのに板から GitHub の Issue を直すと、二つの正本ができるため。
+- 記録から作った PBI・Task の番号は記録が項目ごとに持つ短い番号（`items.number`、一意）。GitHub から取り込んだものは元の Issue 番号、記録だけのものはその時点の最大の番号 + 1。番号は表示と板の中の照合にだけ使い、GitHub の Issue を引きには行かない。番号の列が無かった頃の記録は、開くときに同じ決め方で埋める。
 - 板の写し（worker/reader.ts、60 秒）の鍵に記録の版（events の最後の番号）を入れ、bot が書いたら次の読み取りで新しい記録になる。
 - `board` で記録が読めないときは 503 にし、GitHub へ黙って戻さない（二つの元を混ぜない）。
-- 本番は `github` のまま。切り替えは Sprint 15 の最初に行う（手順は docs/SCRUM-BOT.md）。
+- 本番の切り替えは 2026-12-09（Sprint 14 の途中、オーナー指示）。手順と戻し方は docs/SCRUM-BOT.md。
+
+### 第 2 段: 板の上の編集を記録へ書く
+
+- `board` の間、板の上の編集（題・本文・担当・Status・Close / 再開・SP・見積もり・親・Sprint、＋タスク、PBI 作成、PBI の並べ替え）は記録へ書く（`server/scrum-writes.mjs`）。画面は今と同じ要求（`POST /api/issues/:n`・`/tasks`・`/position`・`/api/pbi-drafts/:id/issue`）を送り、応答も同じ形で返すので、発表中・デイリー中の人の操作は増えない。
+- 要求は今と同じく Issue ごと・作成ごと・並べ替えの DO の列（worker/coordinator.ts、requestId ごとの台帳と結果不明の fence）を通ってから届く。記録の requestId は利用者と画面の requestId から作るので、送り直しは記録でも二重にならない。
+- 前提（題・本文・担当の印、版、Status、開閉、SP・見積もり・親・Sprint）が今の記録と違えば書かずに 409 conflict と今の値を返す。版（`revision`）は項目の `updated_at` の時刻で、変更のたびに必ず進める（同じミリ秒の 2 回目も別の版）。記録の項目ごとの版も ops に付け、読んでから書くまでの間の変更も競合にする。
+- 書けたか分からない（DO への呼び出しの失敗）ときは ambiguous で返し、自動で送り直さない。
+- 「完了」は今と同じく completed で閉じる。再開は開くだけで Status は推測で変えない。
+- 作成の応答は `{ number, url: null, source: "scrum" }`。画面と台帳は URL の無い作成を `source: "scrum"` のときだけ受け取る（GitHub の Issue へのリンクは出さない）。
+- Task の Sprint は親 PBI から引き継ぐ（取り込んだ Task は自分の Sprint を持たない）。画面には引き継いだ Sprint を出し、「Sprint 違い」にしない。
+- 確かめたこと（2026-12-09、`.validation/` で実施して片付けた）: Sprint 11〜14 の実データを読み取りだけで手元の一時の記録へ入れ、board の口で PBI 16 件・34 SP、Task 46 件・見積もり 129.5 h（未設定 1）、残り 89.5 h、今の Sprint 14、ベロシティ 13: 22 SP / 12: 52 SP / 11: 18 SP（未設定 1）が GitHub の数え方と一致した。記録だけの項目を描いた板（1920×1080）で、Status の変更が番号・指紋・版を付けて送られ、▼ の並べ替えが lane id の順で送られ、「Sprint 違い」が出ないことを Playwright で見た。
+
+### ベロシティの分の取り込み
+
+- 板のベロシティは直近 3 つの終わった Sprint の、完了で閉じた PBI の SP を数える。記録に今の Sprint しか無いと切り替えた途端に空になるので、`scripts/scrum-import.mjs --done-only` で終わった Sprint（2026-12-09 は 11・12・13）の Sprint と、完了で閉じた PBI の題・SP だけを写す（数え方は GitHub の `/api/velocity` と同じ: ラベルを問わず milestone の CLOSED・COMPLETED の PBI。本文・Task は写さない）。
 - 確かめたこと（2026-12-09、対象は Sprint 14 の実データを読み取りだけで取り込んだ一時の記録、`.validation/` で実施して片付けた）: 記録から作った板は今の画面でそのまま描け、PBI 16 件・計 34 SP、Task 46 件・見積もり 129.5 h（未設定 1 件）が GitHub と一致した。
 
 ### 取り込み
@@ -64,4 +79,3 @@
 - PR・コミット・Orca の仕事から Task と実績の割合を自動で付ける（作業の跡、ADR 029 の推定を入口にする）。
 - PM が見る画面（スプリントの健康: 残り・途中で増えた量・止まっている PBI・人ごとの手持ち）。`flow` と `events` から計算できる。
 - リファインメントの画面（Sprint を決めていない PBI と 3 スプリント先までの割り当て）、重みと実績の見比べ、先生に見せるまとめ。
-- 画面からの書き込み（`/api/scrum` の POST）。今は bot・MCP だけが書く。

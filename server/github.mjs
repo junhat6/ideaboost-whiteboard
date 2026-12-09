@@ -10,6 +10,7 @@ import {
   scrumAssignees,
   scrumStoryPoints,
 } from "./scrum-source.mjs";
+import { scrumCreate, scrumMoveLane, scrumMutation } from "./scrum-writes.mjs";
 import {
   HOURS_META,
   HOURS_VALUE,
@@ -2950,7 +2951,7 @@ export function createHandler({
           if (value !== null && !/^[1-9]\d{0,8}$/.test(value))
             throw new ApiError(400, "invalid_milestone");
           return reply(
-            scrumBoard(await scrum(), env, {
+            await scrumBoard(await scrum(), env, {
               milestone: value === null ? null : Number(value),
               recentClosed: url.searchParams.get("closed") === "recent",
               now: now(),
@@ -3001,6 +3002,66 @@ export function createHandler({
         // 最終形（オーナー決定、2026-12-09）: board の間は GitHub の Issue・Project に頼らない。Issue 番号の経路
         // （詳細・コメント・リアクション・紐づく PR・作成・並べ替え）と、付箋 / 下書きからの Issue 作成は読みも書きもしない。
         // PR・コミットの跡（/api/open-work、デイリーの活動）は読む。
+        // 第 2 段: 板の上の編集（Issue の書き換え・タスク作成・PBI 作成・PBI の並べ替え）は記録へ書く。
+        // 要求と応答の形は GitHub へ書くときと同じ（画面の操作は変わらない）。
+        const writeMatch = url.pathname.match(
+          /^\/api\/(?:issues\/([1-9]\d{0,8})(\/tasks|\/position)?|pbi-drafts\/(d_[a-z0-9]{16,32})\/issue)$/,
+        );
+        if (request.method === "POST" && writeMatch) {
+          if (url.search) throw new ApiError(404, "not_found");
+          if (
+            !/^application\/json(?:;|$)/i.test(
+              request.headers.get("content-type") ?? "",
+            )
+          )
+            throw new ApiError(415, "json_required");
+          const raw = await request.text();
+          if (raw.length > 70000) throw new ApiError(413, "body_too_large");
+          let body;
+          try {
+            body = JSON.parse(raw);
+          } catch {
+            throw new ApiError(400, "invalid_json");
+          }
+          const user = request.headers.get("x-verified-user-id");
+          let result;
+          if (writeMatch[3] || writeMatch[2] === "/tasks") {
+            let input;
+            try {
+              input = writeMatch[3]
+                ? validatePbiCreate(body, writeMatch[3])
+                : validatePbiTask(body, Number(writeMatch[1]));
+            } catch (e) {
+              throw new ApiError(400, e.code ?? "invalid_json");
+            }
+            result = await scrumCreate(env, user, input);
+          } else if (writeMatch[2] === "/position") {
+            let input;
+            try {
+              input = validateLaneMove(body);
+            } catch (e) {
+              throw new ApiError(e.status ?? 400, e.code ?? "invalid_json");
+            }
+            result = await scrumMoveLane(
+              env,
+              user,
+              Number(writeMatch[1]),
+              input,
+            );
+          } else {
+            validateMutation(body);
+            result = await scrumMutation(
+              env,
+              user,
+              Number(writeMatch[1]),
+              body,
+            );
+          }
+          return reply(result.data, result.status);
+        }
+        // 最終形（オーナー決定、2026-12-09）: board の間は GitHub の Issue・Project に頼らない。Issue 番号の残りの経路
+        // （詳細・コメント・リアクション・紐づく PR）と、付箋からの Issue 作成は読みも書きもしない。
+        // PR・コミットの跡（/api/open-work、デイリーの活動）は読む。
         if (url.pathname.startsWith("/api/issues/"))
           throw new ApiError(
             request.method === "GET" ? 404 : 409,
@@ -3010,8 +3071,7 @@ export function createHandler({
           );
         if (
           request.method === "POST" &&
-          (url.pathname.startsWith("/api/pbi-drafts/") ||
-            /^\/api\/team-notes\/[^/]+\/issue$/.test(url.pathname))
+          /^\/api\/team-notes\/[^/]+\/issue$/.test(url.pathname)
         )
           throw new ApiError(409, "scrum_board_read_only");
       }
