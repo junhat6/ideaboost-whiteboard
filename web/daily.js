@@ -3288,11 +3288,25 @@ function transcriptOf(phase) {
   if (!t) state.transcripts.set(tk(phase), (t = { lines: [], partial: "" }));
   return t;
 }
-function voiceState(text) {
+/**
+ * ヘッダーのマイクの状態。tone で色と形を分け、文字を読まなくても一目で分かるようにする（2026-12-09）:
+ * prep 準備中（灰の点線）・on 聞き取り中（赤の点が言葉の届くたびに光る）・retry つなぎ直し中（橙）・
+ * lost 切れた・返事が無い（error の面）。教室で画面を映したまま、進行役が目の端で見て分かる強さにする。
+ */
+function voiceState(text, tone = text ? "on" : "") {
   const s = $("#voice-state");
   s.hidden = !text;
   s.textContent = text || "";
+  s.dataset.tone = tone;
   s.title = text || ""; // 狭い幅では … で切れる
+}
+/** 言葉が届いた（確定前・確定）。聞き取り中の点を一度光らせ、マイクが音を拾えていると分かるようにする。 */
+function heardPulse() {
+  const s = $("#voice-state");
+  if (!s || s.dataset.tone !== "on") return;
+  s.classList.remove("heard");
+  void s.offsetWidth; // アニメーションを最初からやり直す
+  s.classList.add("heard");
 }
 async function startVoice() {
   if (voice.active) return;
@@ -3312,7 +3326,7 @@ async function startVoice() {
   warmAi();
   const button = $("#voice-toggle");
   button.disabled = true;
-  voiceState("準備中…");
+  voiceState("準備中…", "prep");
   let stream;
   try {
     stream = await openMicrophone();
@@ -3379,13 +3393,13 @@ function voiceKeyterms(limit = VOICE_TERMS_MAX) {
 const VOICE_TERMS_MAX = 50;
 const teamTerms = () =>
   Array.isArray(state.settings.terms) ? state.settings.terms : [];
-function voiceStarted(text) {
+function voiceStarted(text, tone = "on") {
   voice.startedAt = Date.now();
   const button = $("#voice-toggle");
   button.disabled = false;
   button.setAttribute("aria-pressed", "true");
   button.textContent = "音声入力を止める";
-  voiceState(text);
+  voiceState(text, tone);
   clearTimeout(voice.stopTimer);
   voice.stopTimer = setTimeout(
     () => stopVoice("30 分たったので音声入力を止めました。"),
@@ -3400,11 +3414,13 @@ function voiceStarted(text) {
 }
 function heardPartial(text) {
   voice.partial = text || "";
+  if (voice.partial.trim()) heardPulse();
   if (!voice.anchor && voice.partial.trim())
     voice.anchor = { date: state.date, phase: state.phase, skip: 0 };
   showPartial(state.phase, afterSpoken(voice.partial, voice.anchor?.skip ?? 0));
 }
 function heardCommitted(text) {
+  if ((text || "").trim()) heardPulse();
   const anchor = voice.anchor ?? {
     date: state.date,
     phase: state.phase,
@@ -3467,6 +3483,7 @@ function renderMicChoice() {
   select.value = choice;
   select.disabled = voice.active;
   select.dataset.mic = live.mic ? "on" : "off";
+  select.dataset.choice = choice;
   select.title = live.mic
     ? "教室の PC のマイクがつながっています"
     : "教室の PC のマイクがつながっていません";
@@ -3496,7 +3513,7 @@ function startClassroomVoice() {
   });
   claimHost();
   // 教室のマイクが聞き取りを始めたら（mic-state の listening）始まった表示にする。
-  voiceStarted("教室のマイクに始めるよう伝えています…");
+  voiceStarted("教室のマイクに始めるよう伝えています…", "prep");
   voice.remoteTimer = setInterval(() => {
     liveBeat();
     if (
@@ -3511,6 +3528,7 @@ function startClassroomVoice() {
         live.mic
           ? "● 教室のマイクから返事がありません"
           : "● 教室のマイクが切れています",
+        "lost",
       );
   }, 5000);
   voice.remoteSince = Date.now();
@@ -3521,14 +3539,14 @@ function onMicState(mic) {
   live.mic = mic || null;
   if (voice.active && voice.remote) {
     if (!mic) {
-      voiceState("● 教室のマイクが切れています");
+      voiceState("● 教室のマイクが切れています", "lost");
       if (had)
         toast("教室のマイクとの接続が切れました。戻れば続きから聞き取ります。");
     } else if (mic.session === voice.session) {
       if (mic.state === "listening") voiceState("● 教室のマイクで聞き取り中");
       // 教室のマイクの音声認識・マイクの読み取りが切れ、教室の PC が自分でつなぎ直している（人の操作は要らない）。
       else if (mic.state === "reconnecting")
-        voiceState("● 教室のマイクをつなぎ直しています…");
+        voiceState("● 教室のマイクをつなぎ直しています…", "retry");
       else if (mic.state === "error") stopVoice(micErrorMessage(mic.error));
       else if (mic.error === "time_limit")
         stopVoice("30 分たったので音声入力を止めました。");
@@ -3754,7 +3772,7 @@ function connectLive() {
     if (!live.you) live.misses++;
     Object.assign(live, { ws: null, you: "", host: null, mic: null });
     live.remote.clear();
-    if (voice.remote) voiceState("● 中継が切れています");
+    if (voice.remote) voiceState("● 中継が切れています", "lost");
     renderMicChoice();
     if (had) render();
     else renderLive();
@@ -3977,12 +3995,15 @@ function renderLive() {
   const box = $("#live-state");
   if (!box) return;
   let text = "";
+  let note = "";
   let action = null;
   if (!live.ws && live.ever && live.misses >= 2)
     text = "ほかの画面との中継が切れています（つなぎ直しています）";
-  else if (isHost())
-    text = "● この画面が進行役（番と字幕を全員の画面へ流しています）";
-  else if (otherHost()) {
+  else if (isHost()) {
+    // 短く出し、何をしているかは title に（マイクの状態の文字を … で切らせないため。2026-12-09）。
+    text = "● この画面が進行役";
+    note = "この画面が進行役（番と字幕を全員の画面へ流しています）";
+  } else if (otherHost()) {
     if (live.follow) text = `${hostName()} さんの画面に合わせています`;
     else {
       text = `${hostName()} さんが進行中`;
@@ -3998,7 +4019,7 @@ function renderLive() {
   }
   box.hidden = !text;
   // 狭い幅では … で切れるので、全文を title にも持たせる。
-  box.title = text;
+  box.title = note || text;
   // replaceChildren は null を "null" と描くので、ボタンが無いときは渡さない。
   box.replaceChildren(
     el("span", {}, text),
