@@ -13,6 +13,11 @@ import {
   type DailyQuotaKind,
 } from "./daily-scrum";
 import { DailyLiveHub, type LiveSocket } from "./daily-live";
+import {
+  DailySheetQueue,
+  type SheetResult,
+  type SheetRowInput,
+} from "./daily-sheet";
 import { parseSchoolCalendar } from "../web/daily-school-days.js";
 import type { Env } from "./index";
 export { default } from "./index";
@@ -227,6 +232,31 @@ export class DailyScrumCoordinator extends DurableObject<Env> {
   /** AI・音声の 1 日の回数の上限（全体）。Worker の内部から RPC でだけ呼ぶ。 */
   reserve(kind: DailyQuotaKind, day: string, limit: number, amount = 1) {
     return this.store.reserve(kind, day, limit, amount);
+  }
+  /**
+   * 管理簿へ入れる頼み（ADR 031）。名前 "engineer-first/idea-boost:daily-sheet" のインスタンスでだけ使う
+   * （デイリーの記録のインスタンスとは storage が別）。Worker の内部から RPC でだけ呼ぶ。
+   */
+  private sheet?: DailySheetQueue;
+  private sheetQueue() {
+    return (this.sheet ??= new DailySheetQueue(this.ctx.storage));
+  }
+  sheetEnqueue(
+    requestId: string,
+    date: string,
+    rows: SheetRowInput[],
+    by: string,
+  ) {
+    return this.sheetQueue().enqueue(requestId, date, rows, by);
+  }
+  sheetStatus(q: { id?: string; date?: string }) {
+    return this.sheetQueue().status(q);
+  }
+  sheetClaim() {
+    return this.sheetQueue().claim();
+  }
+  sheetFinish(id: string, result: SheetResult) {
+    return this.sheetQueue().finish(id, result);
   }
 }
 /** 作業の跡（PDCA の P と A、2026-12-07）。全体で 1 つ。Worker の内部から RPC でだけ呼ぶ。GitHub には書かない。 */
