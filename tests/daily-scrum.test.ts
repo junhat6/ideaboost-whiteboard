@@ -688,7 +688,12 @@ test("チームモード: 記録は DO へ名簿を添えて渡し、使える�
       teamEnv({ DAILY }),
     )
   ).json();
-  assert.deepEqual(off.features, { ai: false, voice: false, github: false });
+  assert.deepEqual(off.features, {
+    ai: false,
+    voice: false,
+    github: false,
+    sheet: false,
+  });
   assert.equal(seen[0].headers.get("x-daily-roster"), "alice,bob");
   assert.equal(seen[0].headers.get("x-verified-user-id"), "member:alice");
   const on = await (

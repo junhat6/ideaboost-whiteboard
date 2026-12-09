@@ -5,6 +5,12 @@ import { handleMeetings } from "../server/meetings.mjs";
 import { handleDaily, dailyJstDate } from "../server/daily.mjs";
 import { handleWorkTrace } from "./work-trace";
 import { handleGoalIngest, INGEST_PATH } from "./goal-counts";
+import {
+  handleSheetRelay,
+  parseSheetRows,
+  RELAY_PATH,
+  sheetDateAllowed,
+} from "./daily-sheet";
 import { aiAvailable } from "../server/ai.mjs";
 import { parseSchoolCalendar } from "../web/daily-school-days.js";
 export interface Env extends AuthConfig {
@@ -88,6 +94,11 @@ export interface Env extends AuthConfig {
    * 値は 1Password の Automation 保管庫と wrangler secret にだけ置く（ADR 030）。
    */
   POSTHOG_INGEST_SECRET?: string;
+  /**
+   * mini の常駐の中継（scripts/daily-sheet/relay.mjs）が「管理簿へ入れる」の頼みを受け取る合言葉（secret、32 文字以上）。
+   * 無ければ受け口は 404、画面のボタンはコピーのまま（ADR 031）。値は mini のキーチェーンと 1Password の Automation 保管庫にだけ置く。
+   */
+  DAILY_SHEET_RELAY_SECRET?: string;
   /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
   GEMINI_API_KEY?: string;
   /** ElevenLabs の API キー（secret）。Worker の外へ出さず、音声認識の一時トークンだけを発行する。無ければ音声は閉じる。 */
@@ -100,6 +111,11 @@ export function dailyFeatures(env: Env) {
     // Gemini のキーか、Workers AI（会議まとめと同じ予算）のどちらかがあれば使える。
     ai: aiAvailable(env),
     voice: !!env.ELEVENLABS_API_KEY,
+    // 管理簿へ入れる（ADR 031）。中継の合言葉と管理簿の氏名の両方があるときだけ。
+    sheet:
+      !!env.DAILY_SHEET_RELAY_SECRET &&
+      env.DAILY_SHEET_RELAY_SECRET.length >= 32 &&
+      dailySheetMembers(env, dailyRoster(env)).length > 0,
     github:
       !!env.GITHUB_APP_ID &&
       !!env.GITHUB_INSTALLATION_ID &&
@@ -174,6 +190,8 @@ export function dailyRoster(env: Env) {
   ].slice(0, 20);
 }
 const DAILY_PAGES = ["/daily", "/daily.html"];
+/** 管理簿へ入れる頼みの置き場（DAILY の別のインスタンス。デイリーの記録とは storage を分ける）。 */
+const SHEET_QUEUE_NAME = "engineer-first/idea-boost:daily-sheet";
 const isDailyPath = (path: string) =>
   DAILY_PAGES.includes(path) ||
   /^\/daily(?:\.|-|\/)/.test(path) ||
@@ -411,6 +429,27 @@ export function createWorker(
           return secure(
             await handleGoalIngest(request, env, () =>
               ns.getByName("engineer-first/idea-boost:work-trace"),
+            ),
+          );
+        }
+        // mini の中継が管理簿へ入れる頼みを受け取る口（ADR 031）。mini は Access の内側に入らないので、認証の前に、
+        // この 1 つの path の POST だけを合言葉で受ける。できるのは頼みを 1 件受け取ることと結果を返すことだけ。
+        // 公開モードでは置かない（デイリーは公開モードに無い）。
+        if (
+          new URL(request.url).pathname === RELAY_PATH &&
+          env.AUTH_MODE !== "public-temporary"
+        ) {
+          const ns = env.DAILY;
+          if (!ns) throw new AccessError(404, "not_found");
+          const names = new Map(
+            dailySheetMembers(env, dailyRoster(env)).map((m) => [
+              m.login,
+              m.name,
+            ]),
+          );
+          return secure(
+            await handleSheetRelay(request, env, names, () =>
+              ns.getByName(SHEET_QUEUE_NAME),
             ),
           );
         }
@@ -1072,6 +1111,87 @@ export function createWorker(
             data.sheetMembers = dailySheetMembers(env, dailyRoster(env));
           return secure(
             Response.json({ ...data, features: dailyFeatures(env) }),
+          );
+        }
+        if (dailyPath === "/api/daily/sheet") {
+          // 管理簿へ入れる（ADR 031）。POST は画面のボタンが頼みを置く。GET は id か date でその結果を読む。
+          // 記入の中身は返さない。中継の合言葉が無ければ経路ごと無い（画面はコピーのまま）。
+          if (!env.DAILY || !dailyFeatures(env).sheet)
+            throw new AccessError(404, "not_found");
+          const queue = env.DAILY.getByName(SHEET_QUEUE_NAME);
+          if (request.method === "GET") {
+            const params = new URL(request.url).searchParams;
+            const id = params.get("id") ?? undefined;
+            const date = params.get("date") ?? undefined;
+            if (
+              [...params.keys()].some((k) => k !== "id" && k !== "date") ||
+              (!id && !date) ||
+              (id !== undefined && !/^[0-9a-f-]{36}$/.test(id)) ||
+              (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date))
+            )
+              throw new AccessError(400, "invalid_query");
+            return secure(
+              Response.json({
+                ok: true,
+                ...(await queue.sheetStatus({ id, date })),
+              }),
+            );
+          }
+          if (request.method !== "POST")
+            return secure(new Response(null, { status: 405 }));
+          if (new URL(request.url).search)
+            throw new AccessError(400, "invalid_query");
+          let body: Record<string, unknown>;
+          try {
+            const raw = await request.text();
+            if (raw.length > 30_000) throw new Error("too_large");
+            body = JSON.parse(raw);
+          } catch {
+            throw new AccessError(400, "invalid_request");
+          }
+          if (
+            !body ||
+            typeof body !== "object" ||
+            Object.keys(body).some(
+              (k) => !["requestId", "date", "rows"].includes(k),
+            ) ||
+            typeof body.requestId !== "string" ||
+            !/^[A-Za-z0-9_-]{8,80}$/.test(body.requestId)
+          )
+            throw new AccessError(400, "invalid_request");
+          if (!sheetDateAllowed(body.date, Date.now()))
+            throw new AccessError(400, "invalid_date");
+          const named = new Set(
+            dailySheetMembers(env, dailyRoster(env)).map((m) => m.login),
+          );
+          const parsed = parseSheetRows(body.rows, named);
+          if (!parsed) throw new AccessError(400, "invalid_request");
+          if (!parsed.rows.length) throw new AccessError(400, "no_sheet_rows");
+          let queued;
+          try {
+            queued = await queue.sheetEnqueue(
+              body.requestId,
+              body.date as string,
+              parsed.rows,
+              user.id,
+            );
+          } catch {
+            // 置けたかどうか分からない。同じ requestId で読み直せば重ならないが、自動では送り直さない。
+            return secure(
+              Response.json(
+                {
+                  ok: false,
+                  error: "sheet_outcome_unresolved",
+                  ambiguous: true,
+                },
+                { status: 503 },
+              ),
+            );
+          }
+          if ("error" in queued) throw new AccessError(429, queued.error);
+          const status = await queue.sheetStatus({ id: queued.job.id });
+          return secure(
+            Response.json({ ok: true, skipped: parsed.skipped, ...status }),
           );
         }
         if (dailyPath === "/api/daily/live") {

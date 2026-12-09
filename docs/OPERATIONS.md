@@ -89,6 +89,13 @@ Cloudflare OAuthとGitHub sudo本人確認は完了。指定アカウントだ�
 - secret は置いた直後から効く（deploy は要らない）。外すときは `npx wrangler secret delete <名前> --name ideaboost-whiteboard`。外すと画面のボタンが消え、API は 404。
 - 音声で呼ぶ既定の別名は secret `DAILY_MEMBER_ALIASES`（JSON。`{"login": "別名、別名"}`、各 120 字まで）。実名を含むのでリポジトリ・Issue に書かない。画面の「並び・呼び名」で保存した別名が優先する。
 - 「管理簿の形でコピー」の行の順と氏名は secret `DAILY_SHEET_MEMBERS`（JSON。`[{"login": "...", "name": "氏名"}, …]` を学校の DS 管理簿の行の順に。氏名は管理簿のプルダウンの値と同じ字で、各 40 字まで）。実名なのでリポジトリ・Issue・ログに書かない。無い人は呼び名で後ろに付き、コピーの知らせにその人数が出る。
+- 「管理簿へ入れる」（ADR 031）: 画面のボタンが頼みを置き、mini の常駐の中継が gog（`school`）で学校の DS 管理簿へ書く。Worker の secret `DAILY_SHEET_RELAY_SECRET`（32 文字以上）と `DAILY_SHEET_MEMBERS` の両方があるときだけボタンが「管理簿へ入れる」になる（無ければコピーのまま）。
+  - mini の置き場所: `~/ideaboost-daily-sheet/`（`plan.mjs`・`relay.mjs` の写し）。launchd は `com.junhat6.ideaboost-daily-sheet`（`~/Library/LaunchAgents/`）、ログは `~/Library/Logs/ideaboost-daily-sheet.log`（頼みの id・セル数・失敗の種類だけ。記入・氏名は出さない）。ほかの launchd とは別。
+  - 設定: `~/.config/ideaboost-daily-sheet/config.json` に `{"relayUrl": "https://<workers.dev のホスト>/relay/daily-sheet", "spreadsheetId": "<管理簿の ID>", "tab": "DS管理簿 #3", "account": "school"}`。管理簿の ID はリポジトリ・Issue に書かない。合言葉はキーチェーン（`security add-generic-password -s ideaboost-daily-sheet-relay -a relay -w`、値はプロンプトに貼る）と 1Password の Automation 保管庫に置き、同じ値を `npx wrangler secret put DAILY_SHEET_RELAY_SECRET --name ideaboost-whiteboard` に標準入力で渡す。
+  - 入れる・入れ直す: リポジトリで `node scripts/daily-sheet/install.mjs`（写して launchd に入れ直す）。表の形だけ確かめる（書かない）: `node ~/ideaboost-daily-sheet/relay.mjs --dry-run`。
+  - 止める: `node scripts/daily-sheet/install.mjs --uninstall`（plist を外す。設定と合言葉は残る）。頼みは Worker に残り、戻したら入る（3 日まで）。経路ごと止めるときは `npx wrangler secret delete DAILY_SHEET_RELAY_SECRET --name ideaboost-whiteboard`（ボタンはコピーに戻る）。
+  - 期が変わったら: 設定の `tab` を新しいタブの名前にして `launchctl kickstart -k gui/$(id -u)/com.junhat6.ideaboost-daily-sheet`。新しい番号のタブができると、入れたときの知らせに出る。13 行目の見出しの並びが違うタブには書かずに止まる。
+  - 試すとき: 学校のシートで試し書きをしない。個人の Drive に同じ形のスプレッドシートを作り、`DAILY_SHEET_CONFIG=<試しの設定> node scripts/daily-sheet/relay.mjs --once` で確かめる。
 - 学校のカレンダー（登校日）は secret `SCHOOL_CALENDAR`（ADR 028 追記「デイリーを登校日に合わせる」）。学校の「プロジェクトカレンダー」（Google スプレッドシート、タブ「2026」、灰色でない行が登校日）から取り込む。学校の予定表なので、中身とスプレッドシートの ID はリポジトリ・Issue・ログに書かない（ID はオーナーが知っている URL の `/d/` と `/edit` の間）。
   - 取り込み直す（カレンダーが直されたとき。mini で、gog の school アカウントと wrangler のログインがあること）:
     1. `SCHOOL_CALENDAR_SHEET_ID=<ID> node scripts/school-calendar.mjs` — 読むだけ。範囲・登校日の数・スプリントごとの最初と最後の日・スプリントに入らない登校日・「確かめてほしいこと」（灰色なのにスプリントが書かれた行、灰色でない土日など）を出す。スプレッドシートには書かない（`--readonly`）。
