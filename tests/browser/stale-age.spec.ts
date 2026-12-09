@@ -3,8 +3,8 @@ import { setup } from "./fixtures";
 
 // 滞留（2026-12-07）。Doing・Wait の付箋は、GitHub の Project の Status 値の更新時刻（statusSince）から
 // 土日（JST）を除いて 24 時間で「1d」、48 時間以上で枠を強い色にする。人の入力は使わない。
-// Doing の見出しは「担当者数 × 2」を目安に、超えたら見出しだけを警告の色にする（誰が多いかは出さない）。
-test("滞留の日数バッジと強い枠、Doing の目安を GitHub の時刻だけから出す", async ({
+// 列の上限（WIP の目安）は出さない（2026-12-09 のオーナー承認の見本）。
+test("滞留の日数バッジと強い枠を GitHub の時刻だけから出し、列の上限は出さない", async ({
   page,
 }) => {
   await page.clock.setFixedTime(new Date("2026-12-09T12:00:00+09:00"));
@@ -37,9 +37,6 @@ test("滞留の日数バッジと強い枠、Doing の目安を GitHub の時刻
       ),
     ),
   ).toBeCloseTo(18, 5);
-  // 担当者 1 人 × 2 件を超える Doing は見出しだけ警告。
-  const doing = page.locator(".board-head .cell.wip-over");
-  await expect(doing).toHaveCount(1);
-  await expect(doing.locator(".wip-limit")).toHaveText("/ 目安 2");
+  await expect(page.locator(".board-head")).not.toContainText("目安");
   expect(f.posts()).toBe(0);
 });

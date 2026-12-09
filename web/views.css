@@ -521,6 +521,14 @@ body.has-view-bar:not([data-view="flow"])
   background: var(--vw-warn-soft);
   color: var(--vw-warn);
 }
+.vw-pill.g {
+  background: var(--vw-good-soft);
+  color: var(--vw-good);
+}
+.vw-pill.b {
+  background: var(--soft);
+  color: var(--accent);
+}
 .vw-tasks {
   margin: 2px 0 8px 28px;
   border-left: 2px solid var(--line);
@@ -628,4 +636,157 @@ body.has-view-bar:not([data-view="flow"])
   bottom: -4px;
   width: 2px;
   background: var(--vw-bad);
+}
+
+/* グラフ */
+.vw-chart {
+  width: 100%;
+  height: auto;
+  font-size: 11px;
+}
+.vw-chart text {
+  fill: var(--muted);
+}
+.vw-chart .g {
+  stroke: var(--line);
+}
+.vw-chart .ideal {
+  stroke: var(--g-none);
+  stroke-width: 2;
+  stroke-dasharray: 5 5;
+}
+.vw-chart .act {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+.vw-chart circle {
+  fill: var(--accent);
+}
+.vw-chart .fc {
+  stroke: var(--vw-warn);
+  stroke-width: 2;
+  stroke-dasharray: 3 4;
+}
+.vw-chart .fcl {
+  fill: var(--vw-warn);
+  font-size: 12px;
+  font-weight: 700;
+}
+.vw-legend {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.vw-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 16px;
+  height: 0;
+  border-top: 3px solid var(--accent);
+  vertical-align: middle;
+  margin-right: 6px;
+}
+.vw-legend .ideal::before {
+  border-top: 2px dashed var(--g-none);
+}
+.vw-legend .fc::before {
+  border-top: 2px dashed var(--vw-warn);
+}
+.vw-vbars {
+  display: flex;
+  align-items: flex-end;
+  gap: 18px;
+  height: 140px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.vw-vbars > div {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 48px;
+}
+.vw-vbars b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.vw-vbars i {
+  width: 32px;
+  border-radius: 4px 4px 0 0;
+  background: var(--g-none);
+}
+.vw-vbars .now i {
+  background: var(--accent);
+  opacity: 0.55;
+}
+.vw-feed .vw-pill {
+  margin-right: 6px;
+}
+
+/* ひと */
+.vw-people {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 16px;
+}
+.vw-person-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.vw-person-head .vw-num {
+  margin-left: auto;
+  font-weight: 700;
+}
+.vw-person ul {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.vw-person li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.vw-person li .vw-num {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* レビュー用 */
+.vw-review-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.vw-review h2 {
+  font-size: 20px;
+}
+.vw-review table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  margin: 12px 0;
+}
+.vw-review :is(th, td) {
+  text-align: left;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.vw-review th {
+  font-size: 12px;
+  color: var(--muted);
+}
+.vw-review .r {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }

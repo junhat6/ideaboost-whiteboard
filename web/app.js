@@ -1583,6 +1583,7 @@ function sprintElapsed() {
         label: off
           ? `休み（${s.day}/${s.total} 日まで）`
           : `${s.day} 日目 / ${s.total}`,
+        days: [...s.days],
       };
   }
   // カレンダーが無い・範囲外: Sprint の期間（JST、終わりは排他的）の平日を学校日とみなす。
@@ -1607,6 +1608,7 @@ function sprintElapsed() {
     label: on
       ? `${done + 1} 日目 / ${days.length}`
       : `${done}/${days.length} 日`,
+    days,
   };
 }
 function sprintGoalLine() {
@@ -3779,23 +3781,6 @@ function renderAfterAsyncChange() {
   }
   render();
 }
-// Doing の目安（2026-12-07）。表示中の作業の担当者数 × WIP_PER_PERSON を上限の目安とし、
-// 超えたら見出しだけを警告の色にする。誰が多いかは出さない（人ではなく、チームの仕掛かりの量を見る）。
-const WIP_PER_PERSON = 2;
-function wipGuide(tasks) {
-  const people = new Set();
-  for (const t of tasks)
-    if (statusColumn(t.status))
-      for (const p of t.assignees || []) if (p?.login) people.add(p.login);
-  const doing = tasks.filter((t) => statusColumn(t.status) === "Doing").length,
-    limit = people.size * WIP_PER_PERSON,
-    over = limit > 0 && doing > limit;
-  return {
-    limit,
-    over,
-    label: `Doing ${doing} 件 · 目安 ${limit} 件（1 人 ${WIP_PER_PERSON} 件 × 担当者 ${people.size} 人）${over ? " · 目安を超えています" : ""}`,
-  };
-}
 function render() {
   boardRenderQueued = false;
   // 読み込み・再取得の終わり（pending など）で押せる状態が変わるので、詳細の欄も合わせる（#195）。
@@ -3859,7 +3844,6 @@ function render() {
   $("#choose-pbis").disabled = pending || loading || editMode;
   syncRowsControl(layout);
   const tasks = matching(),
-    wip = wipGuide(tasks),
     height = $("#board-scroll").clientHeight,
     paging = boardPage(displayed, layout),
     maxRows = paging.rows,
@@ -3939,7 +3923,7 @@ function render() {
   $("#visible-count").textContent =
     `${tasks.filter((t) => statusColumn(t.status)).length} タスク · 見送り ${tasks.filter((t) => t.status === "見送り").length}`;
   $("#board").innerHTML =
-    `<div class="board-row board-head" role="row"><div class="cell" role="columnheader">PBI <span>${displayed.length}</span></div>${columns.map((s) => `<div class="cell${s === "Doing" && wip.over ? " wip-over" : ""}" role="columnheader"><b class="status-chip board-status-label"><i aria-hidden="true" class="status-dot ${s.toLowerCase()}" style="--status-color:${statusColor(targetStatus[s])}"></i>${s}</b><span>${tasks.filter((t) => statusColumn(t.status) === s).length}</span>${s === "Doing" && wip.limit ? `<span class="wip-limit" title="${esc(wip.label)}" aria-label="${esc(wip.label)}">/ 目安 ${wip.limit}</span>` : ""}</div>`).join("")}<div class="cell" role="columnheader">Demo goal</div></div>` +
+    `<div class="board-row board-head" role="row"><div class="cell" role="columnheader">PBI <span>${displayed.length}</span></div>${columns.map((s) => `<div class="cell" role="columnheader"><b class="status-chip board-status-label"><i aria-hidden="true" class="status-dot ${s.toLowerCase()}" style="--status-color:${statusColor(targetStatus[s])}"></i>${s}</b><span>${tasks.filter((t) => statusColumn(t.status) === s).length}</span></div>`).join("")}<div class="cell" role="columnheader">Demo goal</div></div>` +
     lanes
       .map((l) => {
         const own = tasks.filter((t) => t.lane === l.id),
