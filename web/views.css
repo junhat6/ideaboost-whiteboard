@@ -102,6 +102,14 @@
   display: flex;
   gap: 4px;
   align-items: center;
+  /* 幅が足りないときは帯の右の「操作」の下へ潜らせず、絞り込みの中だけ横に送る。 */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 3px 2px;
+}
+.vw-chip {
   flex: none;
 }
 .vw-chip {
