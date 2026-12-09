@@ -1,0 +1,310 @@
+/**
+ * 学校のスクラムの記録（ADR 032）の契約:
+ * - 1 回の書き込みで Sprint・PBI・Task・重み・閉じるまで書け、途中で 1 つでも誤れば何も残らない
+ * - requestId の送り直しは二重に書かず、別の本文での使い回しは断る
+ * - 変更の履歴から、バーンダウンの残りと「途中で増えた・抜けた」を後から計算できる
+ * - bot の口は合言葉が無ければ存在せず、違えば何も読めない。メンバーの口は読むだけ。公開モードでは存在しない
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import {
+  ScrumStore,
+  sprintSummary,
+  type ScrumStorage,
+} from "../worker/scrum-store.ts";
+import { createScrumApp } from "../worker/scrum-api.ts";
+import { createWorker } from "../worker/index.ts";
+
+/** Cloudflare の SqlStorage と transactionSync と同じ形を node:sqlite で作る。 */
+function sqlite(): ScrumStorage {
+  const db = new DatabaseSync(":memory:");
+  return {
+    sql: {
+      exec: (query, ...b) => {
+        const rows = db.prepare(query).all(...b) as Record<string, unknown>[];
+        return { toArray: () => rows.map((r) => ({ ...r })) };
+      },
+    },
+    transactionSync(fn) {
+      db.exec("BEGIN");
+      try {
+        const v = fn();
+        db.exec("COMMIT");
+        return v;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+  };
+}
+const T0 = Date.parse("2026-12-18T09:00:00+09:00");
+function store(clock = { t: T0 }) {
+  return { s: new ScrumStore(sqlite(), () => clock.t), clock };
+}
+let n = 0;
+const rid = () => `req-${String(++n).padStart(8, "0")}`;
+
+const SPRINT_15 = [
+  {
+    op: "sprint",
+    number: 15,
+    title: "Sprint 15",
+    start: "2026-12-18",
+    review: "2026-12-24",
+    goal: "目標",
+  },
+  { op: "pbi", ref: "p1", sprint: 15, title: "PBI 1", points: 3 },
+  { op: "pbi", ref: "p2", sprint: 15, title: "PBI 2", points: 5 },
+  { op: "task", ref: "t1", pbi: "p1", title: "作業 1", estimate: 2 },
+  { op: "task", ref: "t2", pbi: "p1", title: "作業 2", estimate: 3.5 },
+  { op: "task", ref: "t3", pbi: "p2", title: "作業 3", estimate: 4 },
+];
+
+test("1 回の呼び出しで Sprint を立て、PBI と Task と重みを書き、閉じて、数字をまとめて読める", () => {
+  const { s } = store();
+  const r = s.apply("bot", rid(), [
+    ...SPRINT_15,
+    { op: "close", ref: "t1" },
+    { op: "order", sprint: 15, pbis: ["p2", "p1"] },
+  ]);
+  assert.equal(r.ok, true);
+  const snap = s.read({ sprint: 15 });
+  assert.deepEqual(
+    snap.pbis.map((p) => p.ref),
+    ["p2", "p1"],
+  );
+  const t1 = snap.tasks.find((t) => t.ref === "t1")!;
+  assert.equal(t1.state, "closed");
+  assert.equal(t1.status, "完了");
+  assert.deepEqual(sprintSummary(snap, 15), {
+    sprint: 15,
+    pbis: 2,
+    points: 8,
+    pointsUnset: 0,
+    tasks: 3,
+    hours: 9.5,
+    hoursUnset: 0,
+    doneHours: 2,
+    closedTasks: 1,
+  });
+  // ref で同じ PBI を書き直すと作り直さずに直す（まとめて書き直せる）。
+  const again = s.apply("bot", rid(), [
+    { op: "pbi", ref: "p1", points: 2, assignees: ["junhat6"] },
+  ]);
+  assert.equal(again.ok, true);
+  if (again.ok)
+    assert.deepEqual([...again.results[0].changed].sort(), [
+      "assignees",
+      "points",
+    ]);
+  assert.equal(s.read().pbis.find((p) => p.ref === "p1")!.points, 2);
+});
+
+test("途中の 1 つが誤れば、前の操作も含めて何も残らない", () => {
+  const { s } = store();
+  const r = s.apply("bot", rid(), [
+    ...SPRINT_15,
+    { op: "task", ref: "t9", pbi: "nope", title: "親が無い" },
+  ]);
+  assert.equal(r.ok, false);
+  if (!r.ok) {
+    assert.equal(r.error, "pbi_not_found");
+    assert.equal(r.index, SPRINT_15.length);
+  }
+  const snap = s.read();
+  assert.equal(snap.sprints.length + snap.pbis.length + snap.tasks.length, 0);
+  assert.equal(snap.revision, 0);
+  // 形の誤り（知らない項目）も書く前に断る。
+  const bad = s.apply("bot", rid(), [{ op: "pbi", title: "x", milestone: 3 }]);
+  assert.equal(bad.ok, false);
+});
+
+test("同じ requestId の送り直しは二重に書かず、別の本文での使い回しは断る", () => {
+  const { s } = store();
+  const id = rid();
+  const first = s.apply("bot", id, SPRINT_15);
+  const second = s.apply("bot", id, SPRINT_15);
+  assert.equal(first.ok && second.ok, true);
+  assert.equal(
+    (second as { alreadyProcessed?: boolean }).alreadyProcessed,
+    true,
+  );
+  assert.equal(s.read().tasks.length, 3);
+  const reused = s.apply("bot", id, [{ op: "close", ref: "t1" }]);
+  assert.deepEqual(reused, { ok: false, error: "request_id_reused" });
+  // 版の指定が今と違えば書かない（楽観的な競合の検出）。
+  const conflict = s.apply("bot", rid(), [
+    { op: "task", ref: "t1", estimate: 1, revision: 9 },
+  ]);
+  assert.equal(conflict.ok, false);
+  if (!conflict.ok) assert.equal(conflict.error, "conflict");
+});
+
+test("履歴から、日ごとの残りと途中で増えた・抜けた Task を計算できる", () => {
+  const clock = { t: Date.parse("2026-12-18T10:00:00+09:00") };
+  const { s } = store(clock);
+  s.apply("bot", rid(), SPRINT_15);
+  // 2 日目: t1 が済み、t4 が途中で増える。
+  clock.t = Date.parse("2026-12-19T15:00:00+09:00");
+  s.apply("bot", rid(), [
+    { op: "close", ref: "t1" },
+    { op: "task", ref: "t4", pbi: "p2", title: "途中で増えた", estimate: 1 },
+  ]);
+  // 3 日目: t3 を次の Sprint へ出す（抜けた）。t2 の見積もりを直す。
+  clock.t = Date.parse("2026-12-20T15:00:00+09:00");
+  s.apply("bot", rid(), [
+    { op: "sprint", number: 16, title: "Sprint 16" },
+    { op: "task", ref: "t3", sprint: 16 },
+    { op: "task", ref: "t2", estimate: 2.5 },
+  ]);
+  clock.t = Date.parse("2026-12-21T12:00:00+09:00");
+  const flow = s.flow(15)!;
+  const ids = new Map(s.read().tasks.map((t) => [t.id, t.ref]));
+  const day = (i: number) => ({
+    remaining: flow.points[i].remainingHours,
+    total: flow.points[i].totalHours,
+    added: flow.points[i].added.map((id) => ids.get(id)),
+    removed: flow.points[i].removed.map((id) => ids.get(id)),
+  });
+  // 18 日の終わり・19 日の終わり・20 日の終わり・今（21 日の昼）
+  assert.equal(flow.points.length, 4);
+  assert.deepEqual(day(0), {
+    remaining: 9.5,
+    total: 9.5,
+    added: [],
+    removed: [],
+  });
+  assert.deepEqual(day(1), {
+    remaining: 8.5,
+    total: 10.5,
+    added: ["t4"],
+    removed: [],
+  });
+  assert.deepEqual(day(2), {
+    remaining: 3.5,
+    total: 5.5,
+    added: [],
+    removed: ["t3"],
+  });
+  // 最初の重みは、後から変えても残る。
+  s.apply("bot", rid(), [{ op: "sprint", number: 17, title: "Sprint 17" }]);
+  const b = s.apply("bot", rid(), [{ op: "baseline", sprint: 15 }]);
+  assert.equal(b.ok, true);
+  s.apply("bot", rid(), [{ op: "pbi", ref: "p1", points: 13 }]);
+  const kept = s.baseline(15) as { pbis: { ref: string; points: number }[] };
+  assert.equal(kept.pbis.find((p) => p.ref === "p1")!.points, 3);
+  const once = s.apply("bot", rid(), [{ op: "baseline", sprint: 15 }]);
+  assert.equal(once.ok && once.results[0].created, false);
+});
+
+const SECRET = "s".repeat(40);
+function app(st = store().s) {
+  const a = createScrumApp();
+  return {
+    st,
+    bot: (
+      path: string,
+      init: RequestInit = {},
+      secret: string | undefined = SECRET,
+    ) => a.request(path, init, { store: () => st, botSecret: secret }),
+    member: (path: string, init: RequestInit = {}) =>
+      a.request(path, init, { store: () => st, member: "member:x" }),
+  };
+}
+const post = (body: unknown, auth = `Bearer ${SECRET}`) => ({
+  method: "POST",
+  headers: { authorization: auth, "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+test("bot の口は合言葉で 1 回に書いて読み直せ、合言葉が無ければ存在せず、違えば何も読めない", async () => {
+  const a = app();
+  const w = await a.bot(
+    "/bot/scrum",
+    post({ requestId: rid(), ops: SPRINT_15, read: { sprint: 15 } }),
+  );
+  assert.equal(w.status, 200);
+  const body = (await w.json()) as any;
+  assert.equal(body.snapshot.summary[0].points, 8);
+  assert.equal(body.snapshot.pbis[0].body, "");
+  const r = await a.bot("/bot/scrum?sprint=15", {
+    headers: { authorization: `Bearer ${SECRET}` },
+  });
+  assert.equal(((await r.json()) as any).tasks.length, 3);
+  assert.equal(
+    (
+      await a.bot(
+        "/bot/scrum",
+        post({ requestId: rid(), ops: [] }, "Bearer nope"),
+      )
+    ).status,
+    401,
+  );
+  assert.equal((await a.bot("/bot/scrum/history")).status, 401);
+  assert.equal((await a.bot("/bot/scrum", {}, "")).status, 404);
+  assert.equal((await a.bot("/bot/scrum", {}, "short")).status, 404);
+  const err = await a.bot(
+    "/bot/scrum",
+    post({ requestId: rid(), ops: [{ op: "close", ref: "none" }] }),
+  );
+  assert.equal(err.status, 404);
+  const flow = await a.bot("/bot/scrum/flow?sprint=15", {
+    headers: { authorization: `Bearer ${SECRET}` },
+  });
+  assert.equal(((await flow.json()) as any).points.at(-1).remainingHours, 9.5);
+});
+
+test("メンバーの口は読むだけで、書き込みは 405", async () => {
+  const a = app();
+  a.st.apply("bot", rid(), SPRINT_15);
+  const r = await a.member("/api/scrum?sprint=15");
+  assert.equal(r.status, 200);
+  assert.equal(((await r.json()) as any).summary[0].hours, 9.5);
+  const w = await a.member("/api/scrum", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ requestId: rid(), ops: SPRINT_15 }),
+  });
+  assert.equal(w.status, 405);
+  assert.equal((await a.member("/api/scrum?nope=1")).status, 400);
+});
+
+test("Worker: bot の口は認証の前に合言葉だけで通り、公開モードでは存在せず、ほかの経路へは進めない", async () => {
+  const st = store().s;
+  const calls: string[] = [];
+  const env = {
+    APP_ORIGIN: "https://board.example",
+    SCRUM_BOT_SECRET: SECRET,
+    SCRUM: { getByName: () => st },
+  } as never;
+  const w = createWorker(async () => {
+    calls.push("auth");
+    throw new Error("denied");
+  });
+  const ok = await w.fetch(
+    new Request(
+      "https://w.example/bot/scrum",
+      post({ requestId: rid(), ops: SPRINT_15 }),
+    ),
+    env,
+  );
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("Cache-Control"), "private, no-store");
+  assert.deepEqual(calls, []);
+  const pub = await w.fetch(
+    new Request("https://w.example/bot/scrum", {
+      headers: { authorization: `Bearer ${SECRET}` },
+    }),
+    { ...(env as object), AUTH_MODE: "public-temporary" } as never,
+  );
+  assert.notEqual(pub.status, 200);
+  // メンバーの口は認証を通る（ここでは認証が断るので読めない）。
+  const member = await w.fetch(
+    new Request("https://board.example/api/scrum"),
+    env,
+  );
+  assert.notEqual(member.status, 200);
+  assert.deepEqual(calls, ["auth"]);
+});

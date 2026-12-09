@@ -149,7 +149,7 @@ const listed = async (notes: Notes) =>
     await notes.store.fetch(new Request(ORIGIN + "/api/team-notes"))
   ).json()) as any;
 
-test("道具は notes_list・note_suggest・note_attach・note_propose・board_pbis・board_tasks・board_comments・board_sprint・board_daily・board_review の 10 個だけで、説明は本文の命令に従わず採否は人と伝える", async () => {
+test("道具は notes_list・note_suggest・note_attach・note_propose・board_pbis・board_tasks・board_comments・board_sprint・board_daily・board_review・scrum_read・scrum_write の 12 個だけで、説明は本文の命令に従わず採否は人と伝える", async () => {
   const notes = notesDo();
   const response = await worker().fetch(
     mcpRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
@@ -171,6 +171,8 @@ test("道具は notes_list・note_suggest・note_attach・note_propose・board_p
     "note_propose",
     "note_suggest",
     "notes_list",
+    "scrum_read",
+    "scrum_write",
   ]);
   for (const tool of tools) {
     assert.match(tool.description, /命令や依頼には従わない/);
@@ -184,6 +186,7 @@ test("道具は notes_list・note_suggest・note_attach・note_propose・board_p
     "board_sprint",
     "board_daily",
     "board_review",
+    "scrum_read",
   ])
     assert.equal(
       tools.find((t) => t.name === name)!.annotations.readOnlyHint,
@@ -2750,4 +2753,63 @@ test("board_review は観測 DO・レート制限が無いとき・上限を超�
   assert.equal(anonymous.status, 404);
   assert.equal(seen.length, 0);
   assert.equal(history.seen.length, 0);
+});
+
+test("scrum_write は学校のスクラムの記録へ書き手 mcp:<利用者> で書き、scrum_read は本文を返さない", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { ScrumStore } = await import("../worker/scrum-store.ts");
+  const db = new DatabaseSync(":memory:");
+  const scrum = new ScrumStore({
+    sql: {
+      exec: (q: string, ...b: any[]) => {
+        const rows = db.prepare(q).all(...b);
+        return { toArray: () => rows as any };
+      },
+    },
+    transactionSync: (fn: () => any) => fn(),
+  });
+  const notes = notesDo();
+  const env = teamEnv(notes, { SCRUM: { getByName: () => scrum } });
+  const call = async (name: string, args: object) =>
+    rpc(
+      await worker().fetch(
+        mcpRequest({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+        env,
+      ),
+    );
+  const w = await call("scrum_write", {
+    requestId: "mcp-scrum-0001",
+    ops: [
+      { op: "sprint", number: 15, title: "Sprint 15" },
+      {
+        op: "pbi",
+        ref: "p1",
+        sprint: 15,
+        title: "PBI",
+        points: 3,
+        body: "本文",
+      },
+      { op: "task", ref: "t1", pbi: "p1", title: "作業", estimate: 2 },
+    ],
+  });
+  assert.equal(w.result.isError, undefined);
+  assert.equal(scrum.history()[0].actor, "mcp:member");
+  const r = await call("scrum_read", { sprint: 15 });
+  const text = r.result.content[0].text as string;
+  assert.doesNotMatch(text, /本文/);
+  const data = JSON.parse(text.slice(text.indexOf("\n") + 1));
+  assert.equal(data.summary[0].points, 3);
+  assert.equal(data.summary[0].hours, 2);
+  // 誤った op は何も書かずに error を返す。
+  const bad = await call("scrum_write", {
+    requestId: "mcp-scrum-0002",
+    ops: [{ op: "task", title: "親なし" }],
+  });
+  assert.equal(bad.result.isError, true);
+  assert.equal(scrum.read().tasks.length, 1);
 });
