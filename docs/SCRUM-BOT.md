@@ -1,5 +1,7 @@
 # 学校のスクラムの記録を bot から書く
 
+最終形（オーナー決定、2026-12-09）: 作業ボードが頼るのは Cloudflare に持つ自分のデータと GitHub の PR・コミット（跡）だけ。Sprint 15 から GitHub Issues・Project には頼らず、Issue の写しも作らない。
+
 作業ボードが持つ学校のスクラムの記録（Sprint・PBI・Task・SP・見積もり時間・担当・Status）の使い方。決めたことと理由は [ADR 032](adr/032-scrum-store.md)。GitHub Issues には書かない。
 
 ## bot の呼び出し（10 行）
@@ -31,4 +33,4 @@ Status は `未整理・壁打ち中・着手可能・作業中・レビュー�
 4. 開始日に `{"op":"baseline","sprint":15}` で最初の重みを残す。
 5. 本番の板で Sprint 15 の PBI・SP・Task の時間が bot の `summary` と同じかを見る。戻すときは `SCRUM_SOURCE` を `"github"` に戻して出し直す（記録は消えない）。
 
-`board` の間、板の上の編集（Status・見積もり・担当・Close・タスク作成）は GitHub へ書くため閉じる（409 `scrum_board_read_only`）。記録だけの PBI・Task の番号は `100000 + id` で表示する（GitHub の Issue 番号と重ならない）。
+`board` の間、GitHub の Issue・Project は読みも書きもしない。板の上の編集（Status・見積もり・担当・Close・タスク作成）と Issue 番号の経路（詳細のコメント・リアクション・紐づく PR）は閉じる（書き込みは 409 `scrum_board_read_only`、読み取りは 404 `scrum_board_no_issue`）。PR・コミットの跡（Issue なしの PR、デイリーの活動）は今までどおり読む。記録の直しは bot か MCP の `scrum_write` で行う。記録だけの PBI・Task の番号は `100000 + id` で表示する（GitHub の Issue 番号と重ならない）。
