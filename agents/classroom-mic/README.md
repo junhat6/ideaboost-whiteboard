@@ -8,6 +8,7 @@ K 教室の Fedora に常駐し、デイリー（/daily）の進行役の画面�
 - 言葉と音は保存しない。journal に出すのは状態（connected / starting / listening / reconnecting / relay silent / stopped …）だけ。
 - 回の途中で音声認識かマイクの読み取りが切れたら、同じ回の中で自分でつなぎ直す（続けて 5 回まで）。中継から 50 秒返事が無ければ、中継へつなぎ直す（ADR 028 の追記「教室のマイクが途中で切れる」）。
 - 同じマイクを読むほかの処理の設定（既定の入力・音量・形式）は変えない（読むだけの 1 本のストリーム）。
+- 待機中は 20 秒おきに `MIC_SOURCE` が見えるか（`pactl list short sources`）を確かめ、USB が抜けて見えなければ進行役の画面に「マイクが外れています」と出す（journal は `mic missing` / `mic present`）。
 - **デイリーで教室のマイクを使っている間だけ、meeting-logger を止める**（2026-12-07 オーナー）。回が始まったときに動いていた
   `meeting-logger-{watchdog,record,transcribe-live}.timer`・`meeting-logger-record.service`・`meeting-logger-transcribe-live.service`
   を `systemctl --user stop` し、回が終わって 2 分たったら止めたものだけを `start` で戻す（文字起こしはタイマーに任せる）。

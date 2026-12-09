@@ -1999,6 +1999,33 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
   await other.close();
 });
 
+test("教室のマイク: 教室の PC に会議用マイクが外れていたら、押す前に分かり、押しても始めない", async ({
+  page,
+}) => {
+  // 2026-12-09 に実機で、会議用マイクの USB が抜けたまま常駐だけが「待機中」に見えていた。
+  const live = liveHub();
+  await fakeVoice(page);
+  server(page, { features: { ai: false, voice: true, github: false } });
+  await live.connect(page, "member:alice");
+  await page.goto("/daily");
+  const room = live.device();
+  room.say({ t: "mic-state", state: "idle", error: "mic_missing" });
+  const mic = page.locator("#mic-source");
+  await expect(mic.locator('option[value="classroom"]')).toHaveText(
+    "教室のマイク（マイクが外れています）",
+  );
+  // 選んだことの無い画面は、外れている間は教室のマイクを使わない。
+  await expect(mic).toHaveValue("local");
+  await mic.selectOption("classroom");
+  await expect(mic).toHaveAttribute("data-mic", "missing");
+  await page.getByRole("button", { name: "音声入力" }).click();
+  await expect(page.locator("#toast")).toContainText(
+    "会議用マイクがつながっていません",
+  );
+  expect(room.last("listen")).toBeUndefined();
+  await expect(page.getByRole("button", { name: "音声入力" })).toBeVisible();
+});
+
 test("今日の分をクリア: 確かめてから今日の全員の記入・欠席・メモを消し、すぐ元に戻せる。名前は既定の別名の 1 つ目", async ({
   page,
 }) => {

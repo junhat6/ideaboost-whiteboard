@@ -189,6 +189,25 @@ const controller = createController({
   },
 });
 
+// 読むマイク（MIC_SOURCE）が PipeWire に見えるか。USB が抜けると消える（2026-12-09 に実機で起きた）。
+// 名前を指定していない（既定の入力を読む）ときは確かめない。聞き取り中は parec の終わりで分かるので確かめない。
+function checkSource() {
+  if (!SOURCE || controller.capturing) return;
+  execFile(
+    "pactl",
+    ["list", "short", "sources"],
+    { timeout: 5000 },
+    (error, stdout) => {
+      if (error) return; // pactl が答えないときは判断しない（誤って「外れた」と出さない）
+      controller.present(
+        String(stdout)
+          .split("\n")
+          .some((line) => line.split("\t")[1] === SOURCE),
+      );
+    },
+  );
+}
+
 function connect() {
   clearTimeout(timer);
   date = jstDate();
@@ -216,6 +235,7 @@ function connect() {
       log(`connected ${date}`);
       controller.reconnected();
       controller.listen(m);
+      checkSource();
     } else if (m.t === "listen") controller.listen(m);
     else if (m.t === "ack") acked = true;
   };
@@ -251,6 +271,7 @@ setInterval(() => {
     return;
   }
   sendLive({ t: "beat" });
+  checkSource();
   // 日付が変わったら、聞き取っていない間に今日の中継へつなぎ直す。
   if (date !== jstDate() && !controller.session && live) {
     const old = live;

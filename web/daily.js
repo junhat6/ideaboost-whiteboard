@@ -3464,8 +3464,17 @@ function storedMicChoice() {
 /** 使うマイク。選んだことがなければ、教室のマイクがつながっているときは教室のマイク。 */
 let micPicked = ""; // この画面で選んだマイク（覚えられない環境でも今回は使う）
 function micChoice() {
-  return micPicked || storedMicChoice() || (live.mic ? "classroom" : "local");
+  return (
+    micPicked ||
+    storedMicChoice() ||
+    (live.mic && !micMissing() ? "classroom" : "local")
+  );
 }
+/** 教室の PC はつながっているが、会議用マイク（USB）が外れていて読めない（2026-12-09 に実機で起きた）。 */
+const micMissing = () =>
+  live.mic?.state === "idle" && live.mic.error === "mic_missing";
+const MIC_MISSING_TEXT =
+  "教室の PC に会議用マイクがつながっていません。マイクの USB を差し直すか、マイクを「この PC」にしてください。";
 function renderMicChoice() {
   const select = $("#mic-source");
   if (!select) return;
@@ -3475,24 +3484,32 @@ function renderMicChoice() {
   const room = select.querySelector('option[value="classroom"]');
   room.textContent = !live.mic
     ? "教室のマイク（つながっていません）"
-    : live.mic.state === "listening"
-      ? "教室のマイク（聞き取り中）"
-      : live.mic.state === "reconnecting"
-        ? "教室のマイク（つなぎ直し中）"
-        : "教室のマイク（待機中）";
+    : micMissing()
+      ? "教室のマイク（マイクが外れています）"
+      : live.mic.state === "listening"
+        ? "教室のマイク（聞き取り中）"
+        : live.mic.state === "reconnecting"
+          ? "教室のマイク（つなぎ直し中）"
+          : "教室のマイク（待機中）";
   select.value = choice;
   select.disabled = voice.active;
-  select.dataset.mic = live.mic ? "on" : "off";
+  select.dataset.mic = !live.mic ? "off" : micMissing() ? "missing" : "on";
   select.dataset.choice = choice;
-  select.title = live.mic
-    ? "教室の PC のマイクがつながっています"
-    : "教室の PC のマイクがつながっていません";
+  select.title = !live.mic
+    ? "教室の PC のマイクがつながっていません"
+    : micMissing()
+      ? MIC_MISSING_TEXT
+      : "教室の PC のマイクがつながっています";
 }
 function startClassroomVoice() {
   if (!live.mic) {
     toast(
       "教室のマイクがつながっていません。マイクを「この PC」にするか、教室の PC を確かめてください。",
     );
+    return;
+  }
+  if (micMissing()) {
+    toast(MIC_MISSING_TEXT);
     return;
   }
   if (!live.you) {
@@ -3560,6 +3577,7 @@ function onMicState(mic) {
 }
 function micErrorMessage(code) {
   if (code === "voice_daily_limit") return message(code);
+  if (code === "mic_missing") return MIC_MISSING_TEXT;
   if (code === "mic_unavailable")
     return "教室の PC でマイクを読めませんでした。マイクの接続を確かめてください。";
   if (code === "voice_not_configured") return message(code);
