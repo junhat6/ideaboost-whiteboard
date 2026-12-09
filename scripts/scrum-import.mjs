@@ -6,8 +6,8 @@
  *   node scripts/scrum-import.mjs --milestone 14 --dry-run   読んで数字を出すだけ（書かない）
  *   node scripts/scrum-import.mjs --milestone 14             /bot/scrum へ 1 回で書き、読み直して数字を照らす
  *
- * 宛先は SCRUM_BOT_URL（既定は Access の外の旧ホストの /bot/scrum）。鍵は SCRUM_BOT_SECRET か、無ければ
- * 1Password の Automation 保管庫（`op read`）から読む。鍵の値は表示・ログに出さない。
+ * 宛先は SCRUM_BOT_URL（既定は Access の外の旧ホストの /bot/scrum）。鍵は環境変数 SCRUM_BOT_SECRET で渡す
+ * （`SCRUM_BOT_SECRET="$(op read 'op://Automation/ideaboost SCRUM_BOT_SECRET/credential')"`）。鍵の値は表示・ログに出さない。
  * 照らす数字: PBI の件数・SP の合計・Task の件数・見積もり時間の合計（見送りを除く）・未設定の件数・閉じた Task の件数。
  * 1 つでも違えば失敗（終了コード 1）。
  */
@@ -226,9 +226,14 @@ export function toOps({ meta, issues, order }) {
 }
 
 async function secret() {
-  if (process.env.SCRUM_BOT_SECRET) return process.env.SCRUM_BOT_SECRET;
-  const { stdout } = await run("op", ["read", SECRET_REF]);
-  return stdout.trim();
+  // 子のプロセスから op を呼ぶと 1Password の認可が時間切れになることがある（2026-12-09）。鍵は呼ぶ側の
+  // シェルで op read して環境変数で渡す。値は表示・ログに出さない。
+  const key = process.env.SCRUM_BOT_SECRET;
+  if (!key)
+    throw new Error(
+      `鍵がありません。SCRUM_BOT_SECRET="$(op read '${SECRET_REF}')" を付けて実行してください`,
+    );
+  return key;
 }
 
 async function main() {
