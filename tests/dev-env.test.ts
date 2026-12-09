@@ -57,9 +57,10 @@ test("dev は本番と別の Worker で、付箋を開き、GitHub の資格・�
       (b: { name: string }) => b.name === "TEAM_NOTES",
     ),
   );
-  // 本番: 付箋と MCP のフラグは有効（2026-11-25 オーナー方針）。MCP が実際に開くのはチームモードだけ
-  // （public-temporary では 404、tests/mcp.test.ts）。利用者ごとの MCP 書き込み上限を持つ。GitHub へ書ける。
-  assert.equal(config.vars.TEAM_NOTES_ENABLED, "true");
+  // 本番: 付箋は 2026-12-09 に画面から外した（ADR 033。データは DO に残る）。MCP のフラグは有効で、
+  // 読むだけの board_* を出す。MCP が実際に開くのはチームモードだけ（public-temporary では 404、
+  // tests/mcp.test.ts）。利用者ごとの MCP 書き込み上限を持つ。GitHub へ書ける。
+  assert.equal(config.vars.TEAM_NOTES_ENABLED, "false");
   assert.equal(config.vars.TEAM_NOTES_MCP_ENABLED, "true");
   assert.equal("ACCESS_DEV_JWKS" in config.vars, false);
   const prodLimits = config.ratelimits as { name: string; namespace_id: string }[];

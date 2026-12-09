@@ -532,12 +532,48 @@ test("MCP の書き込みは利用者ごとのレート制限を通り、超え�
   }
 });
 
-test("付箋か MCP のフラグが無効、または public-temporary なら /mcp は 404 で DO へ送らない", async () => {
+test("付箋が無効なら /mcp は付箋の道具を出さず board_* だけを返し、付箋の DO へ送らない（2026-12-09）", async () => {
   const notes = notesDo();
-  const body = { jsonrpc: "2.0", id: 1, method: "tools/list" };
   for (const extra of [
     { TEAM_NOTES_ENABLED: "false" },
     { TEAM_NOTES_ENABLED: undefined },
+  ]) {
+    const response = await worker().fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      teamEnv(notes, extra),
+    );
+    assert.equal(response.status, 200, JSON.stringify(extra));
+    const tools = (await rpc(response)).result.tools as { name: string }[];
+    assert.deepEqual(
+      tools.map((t) => t.name).sort(),
+      [
+        "board_comments",
+        "board_daily",
+        "board_pbis",
+        "board_review",
+        "board_sprint",
+        "board_tasks",
+      ],
+      JSON.stringify(extra),
+    );
+    const call = await worker().fetch(
+      mcpRequest({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "notes_list", arguments: {} },
+      }),
+      teamEnv(notes, extra),
+    );
+    assert.match(JSON.stringify(await rpc(call)), /notes_list/);
+  }
+  assert.equal(notes.seen.length, 0);
+});
+
+test("MCP のフラグが無効、または public-temporary なら /mcp は 404 で DO へ送らない", async () => {
+  const notes = notesDo();
+  const body = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+  for (const extra of [
     { TEAM_NOTES_MCP_ENABLED: "false" },
     { TEAM_NOTES_MCP_ENABLED: undefined },
     { TEAM_NOTES_MCP_ENABLED: "TRUE" },
@@ -1029,10 +1065,7 @@ test("board_pbis は認証を通らない要求・MCP が閉じた構成には�
   const response = await denied.fetch(mcpRequest(body), teamEnv(notes));
   assert.equal(response.status, 401);
   assert.doesNotMatch(await response.text(), /ログインできる/);
-  for (const extra of [
-    { TEAM_NOTES_MCP_ENABLED: undefined },
-    { TEAM_NOTES_ENABLED: "false" },
-  ]) {
+  for (const extra of [{ TEAM_NOTES_MCP_ENABLED: undefined }]) {
     const closed = await worker("member", api).fetch(
       mcpRequest(body),
       teamEnv(notes, extra),
@@ -1698,10 +1731,7 @@ test("board_comments は利用者ごとのレート制限を通り、超えた�
   const response = await denied.fetch(mcpRequest(body), teamEnv(notes));
   assert.equal(response.status, 401);
   assert.doesNotMatch(await response.text(), /コメント/);
-  for (const extra of [
-    { TEAM_NOTES_MCP_ENABLED: undefined },
-    { TEAM_NOTES_ENABLED: "false" },
-  ]) {
+  for (const extra of [{ TEAM_NOTES_MCP_ENABLED: undefined }]) {
     const closed = await worker("member", api).fetch(
       mcpRequest(body),
       teamEnv(notes, extra),

@@ -251,10 +251,10 @@ async function routeMcp(
   user: { id: string },
   api: typeof handleApi,
 ) {
-  // 匿名の MCP は作らない。付箋か MCP のどちらかが無効なら、存在しない経路と同じ 404。
+  // 匿名の MCP は作らない。MCP が無効なら、存在しない経路と同じ 404。付箋が無効（2026-12-09 に画面から外した）でも
+  // 読むだけの board_* は使えるよう MCP は開き、付箋の道具だけを出さない。
   if (
     env.AUTH_MODE === "public-temporary" ||
-    env.TEAM_NOTES_ENABLED !== "true" ||
     env.TEAM_NOTES_MCP_ENABLED !== "true"
   )
     throw new AccessError(404, "not_found");
@@ -278,7 +278,9 @@ async function routeMcp(
   if (new URL(request.url).search) throw new AccessError(400, "invalid_query");
   if (Number(request.headers.get("content-length") ?? 0) > MCP_BODY_MAX)
     throw new AccessError(413, "body_too_large");
-  if (!env.TEAM_NOTES) throw new AccessError(503, "team_notes_not_configured");
+  const notesEnabled = env.TEAM_NOTES_ENABLED === "true";
+  if (notesEnabled && !env.TEAM_NOTES)
+    throw new AccessError(503, "team_notes_not_configured");
   // JSON-RPC の batch（配列の本文）は受け付けない。2025-06-18 以降の MCP 仕様に batch は無く、
   // 2025 版の経路（SDK の legacy）で受けると、1 回の要求で道具を何十回も呼べてしまう
   // （制限の無い notes_list を並べれば DO の全件読みが重なる）。1 要求 1 メッセージに限る。
@@ -293,11 +295,11 @@ async function routeMcp(
   }
   if (Array.isArray(parsed))
     throw new AccessError(400, "mcp_batch_not_supported");
-  const notes = env.TEAM_NOTES.getByName(
-    "engineer-first/idea-boost:team-notes",
-  );
+  const notes = notesEnabled
+    ? env.TEAM_NOTES!.getByName("engineer-first/idea-boost:team-notes")
+    : undefined;
   const response = await handleMcp(new Request(request, { body }), {
-    notes,
+    ...(notes ? { notes } : {}),
     limiter: env.MCP_LIMITER,
     user,
     // board_pbis の読み取り（#135）。画面の既定の読み取りと同じ GET /api/board を、検証済みの利用者で
@@ -499,7 +501,8 @@ export function createWorker(
                   key:
                     (url.pathname === "/api/team-notes"
                       ? "public-notes-"
-                      : url.pathname === "/api/review-notes"
+                      : url.pathname === "/api/review-notes" ||
+                          url.pathname === "/api/board-display"
                         ? "public-review-"
                         : "public-") +
                     (request.method === "POST" ? "write" : "read"),
@@ -660,6 +663,21 @@ export function createWorker(
             throw new AccessError(400, "invalid_query");
           if (!env.HISTORY || env.ESTIMATE_HOURS_READ_ENABLED !== "true")
             throw new AccessError(503, "estimate_hours_unavailable");
+          return secure(
+            await env.HISTORY.getByName(
+              "engineer-first/idea-boost:observations-v1",
+            ).fetch(internal),
+          );
+        }
+        // ボードの表示の共有（ADR 033）。どの PBI を出すかを観測履歴と同じ DO に 1 件だけ置き、GitHub へは書かない。
+        // GET・POST とも query なし。
+        if (new URL(request.url).pathname === "/api/board-display") {
+          if (new URL(request.url).search)
+            throw new AccessError(400, "invalid_query");
+          if (request.method !== "GET" && request.method !== "POST")
+            throw new AccessError(405, "method_not_allowed");
+          if (!env.HISTORY)
+            throw new AccessError(503, "board_display_unavailable");
           return secure(
             await env.HISTORY.getByName(
               "engineer-first/idea-boost:observations-v1",

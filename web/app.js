@@ -185,7 +185,149 @@ function validTopCount(value) {
     n >= 1
   );
 }
+// 表示の共有（2026-12-09、ADR 033）。どの PBI を出すかをチームで 1 つ持ち、誰かが選び直すと全員に同じに出る。
+// 共有の値は選んだときの Sprint を持ち、今の Sprint と違えば使わず、今の Sprint の PBI 全件を出す
+// （新しい Sprint では人が選び直さなくても切り替わる）。共有が読めない・現在 Sprint が分からない・別の
+// Sprint で絞っているときは、従来どおりこのブラウザーの選択（下の saveDisplay の localStorage）。
+// 表示する PBI を決めたときの現在 Sprint（変わったら描き直す）。
+let displaySprintSeen = null;
+const sharedDisplay = {
+  state: "idle", // idle | ready | unavailable
+  value: null, // 画面に出している共有の値（送信中は送った値）
+  confirmed: null, // サーバーで確かめた最後の値（expectedRevision に使う）
+  flight: null,
+  queued: null,
+  epoch: 0,
+};
+function sharedSelection() {
+  if (!adapter || sharedDisplay.state !== "ready") return null;
+  const sprint = currentSprintNumber();
+  if (!sprint) return null;
+  if (selectedMilestone && Number(selectedMilestone) !== sprint) return null;
+  const v = sharedDisplay.value;
+  if (v && v.sprint === sprint)
+    return {
+      mode: v.mode,
+      ids: [...v.ids],
+      topN: v.topN,
+      sprint,
+      shared: true,
+    };
+  const ids = state.lanes
+    .filter((l) => l.milestone?.number === sprint)
+    .map((l) => l.id);
+  if (!ids.length) return null;
+  return { mode: "manual", ids, topN: DEFAULT_ROWS, sprint, shared: true };
+}
+const validSharedDisplay = (d) =>
+  d === null ||
+  (!!d &&
+    ["manual", "top"].includes(d.mode) &&
+    Array.isArray(d.ids) &&
+    d.ids.every((id) => typeof id === "string") &&
+    validTopCount(d.topN) &&
+    Number.isSafeInteger(d.sprint) &&
+    typeof d.revision === "string");
+async function loadSharedDisplay() {
+  const source = adapter;
+  if (!source || snapshotPending) return;
+  const epoch = ++sharedDisplay.epoch;
+  let response = null,
+    data = null;
+  try {
+    response = await fetch("api/board-display", { cache: "no-store" });
+    data = await response.json().catch(() => null);
+  } catch {
+    response = null;
+  }
+  // 送信中・送信待ちの間は読んだ値で上書きしない（送った結果で決める）。
+  if (
+    source !== adapter ||
+    epoch !== sharedDisplay.epoch ||
+    sharedDisplay.flight ||
+    sharedDisplay.queued
+  )
+    return;
+  const before = JSON.stringify([sharedDisplay.state, sharedDisplay.value]);
+  if (response?.ok && data?.ok === true && validSharedDisplay(data.display)) {
+    sharedDisplay.state = "ready";
+    sharedDisplay.value = data.display;
+    sharedDisplay.confirmed = data.display;
+  } else if (sharedDisplay.state !== "ready")
+    sharedDisplay.state = "unavailable";
+  if (before !== JSON.stringify([sharedDisplay.state, sharedDisplay.value])) {
+    resetBoardPage();
+    render();
+  }
+}
+async function pushSharedDisplay(value, sprint) {
+  const next = {
+    mode: value.mode,
+    ids: value.mode === "top" ? value.ids.slice(0, 120) : [...value.ids],
+    topN: value.topN,
+    sprint,
+  };
+  sharedDisplay.value = { ...next, revision: sharedDisplay.value?.revision };
+  if (sharedDisplay.flight) {
+    sharedDisplay.queued = next;
+    return;
+  }
+  const source = adapter;
+  sharedDisplay.flight = next;
+  sharedDisplay.epoch++;
+  let response = null,
+    data = null;
+  try {
+    response = await fetch("api/board-display", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...next,
+        expectedRevision: sharedDisplay.confirmed?.revision ?? "0",
+        requestId: crypto.randomUUID(),
+      }),
+    });
+    data = await response.json().catch(() => null);
+  } catch {
+    response = null;
+  }
+  sharedDisplay.flight = null;
+  if (source !== adapter) return;
+  const queued = sharedDisplay.queued;
+  sharedDisplay.queued = null;
+  if (response?.ok && data?.ok === true && validSharedDisplay(data.display)) {
+    sharedDisplay.confirmed = data.display;
+    if (queued) {
+      void pushSharedDisplay(queued, queued.sprint);
+      return;
+    }
+    sharedDisplay.value = data.display;
+    return;
+  }
+  if (
+    response?.status === 409 &&
+    data?.error === "display_conflict" &&
+    validSharedDisplay(data.display)
+  ) {
+    // ほかの人が先に選び直した。黙って上書きせず、その表示にする（選び直すかは人が決める）。
+    sharedDisplay.confirmed = data.display;
+    sharedDisplay.value = data.display;
+    resetBoardPage();
+    render();
+    announce(
+      "ほかの人が先に表示を変えていました。その表示にしました。必要なら選び直してください。",
+    );
+    return;
+  }
+  // 結果が分からない・保存できない。自動で送り直さず、共有の値を読み直す。
+  announce(
+    "表示をチームで共有できたか確かめられませんでした。最新の共有の表示を読み直します。",
+  );
+  await loadSharedDisplay();
+  render();
+}
 function saveDisplay(key, preference) {
+  const shared = key === displayScope() ? sharedSelection() : null;
   const value = {
     mode: preference.mode,
     ids: [...preference.ids],
@@ -198,8 +340,11 @@ function saveDisplay(key, preference) {
   displaySelections.set(key, value);
   // Never rewrite the legacy array: older bundles can still restore manual membership.
   writeDisplayPreference(DISPLAY_V2_KEY + ":" + key, value);
+  if (shared) void pushSharedDisplay(value, shared.sprint);
 }
 function displaySelection() {
+  const shared = sharedSelection();
+  if (shared) return shared;
   const key = displayScope();
   if (!displaySelections.has(key)) {
     const saved = readDisplayPreference(DISPLAY_V2_KEY + ":" + key);
@@ -872,8 +1017,15 @@ function applyPicker() {
       ? Number($("#pbi-top-count").value)
       : displaySelection().topN,
   });
+  const shared = sharedSelection();
   closePicker();
   render();
+  if (shared) {
+    announce(
+      "管理するPBIをチームの表示に保存しました。全員のボードに同じに出ます。",
+    );
+    return true;
+  }
   announce(
     storageFailed
       ? "管理するPBIを変更しました。このページ内のみ保持します。"
@@ -2376,6 +2528,8 @@ async function guessWorkWithAi() {
   }
 }
 async function refreshCurrentSprint(force = false) {
+  // 表示の共有は現在 Sprint があるときだけ使うので、そのときだけ読む（Sprint が無い間は要求を足さない）。
+  if (currentSprintNumber()) void loadSharedDisplay();
   void refreshOpenWork();
   void refreshGoalCounts();
   const source = adapter;
@@ -2460,7 +2614,17 @@ async function refreshCurrentSprint(force = false) {
     if (currentSprintFlight === token) {
       currentSprintFlight = null;
       paintCurrentSprint();
-      if (!loading && !pickerDraft && alignSelectionToSprint()) render();
+      // 現在 Sprint が分かった・変わったら、表示する PBI（共有・ADR 032 の戻し）を決め直して描く。
+      const sprintNow = currentSprintNumber();
+      if (sprintNow && sharedDisplay.state === "idle") void loadSharedDisplay();
+      if (!loading && !pickerDraft) {
+        const aligned = alignSelectionToSprint();
+        if (aligned || sprintNow !== displaySprintSeen) {
+          displaySprintSeen = sprintNow;
+          resetBoardPage();
+          render();
+        }
+      }
       if (currentSprintQueued) {
         currentSprintQueued = false;
         void refreshCurrentSprint(true);
@@ -3145,6 +3309,24 @@ function linkedPrMark(t) {
   const kind = p.open > 0 ? "open" : "draft";
   return `<span class="task-prs" data-kind="${kind}" role="img" aria-label="${label}">${iconMarkup(kind === "open" ? "git-pull-request" : "git-pull-request-draft")}</span>`;
 }
+// 題の主題（2026-12-09、ADR 033）。題は「主題：説明」の形で書く決まりなので、最初の「：」（半角は「: 」）の前を
+// 主題として強く、後ろの説明を小さく薄く出す（文字が多いと読む負荷が大きい）。主題が長すぎる（25 文字以上）・
+// 説明が空・「：」が無い題は分けない（長い題はカードの行数で切れ、全文は開いたときに読める）。
+// 題そのもの（GitHub の Issue の題）は変えない。読み元が変わっても題の文字列だけで決まる。
+function titleParts(title) {
+  const text = String(title ?? "");
+  const match = /^(.+?)(：|:\s)(.*)$/su.exec(text);
+  if (!match) return null;
+  const topic = match[1].trim(),
+    rest = match[3].trim();
+  if (!topic || !rest || [...topic].length > 24) return null;
+  return { topic, rest };
+}
+function titleMarkup(title, cls) {
+  const parts = titleParts(title);
+  if (!parts) return `<span class="${cls}">${esc(title)}</span>`;
+  return `<span class="${cls}" data-topic="true"><span class="title-topic">${esc(parts.topic)}</span><span class="title-rest"><span class="title-sep">：</span>${esc(parts.rest)}</span></span>`;
+}
 const OPEN_IN_DONE_TEXT = "Issue は Open のまま（Status は完了）";
 // Sprint 違いのタスク（#292）。ボードは選んだ Sprint の PBI の子なら、タスク自身の milestone が空・別でも
 // PBI 行に出すが、バーンダウンとまとめはタスク自身の milestone で数える（ADR 022）。そのずれを付箋で示し、
@@ -3222,7 +3404,7 @@ function card(t) {
     mismatch = sprintMismatch(t),
     wait = awaitingReply(t),
     age = staleAge(t);
-  return `<article class="task type-${kind}${age?.strong ? " is-stale" : ""}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${wait ? ` / ${esc(replyWaitText(wait))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}"><span class="task-title-text">${esc(t.title)}</span></button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${staleAgeMark(t, age)}${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${linkedPrMark(t)}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
+  return `<article class="task type-${kind}${age?.strong ? " is-stale" : ""}" data-issue-type="${esc(label)}" aria-label="Issue type: ${esc(label)}${openInDone ? ` / ${OPEN_IN_DONE_TEXT}` : ""}${mismatch ? ` / ${esc(sprintMismatchText(mismatch))}` : ""}${wait ? ` / ${esc(replyWaitText(wait))}` : ""}${saveMessage ? ` / ${esc(saveMessage)}` : ""}"${openInDone ? ` data-open-in-done="true"` : ""} aria-busy="${saving}" data-save-state="${job ? (saving ? "posting" : "failed") : "idle"}" draggable="${canDragTask(t)}" data-task="${esc(t.id)}"><div class="task-top"><span class="task-issue-number">${esc(issueLabel(t))}</span></div><button class="task-title" data-open="${esc(t.id)}">${titleMarkup(t.title, "task-title-text")}</button><div class="task-bottom"><span class="person" aria-label="担当者: ${esc(person(t))}">${assigneeAvatars(t, false)}</span>${staleAgeMark(t, age)}${mismatch ? '<span class="sprint-mismatch-cue" aria-hidden="true">Sprint違い</span>' : ""}${linkedPrMark(t)}${commentBubble(t)}<button type="button" class="task-estimate" data-edit-hours="${esc(t.id)}" data-state="${estimate.state}" aria-label="${esc(estimateButtonLabel(t, estimate))}"${boardEstimateEditable("Task", t) ? "" : ' aria-disabled="true" tabindex="-1"'}><span class="estimate-value">${esc(estimate.text)}</span></button></div></article>`;
 }
 // Fit only the presentation, never the Issue title. If the available area is
 // genuinely too small at 11px, expose whole scrollable lines (and the drawer).
@@ -3766,7 +3948,7 @@ function render() {
               ? ' is-presented" aria-current="true'
               : " is-collapsed";
         const finished = !present && !overview && laneFinished(l.id);
-        return `<div class="board-row${presentClass}" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}"><span class="pbi-title-text">${esc(l.title)}</span></button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}${pbiReplyWait(l)}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${finished && !folded.has(l.id) ? `<button type="button" class="lane-fold" data-fold-lane="${esc(l.id)}" aria-label="${esc(l.title)} をたたむ（タスクはすべて完了）">たたむ</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${
+        return `<div class="board-row${presentClass}" role="row"><div class="cell pbi-cell${l.state === "CLOSED" ? " is-closed" : ""}" role="rowheader" data-pbi-row="${esc(l.id)}"><button class="pbi-title" data-pbi="${esc(l.id)}">${titleMarkup(l.title, "pbi-title-text")}</button><div class="pbi-context">${l.state === "CLOSED" ? '<span class="pbi-closed-label">Close済み</span>' : ""}${pbiReplyWait(l)}<div class="pbi-assignees person" aria-label="PBI担当者: ${esc(person(l))}" title="${esc(person(l))}">${assigneeAvatars(l)}<span class="person-name">${esc(person(l))}</span></div><span class="story-points" data-story-points="${esc(l.id)}" hidden></span><button type="button" class="pbi-points-edit" data-edit-points="${esc(l.id)}" hidden>SP</button>${laneMoveButtons(l)}${finished && !folded.has(l.id) ? `<button type="button" class="lane-fold" data-fold-lane="${esc(l.id)}" aria-label="${esc(l.title)} をたたむ（タスクはすべて完了）">たたむ</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-note-add" data-note-for-pbi="${l.number}" aria-label="この PBI の付箋を貼る（#${l.number}）" title="この PBI の付箋を貼る">＋付箋</button>` : ""}${l.state !== "CLOSED" && Number.isSafeInteger(l.number) && l.number > 0 ? `<button type="button" class="pbi-task-add" data-task-for-pbi="${l.number}" aria-label="この PBI の子タスクを作る（#${l.number}）" title="この PBI の子タスクを作る">＋タスク</button>` : ""}</div>${progressMarkup(done, all.length, l.id)}</div>${
           folded.has(l.id)
             ? `<div class="cell fold-cell" role="cell"><button type="button" class="lane-unfold" data-unfold-lane="${esc(l.id)}" aria-expanded="false" aria-label="${esc(l.title)} を開く（タスク ${done} 件すべて完了）"><span class="fold-done">すべて完了 · ${done} 件</span><span class="fold-open" aria-hidden="true">開く ▾</span></button></div>`
             : `${columns

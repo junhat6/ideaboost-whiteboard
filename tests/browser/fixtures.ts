@@ -204,6 +204,9 @@ export async function setup(
             json: { error: "observation_unavailable" },
           });
     }
+    // 表示の共有（ADR 033）。既定は無い環境（404）で、このブラウザーの選択のまま動く。
+    if (p === "/api/board-display")
+      return route.fulfill({ status: 404, json: { error: "not_found" } });
     // 詳細の Sprint 選択（#186）の候補。開いた milestone だけ。試験ごとに差し替える。
     if (p === "/api/milestones" && route.request().method() === "GET")
       return route.fulfill({ json: { milestones } });

@@ -6121,6 +6121,10 @@ main > #board-scroll {
 :root:fullscreen .pbi-move {
   display: none;
 }
+/* 付箋が無効（2026-12-09 に画面から外した）なら、使い方の付箋の節も出さない。 */
+body:has(.team-shelf[hidden]) .help-team-notes {
+  display: none;
+}
 .team-shelf[hidden] ~ #board-scroll .pbi-note-add,
 .team-shelf:is([data-mode="error"], [data-mode="loading"])
   ~ #board-scroll
@@ -7500,7 +7504,8 @@ body:has(#burndown-open:not([hidden]) .sprint-bars:not([hidden])) .daily-timer {
   color: #fff;
   background: #da3633;
 }
-[data-theme="dark"] .task.is-stale:not([data-open-in-done="true"]):not(.unestimated-highlight) {
+[data-theme="dark"]
+  .task.is-stale:not([data-open-in-done="true"]):not(.unestimated-highlight) {
   outline-color: #f85149;
 }
 /* Doing の目安（2026-12-07）。超えたときだけ見出しを警告の色にする。 */
@@ -7739,4 +7744,15 @@ body:has(#burndown-open:not([hidden]) .sprint-bars:not([hidden])) .daily-timer {
   gap: 8px;
   font-size: 13px;
   color: var(--muted);
+}
+
+/* 題の主題（2026-12-09、ADR 033）。「主題：説明」の主題を強く、説明を小さく薄く続ける。
+   説明はカードの行に入らなければ今までどおり切れ、全文は開いたとき（詳細）に読める。 */
+.title-topic {
+  font-weight: 700;
+}
+:is(.pbi-title-text, .task-title-text)[data-topic] .title-rest {
+  font-size: 0.8em;
+  font-weight: 400;
+  color: var(--muted, #475569);
 }

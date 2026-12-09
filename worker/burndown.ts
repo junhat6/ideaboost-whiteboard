@@ -8,6 +8,17 @@ import {
   storedReviewNotes,
   type ReviewReceipt,
 } from "./review-notes";
+import {
+  BOARD_DISPLAY_KEY,
+  BOARD_DISPLAY_RECEIPTS_KEY,
+  BOARD_DISPLAY_RECEIPTS_MAX,
+  type BoardDisplayReceipt,
+  applyBoardDisplayWrite,
+  boardDisplayInput,
+  parseBoardDisplayWrite,
+  publicBoardDisplay,
+  storedBoardDisplay,
+} from "./board-display";
 // 保存観測は不変。表示時だけ最新の対象・見積で投影し、完了日時は推測しない。
 export type BurnTask = {
   id: string;
@@ -1270,7 +1281,87 @@ export class BurnHistory {
       });
     });
   }
+  // ボードの表示の共有（ADR 033）。保存した値を読むだけで、GitHub の観測は走らせない。
+  private async readBoardDisplay() {
+    return Response.json({
+      ok: true,
+      display: publicBoardDisplay(
+        storedBoardDisplay(await this.storage.get<unknown>(BOARD_DISPLAY_KEY)),
+      ),
+    });
+  }
+  // 表示を 1 件だけ書く。revision が違えば上書きせず今の値を返す（自動で再送させない）。
+  private async saveBoardDisplay(request: Request) {
+    if (request.headers.get("Origin") !== new URL(request.url).origin)
+      return Response.json({ error: "origin_mismatch" }, { status: 403 });
+    const write = parseBoardDisplayWrite(await readSmallBody(request));
+    if (!write)
+      return Response.json({ error: "invalid_board_display" }, { status: 400 });
+    const input = await boardDisplayInput(write);
+    return this.enqueue(async () => {
+      const stored = await this.storage.get<unknown>(
+          BOARD_DISPLAY_RECEIPTS_KEY,
+        ),
+        receipts: BoardDisplayReceipt[] = Array.isArray(stored) ? stored : [],
+        receipt = receipts.find((r) => r?.id === write.requestId);
+      const current = storedBoardDisplay(
+        await this.storage.get<unknown>(BOARD_DISPLAY_KEY),
+      );
+      if (receipt)
+        return receipt.input === input
+          ? Response.json({
+              ok: true,
+              display:
+                current?.revision === receipt.revision
+                  ? publicBoardDisplay(current)
+                  : {
+                      mode: write.mode,
+                      ids: write.ids,
+                      topN: write.topN,
+                      sprint: write.sprint,
+                      revision: receipt.revision,
+                    },
+            })
+          : Response.json({ error: "request_id_reused" }, { status: 409 });
+      const result = applyBoardDisplayWrite(
+        current,
+        write,
+        crypto.randomUUID(),
+        this.now(),
+      );
+      if (!result.ok)
+        return Response.json(
+          { error: result.error, display: publicBoardDisplay(current) },
+          { status: result.status },
+        );
+      const nextReceipts = [
+        ...receipts,
+        { id: write.requestId, input, revision: result.next.revision },
+      ].slice(-BOARD_DISPLAY_RECEIPTS_MAX);
+      // 値と控えは 1 つの更新で書く（途中で落ちて控えだけ・値だけにならない）。
+      await this.storage.put({
+        [BOARD_DISPLAY_KEY]: result.next,
+        [BOARD_DISPLAY_RECEIPTS_KEY]: nextReceipts,
+      });
+      return Response.json({
+        ok: true,
+        display: publicBoardDisplay(result.next),
+      });
+    });
+  }
   async fetch(request: Request) {
+    if (new URL(request.url).pathname === "/api/board-display") {
+      if (new URL(request.url).search)
+        return Response.json({ error: "invalid_query" }, { status: 400 });
+      try {
+        if (request.method === "POST")
+          return await this.saveBoardDisplay(request);
+        if (request.method === "GET") return await this.readBoardDisplay();
+        return new Response(null, { status: 405 });
+      } catch {
+        return Response.json({ error: "storage_error" }, { status: 503 });
+      }
+    }
     const raw = new URL(request.url).searchParams.get("milestone");
     if (raw !== null && !/^[1-9]\d{0,8}$/.test(raw))
       return Response.json({ error: "invalid_milestone" }, { status: 400 });
