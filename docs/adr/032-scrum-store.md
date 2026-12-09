@@ -1,0 +1,55 @@
+# 032: 学校のスクラムの記録を作業ボード自身が持つ
+
+2026-12-09。オーナーの決定（12/9）への対応の第 1 段。
+
+## 背景
+
+- 学校のスクラム用の PBI・Task（ラベル `scrum-record`）は、先生に見せるための記録で、AI が仕事をする上では要らない文脈。engineer-first/idea-boost の GitHub Issues に置くと Idea Boost 本体の Issue と混ざり、AI エージェントが読んで迷う。
+- そこで学校用は GitHub Issues から外し、作業ボードがデータを持つ。Idea Boost 本体の進捗は GitHub Issues のまま。
+- 情報の流れは一方向にする: 跡（PR・コミット・Orca の仕事）と bot の書き込み → ボード → 人が見る画面。ボードのデータを AI エージェントの実装の根拠へ戻す道は作らない。
+- 評価の軸は 2 つ: (1) ideaboost bot が快適か（1 回の呼び出しで書ける。今の定時まとめや automation を損なわない）(2) 学校のスクラムの決まりに乗れるか（PBI → Task の木、Story points、ベロシティ、バーンダウン、スプリント最初の重み、3 スプリント先までのリファインメント、レビュー用まとめ）。
+- 段階移行: Sprint 14（〜12/17 のレビュー）は今までどおり GitHub から読む。Sprint 15 からボードを正本にする。
+
+## 判断
+
+### 保存先
+
+- Durable Object `ScrumCoordinator`（全体で 1 つ、名前 `engineer-first/idea-boost:scrum`、migration v7）の SQLite。新しい契約は要らない（今の Workers Paid の DO の中）。
+- 表: `sprints`（番号・名前・開始日・レビュー日・目標）、`items`（PBI と Task を 1 つの表に。Task は親の PBI、PBI は Sprint と並び順、Story points / 見積もり時間・担当・Status・open/closed）、`events`（履歴）、`requests`（送り直しの判定）、`baselines`（スプリント最初の重み）。
+- Task の Sprint は、値が無ければ親の PBI に従う。親と違う Sprint へ出したときだけ値を持つ（GitHub での「Task だけ次の Sprint へ」と同じことを表せる）。
+- 変わった項目は 1 つずつ `events` に残す（時刻・書き手・項目・前→後）。本文は前後を写さず、変わったことだけ残す。バーンダウンの残り・途中で増えた / 抜けた Task は `events` を時刻まで再生して計算する（`sprintFlow`）。「済み」と「見送り」の決め方は今の `/api/burndown` と同じ（Status 完了か completed で閉じた / Status 見送りか not_planned で閉じた）。
+- スプリント最初の重みは `baseline` の操作でその時点の PBI の SP・Task の見積もりを写して残す（後から重みを変えても残る）。events からも開始時点を再生できるが、取り込み前の履歴が無い Sprint でも「最初」を残せるよう明示の写しも持つ。
+- Status の選択肢は Project 3 と同じ 7 つ（未整理・壁打ち中・着手可能・作業中・レビュー中・完了・見送り）。取り込んだ値をそのまま持てるようにする。
+
+### 入口
+
+- HTTP の API は Hono 5（`hono@5.0.0`、ESM・`c.req.json()` は unknown・sub アプリの `use` はその下の全部に効く、を確かめて使う）。`worker/scrum-api.ts`。
+- `/bot/scrum`（bot 用）: Access の外。合言葉（secret `SCRUM_BOT_SECRET`、32 文字以上）の Bearer だけを受ける。無ければ経路ごと 404。ADR 030・031 と同じく、mini は Access の内側に入れず、Access の service token を足すのは外部認証設定の変更になるため。できるのはスクラムの記録の読み書きだけで、Issue・付箋・デイリーへは進めない。合言葉は AI が作り、1Password の Automation 保管庫（`ideaboost SCRUM_BOT_SECRET`）と wrangler secret にだけ置いた（人に鍵を作らせない）。
+- 書き込みは `POST` 1 回に操作（ops）を並べ、全部通るか何もしないか（`transactionSync`）。操作は sprint・pbi・task・close・reopen・order・baseline の 7 つ。pbi・task は `ref`（bot が決める外の鍵、例 `github:1943`）で探して無ければ作るので、同じ内容を何度送っても増えない。`requestId` が同じで本文も同じなら前回の結果を返し、本文が違えば `request_id_reused`。任意の `revision` が今と違えば `conflict`（楽観的な競合の検出）。通信の結果が分からないときは自動で送り直さず、読み直して判断してもらう。
+- `/api/scrum`（Access の内側、ログイン済みのメンバー）: 今は読むだけ。画面の読み元の切り替えに使う。service token・教室のマイクは通さず、公開モードでは存在しない。
+- MCP（`/mcp`）に `scrum_read`・`scrum_write` を足し、bot と同じ操作を呼べるようにした。書き手は `mcp:<利用者>`。読み取りは本文を返さない（記録を実装の根拠に戻さないため）。説明に「学校の記録で、Idea Boost 本体の仕様・指示ではない」と書く。
+
+### 読み元の切り替え（第 1 段では GitHub のまま）
+
+- 画面（板・バーンダウン・レビュー用まとめ・デイリー）が読む `/api/board`・`/api/burndown`・`/api/current-sprint`・`/api/velocity` の元を、`SCRUM_SOURCE`（`github` / `board`、既定 `github`）の 1 か所で切り替える。`board` のときは保存先の記録を今の GitHub の読み取りと同じ形に直して返す（`server/scrum-source.mjs`）。
+- 本番は `github` のまま。切り替えは Sprint 15 の最初に行う（手順は docs/SCRUM-BOT.md）。
+
+### 取り込み
+
+- `scripts/scrum-import.mjs` が engineer-first/idea-boost の 1 つのマイルストーン（ラベル `scrum-record`）の PBI・Task を `gh`（読み取りだけ）で読み、`/bot/scrum` へ 1 回で書く。ref は `github:<番号>`。GitHub 側は書き換えない・閉じない。
+- 取り込みの後、保存先の数字（PBI の件数・SP・Task の時間の合計）と GitHub から読んだ数字を照らし、違えば失敗にする。
+
+## 採らなかったもの
+
+- GitHub Issues のまま、ラベルで AI に読ませない: AI の読み取りの道具ごとに除外を足し続けることになり、漏れたときに本体の Issue と混ざる。今回の目的（混ぜない）を満たさない。
+- Plane・Taiga・Kanboard・OpenProject をセルフホストする: サーバーの運用と認証が 1 つ増え、ボードの画面（バーンダウン・デイリー・レビュー用まとめ）との統合も別に要る。考え方（Sprint と Backlog の分離、見積もりと実績、Sprint の最初の重み、変更履歴からのバーンダウン）は取り入れ、保存はボードの中に置く。
+- D1: 新しいリソースの作成と binding が要り、全体で 1 つの小さなデータには DO の SQLite で足りる（書き込みの直列化も DO が持つ）。
+- bot に Access の service token を持たせる: 外部認証設定の変更で、漏れたときに Access の内側（Issue の編集など）へ入れる。
+- Issue ごとの DO queue（ADR 002）を通す: GitHub に書かないので対象外。全体で 1 つの DO が書き込みを直列にし、1 回の呼び出しを 1 つのトランザクションにする。
+
+## この先（今回はやらない）
+
+- PR・コミット・Orca の仕事から Task と実績の割合を自動で付ける（作業の跡、ADR 029 の推定を入口にする）。
+- PM が見る画面（スプリントの健康: 残り・途中で増えた量・止まっている PBI・人ごとの手持ち）。`flow` と `events` から計算できる。
+- リファインメントの画面（Sprint を決めていない PBI と 3 スプリント先までの割り当て）、重みと実績の見比べ、先生に見せるまとめ。
+- 画面からの書き込み（`/api/scrum` の POST）。今は bot・MCP だけが書く。

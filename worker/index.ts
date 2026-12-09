@@ -6,6 +6,12 @@ import { handleDaily, dailyJstDate } from "../server/daily.mjs";
 import { handleWorkTrace } from "./work-trace";
 import { handleGoalIngest, INGEST_PATH } from "./goal-counts";
 import {
+  scrumApp,
+  isScrumPath,
+  SCRUM_BOT_PATH,
+  type ScrumBackend,
+} from "./scrum-api";
+import {
   handleSheetRelay,
   parseSheetRows,
   RELAY_PATH,
@@ -99,6 +105,13 @@ export interface Env extends AuthConfig {
    * 無ければ受け口は 404、画面のボタンはコピーのまま（ADR 031）。値は mini のキーチェーンと 1Password の Automation 保管庫にだけ置く。
    */
   DAILY_SHEET_RELAY_SECRET?: string;
+  /** 学校のスクラムの記録（ADR 032）。無ければ /bot/scrum・/api/scrum は 503。 */
+  SCRUM?: DurableObjectNamespace<import("./entry").ScrumCoordinator>;
+  /**
+   * ideaboost bot が /bot/scrum に書く合言葉（secret、32 文字以上）。無ければ /bot/scrum は 404。
+   * 値は 1Password の Automation 保管庫・mini のキーチェーン・wrangler secret にだけ置く（ADR 032）。
+   */
+  SCRUM_BOT_SECRET?: string;
   /** Gemini API のキー（secret）。無ければデイリーの AI は閉じる（ADR 028）。 */
   GEMINI_API_KEY?: string;
   /** ElevenLabs の API キー（secret）。Worker の外へ出さず、音声認識の一時トークンだけを発行する。無ければ音声は閉じる。 */
@@ -192,6 +205,14 @@ export function dailyRoster(env: Env) {
 const DAILY_PAGES = ["/daily", "/daily.html"];
 /** 管理簿へ入れる頼みの置き場（DAILY の別のインスタンス。デイリーの記録とは storage を分ける）。 */
 const SHEET_QUEUE_NAME = "engineer-first/idea-boost:daily-sheet";
+/** 学校のスクラムの記録の DO の名前（全体で 1 つ、ADR 032）。 */
+export const SCRUM_STORE_NAME = "engineer-first/idea-boost:scrum";
+/** DO の RPC の stub を、入口が使う形として渡す（stub の型の展開が深すぎるので形だけ合わせる）。 */
+const scrumBackend = (
+  ns: DurableObjectNamespace<import("./entry").ScrumCoordinator>,
+) => ns.getByName(SCRUM_STORE_NAME) as unknown as ScrumBackend;
+const isScrumBotPath = (path: string) =>
+  path === SCRUM_BOT_PATH || path.startsWith(SCRUM_BOT_PATH + "/");
 const isDailyPath = (path: string) =>
   DAILY_PAGES.includes(path) ||
   /^\/daily(?:\.|-|\/)/.test(path) ||
@@ -379,6 +400,8 @@ async function routeMcp(
           },
         }
       : {}),
+    // 学校のスクラムの記録（ADR 032）。bot の /bot/scrum と同じ DO の RPC。
+    ...(env.SCRUM ? { scrum: () => scrumBackend(env.SCRUM!) } : {}),
     // board_daily の読み取り（#270）。画面と同じデイリーの記録の DO の GET を、名簿を付けて読む。
     // /mcp はチームモード（ログイン必須）でだけ開くので、公開モードで /daily を 404 にする境界と同じ範囲になる。書き込みの経路は渡さない。
     ...(env.DAILY
@@ -455,6 +478,22 @@ export function createWorker(
             ),
           );
         }
+        // ideaboost bot が学校のスクラムの記録を書く口（ADR 032）。mini は Access の内側に入らないので、認証の前に、
+        // /bot/scrum の下だけを合言葉で受ける。できるのはスクラムの記録の読み書きだけ（Issue・付箋・デイリーへは進めない）。
+        // 公開モードでは置かない。
+        if (
+          isScrumBotPath(new URL(request.url).pathname) &&
+          env.AUTH_MODE !== "public-temporary"
+        ) {
+          const ns = env.SCRUM;
+          if (!ns) throw new AccessError(404, "not_found");
+          return secure(
+            await scrumApp.fetch(request, {
+              store: () => scrumBackend(ns),
+              botSecret: env.SCRUM_BOT_SECRET,
+            }),
+          );
+        }
         let user;
         if (env.AUTH_MODE === "public-temporary") {
           const url = new URL(request.url);
@@ -478,6 +517,7 @@ export function createWorker(
           if (
             isDailyPath(url.pathname) ||
             isWorkTracePath(url.pathname) ||
+            isScrumPath(url.pathname) ||
             url.pathname === "/api/goal-counts"
           )
             throw new AccessError(404, "not_found");
@@ -617,6 +657,17 @@ export function createWorker(
         }
         if (new URL(request.url).pathname === "/mcp")
           return secure(await routeMcp(request, env, user, api));
+        // 学校のスクラムの記録の読み取り（ADR 032）。ログイン済みのメンバーだけ（service token・マイクは上で止まる）。
+        if (isScrumPath(new URL(request.url).pathname)) {
+          if (!env.SCRUM) throw new AccessError(503, "scrum_not_configured");
+          const ns = env.SCRUM;
+          return secure(
+            await scrumApp.fetch(request, {
+              store: () => scrumBackend(ns),
+              member: user.id,
+            }),
+          );
+        }
         if (!["GET", "HEAD", "POST"].includes(request.method))
           return secure(new Response(null, { status: 405 }));
         if (
