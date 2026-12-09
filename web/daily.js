@@ -93,6 +93,12 @@ const MESSAGES = {
   voice_daily_limit: "今日の音声入力の回数の上限に達しました。",
   voice_unavailable: "音声認識につなげませんでした。もう一度押してください。",
   rate_limited: "続けて操作しすぎです。少し待ってください。",
+  no_sheet_rows:
+    "管理簿の氏名が設定された人がいないため、管理簿へ入れられません。コピーで貼ってください。",
+  sheet_daily_limit:
+    "今日はもう管理簿へ入れる回数の上限です。コピーで貼ってください。",
+  sheet_outcome_unresolved:
+    "管理簿へ入れる頼みが届いたか分かりません。少し待って、管理簿を見て確かめてください。",
 };
 const message = (code) =>
   MESSAGES[code] || "うまくいきませんでした（" + code + "）。";
@@ -114,7 +120,8 @@ const state = {
   lastTeacher: null, // 前回の講評 {date, memos: [{id, text}]}（#316、/api/daily が返す）
   carry: {}, // login → 前回の「今日やること」の続いている回数と、その後出てこない項目（#288、/api/daily が返す）
   dates: [],
-  features: { ai: false, voice: false, github: false },
+  features: { ai: false, voice: false, github: false, sheet: false },
+  sheetJob: null, // 管理簿へ入れている頼み {id, date}（ADR 031、保存しない）
   phase: "general",
   boardPeople: new Map(),
   drafts: new Map(), // `${date}|${login}` → {fields, rev, dirty, saving, problem, timer}
@@ -485,7 +492,7 @@ function renderHead() {
   $("#date-next").disabled = !state.date || state.date >= state.today;
   $("#voice-toggle").hidden = !state.features.voice;
   renderMicChoice();
-  $("#copy-sheet").disabled = !state.day;
+  renderSheetButton();
   // 今日の分だけ消せる（過去の日には出さない）。
   $("#clear-today").hidden = !state.day || state.date !== state.today;
   renderLive();
@@ -4225,6 +4232,146 @@ function forgetDay(date) {
     voice.lastField.delete(key);
 }
 
+// ---------- 管理簿へ入れる（ADR 031） ----------
+// 中継（mini の常駐）があれば、ボタンはその日の全員分を学校の DS 管理簿へ直接入れる頼みを置く。
+// 入ったか・失敗したかは頼みの結果を読んで出す。失敗・mini が止まっているときは、今までどおりコピーへ落とせる。
+const SHEET_POLL_MS = 2000;
+const SHEET_WAIT_MS = 90_000; // これ以上待っても入らなければ、知らせて待つのをやめる（頼みは残り、mini が戻れば入る）
+function renderSheetButton() {
+  const b = $("#copy-sheet");
+  const insert = !!state.features.sheet;
+  const busy = insert && state.sheetJob?.date === state.date;
+  b.disabled = !state.day || busy;
+  const label = insert
+    ? busy
+      ? "管理簿へ入れています…"
+      : "管理簿へ入れる"
+    : "管理簿の形でコピー";
+  if (b.dataset.mode !== (insert ? (busy ? "busy" : "insert") : "copy")) {
+    b.dataset.mode = insert ? (busy ? "busy" : "insert") : "copy";
+    b.setAttribute("aria-label", label);
+    b.title = insert
+      ? "その日の全員の行を、学校の DS 管理簿へ直接入れます（同じ日をもう一度押しても行は増えません）"
+      : "管理簿の形（A 列の日付から J 列の困っていることまで）でコピーします";
+    b.replaceChildren(
+      ...(insert
+        ? [label]
+        : ["管理簿", el("span", { class: "wide" }, "の形で"), "コピー"]),
+    );
+  }
+}
+const copyAction = { label: "コピーする", run: () => copySheet() };
+function sheetRowsToSend() {
+  const members = sheetMembers().filter((m) => m.full);
+  return members.map((m) => {
+    const e = shortened(m.login, state.day.entries[m.login]) || {};
+    return {
+      login: m.login,
+      absent: !!e.absent,
+      yesterday: e.absent ? "" : e.yesterday || "",
+      today: e.absent ? "" : e.today || "",
+      blockers: e.absent ? "" : e.blockers || "",
+    };
+  });
+}
+function sheetRange(result) {
+  const rows =
+    result.firstRow === result.lastRow
+      ? `${result.firstRow} 行目`
+      : `${result.firstRow}〜${result.lastRow} 行目`;
+  return `${result.tab || "管理簿"} の ${rows}`;
+}
+async function insertSheet() {
+  if (!state.day || state.sheetJob) return;
+  const date = state.date;
+  const rows = sheetRowsToSend();
+  const nicknamed = sheetMembers().filter((m) => !m.full).length;
+  if (!rows.length) return toast(message("no_sheet_rows"), copyAction);
+  state.sheetJob = { id: "", date };
+  renderSheetButton();
+  const r = await api("api/daily/sheet", {
+    method: "POST",
+    body: { requestId: requestId(), date, rows },
+  });
+  if (!r.ok) {
+    state.sheetJob = null;
+    renderSheetButton();
+    // 結果が分からないときも自動では送り直さない（同じ日をもう一度押しても行は増えないので、人が押し直せる）。
+    return toast(
+      message(r.data.error || "service_unavailable"),
+      copyAction,
+      12000,
+    );
+  }
+  state.sheetJob = { id: r.data.job.id, date };
+  if (!r.data.relay?.alive)
+    toast(
+      "管理簿へ書く mini が止まっているようです。頼みは残してあり、mini が戻ったら入ります。今すぐ要るときはコピーで貼ってください。",
+      copyAction,
+      12000,
+    );
+  else if (nicknamed)
+    toast(
+      `${nicknamed} 人は管理簿の氏名が未設定のため入れません。その人の行はコピーで貼ってください。`,
+    );
+  await waitSheet(r.data.job.id, date);
+}
+async function waitSheet(id, date) {
+  const until = Date.now() + SHEET_WAIT_MS;
+  let job = null;
+  while (Date.now() < until) {
+    await new Promise((res) => setTimeout(res, SHEET_POLL_MS));
+    const r = await api(`api/daily/sheet?id=${encodeURIComponent(id)}`);
+    if (!r.ok) continue;
+    job = r.data.job;
+    if (job && !["pending", "working"].includes(job.state)) break;
+  }
+  state.sheetJob = null;
+  renderSheetButton();
+  showSheetResult(job, shortDate(date));
+}
+function showSheetResult(job, day) {
+  const res = job?.result;
+  if (!job || job.state === "pending")
+    return toast(
+      `${day} の分はまだ管理簿に入っていません（mini が受け取っていません）。頼みは残してあり、mini が戻ったら入ります。今すぐ要るときはコピーで貼ってください。`,
+      copyAction,
+      12000,
+    );
+  if (job.state === "working" || job.state === "unknown")
+    return toast(
+      `${day} の分が管理簿に入ったか分かりません。管理簿を見て確かめてください（もう一度押しても行は増えません）。`,
+      copyAction,
+      12000,
+    );
+  if (job.state === "done") {
+    const n = res?.cells?.length || 0;
+    const warn = res?.warnings?.length ? " " + res.warnings.join(" ") : "";
+    return toast(
+      n
+        ? `管理簿に入れました（${sheetRange(res)}、${n} セル${res.appended ? `・${res.appended} 行を追加` : ""}）。${warn}`
+        : `管理簿はもう同じ内容でした（${sheetRange(res)}、書き換えなし）。${warn}`,
+      undefined,
+      12000,
+    );
+  }
+  if (job.state === "failed")
+    return toast(
+      `管理簿に入れられませんでした: ${res?.message || res?.error || "理由が分かりません"}`,
+      copyAction,
+      15000,
+    );
+  // superseded / expired
+  return toast(
+    `${day} の分は管理簿に入れていません（${job.state === "expired" ? "期限が過ぎました" : "新しい頼みに置き換わりました"}）。`,
+    copyAction,
+  );
+}
+function sheetButton() {
+  if (state.features.sheet) insertSheet();
+  else copySheet();
+}
+
 async function copySheet() {
   const members = sheetMembers();
   const entries = Object.fromEntries(
@@ -4267,7 +4414,7 @@ async function writeSheet(rows) {
 
 // ---------- 通知 ----------
 let toastTimer;
-function toast(text, action) {
+function toast(text, action, ms) {
   const t = $("#toast");
   t.replaceChildren(
     el("span", {}, text),
@@ -4287,7 +4434,10 @@ function toast(text, action) {
   );
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), action ? 8000 : 5000);
+  toastTimer = setTimeout(
+    () => (t.hidden = true),
+    ms || (action ? 8000 : 5000),
+  );
 }
 function problem(text, reload) {
   const p = $("#problem");
@@ -4364,7 +4514,7 @@ $("#edit-order").addEventListener("click", () =>
 );
 $("#order-cancel").addEventListener("click", closeOrder);
 $("#order-form").addEventListener("submit", saveOrder);
-$("#copy-sheet").addEventListener("click", copySheet);
+$("#copy-sheet").addEventListener("click", sheetButton);
 $("#clear-today").addEventListener("click", clearToday);
 $("#voice-toggle").addEventListener("click", () =>
   voice.active ? stopVoice() : startVoice(),

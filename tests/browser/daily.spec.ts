@@ -525,6 +525,110 @@ test("欠席を付けると記入欄を閉じ、管理簿の順と氏名・列�
   ]);
 });
 
+test("中継があれば「管理簿へ入れる」でその日の頼みを置き、入れた範囲を出す。失敗したらコピーへ落とせる（ADR 031）", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  server(page, {
+    features: { ai: false, voice: false, github: true, sheet: true } as never,
+    entries: {
+      alice: {
+        yesterday: "PR #12 を出した",
+        today: "発表資料",
+        blockers: "",
+        absent: false,
+        rev: 2,
+        by: "",
+        at: 0,
+      },
+    },
+    sheetMembers: [
+      { login: "bob", name: "Bob Builder" },
+      { login: "alice", name: "Alice Liddell" },
+    ],
+  });
+  const sent: Record<string, unknown>[] = [];
+  let result: Record<string, unknown> = {
+    state: "done",
+    result: {
+      ok: true,
+      tab: "DS管理簿 #3",
+      firstRow: 20,
+      lastRow: 22,
+      cells: ["A20", "B20", "D21"],
+      appended: 3,
+    },
+  };
+  let polls = 0;
+  await page.route("**/api/daily/sheet**", async (route) => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      sent.push(req.postDataJSON());
+      return route.fulfill({
+        json: {
+          ok: true,
+          skipped: 0,
+          job: { id: "00000000-0000-4000-8000-000000000001", state: "pending" },
+          relay: { alive: true },
+        },
+      });
+    }
+    polls++;
+    return route.fulfill({
+      json: {
+        ok: true,
+        job: polls < 2 ? { id: "x", state: "working" } : { id: "x", ...result },
+        relay: { alive: true },
+      },
+    });
+  });
+  await page.goto("/daily");
+  const button = page.getByRole("button", { name: "管理簿へ入れる" });
+  await button.click();
+  await expect(
+    page.getByRole("button", { name: "管理簿へ入れています…" }),
+  ).toBeDisabled();
+  await expect(page.locator("#toast")).toContainText(
+    "管理簿に入れました（DS管理簿 #3 の 20〜22 行目、3 セル・3 行を追加）",
+  );
+  // 氏名のある人だけ・管理簿の順で、login と記入を送る（氏名は送らない）。carol は氏名が無いので送らない。
+  expect(sent).toHaveLength(1);
+  expect(sent[0].date).toBe("2026-12-03");
+  expect(sent[0].rows).toEqual([
+    { login: "bob", absent: false, yesterday: "", today: "", blockers: "" },
+    {
+      login: "alice",
+      absent: false,
+      yesterday: "PR #12 を出した",
+      today: "発表資料",
+      blockers: "",
+    },
+  ]);
+  await expect(button).toBeEnabled();
+  // 失敗したら理由と「コピーする」。押すと今までどおり管理簿の形でクリップボードへ入る。
+  polls = 0;
+  result = {
+    state: "failed",
+    result: {
+      ok: false,
+      error: "rows_missing",
+      message: "その日の行に 1 人の行がありません。",
+    },
+  };
+  await button.click();
+  await expect(page.locator("#toast")).toContainText(
+    "管理簿に入れられませんでした: その日の行に 1 人の行がありません。",
+  );
+  await page
+    .locator("#toast")
+    .getByRole("button", { name: "コピーする" })
+    .click();
+  await expect(page.locator("#toast")).toContainText("3 人分をコピーしました");
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text.split("\n")[1]).toContain("Alice Liddell");
+});
+
 test("管理簿へのコピーは、番を終えた人の長いセルだけを先に作った短い文で出し、昨日・今日・困りごとを 3 列の結合で貼れる表にする（#324）", async ({
   page,
   context,
