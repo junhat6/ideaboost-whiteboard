@@ -3,10 +3,10 @@
  * 今の GitHub の読み取り（/api/board・/api/burndown・/api/current-sprint・/api/velocity）と同じ形に直して返す。
  * 既定（未設定・"github"）は今までどおり GitHub から読む。切り替えはこの 1 か所の値だけで行う。
  *
- * - 記録から作った PBI・Task は読み取り専用（statusEditable: false・readOnly: true）。板の上の編集は GitHub へ書くので、
- *   "board" の間は Issue への書き込みの経路を閉じる（server/github.mjs）。
- * - 番号: GitHub から取り込んだもの（ref が github:<番号>）は元の Issue 番号、記録だけのものは SCRUM_NUMBER_BASE + id
- *   （GitHub の Issue 番号と重ならない。コメントなどの Issue 番号の経路は GitHub に無い番号として閉じる）。
+ * - 板の上の編集（題・本文・担当・Status・開閉・SP・見積もり・親・Sprint・タスク作成・PBI 作成・並べ替え）は
+ *   server/scrum-writes.mjs が記録へ書く。GitHub の Issue へは読みも書きもしない（コメントなどの経路は閉じる）。
+ * - 番号: 記録の項目ごとの短い番号（item.number）。GitHub から取り込んだもの（ref が github:<番号>）は元の Issue 番号、
+ *   記録だけのものはその時点の最大の番号 + 1。古い記録（番号の列が無い頃）だけ SCRUM_NUMBER_BASE + id に戻る。
  * - Sprint は GitHub の milestone と同じ形（題・期日・割り当ての期間）にし、今の Sprint の決め方とベロシティの数え方は
  *   GitHub の読み取りと同じ関数を使う。
  */
@@ -53,8 +53,10 @@ const githubNumber = (ref) => {
   return m ? Number(m[1]) : null;
 };
 export const displayNumber = (item) =>
-  githubNumber(item.ref) ?? SCRUM_NUMBER_BASE + item.id;
-const laneId = (id) => `scrum-${id}`;
+  Number.isSafeInteger(item.number) && item.number > 0
+    ? item.number
+    : (githubNumber(item.ref) ?? SCRUM_NUMBER_BASE + item.id);
+export const laneId = (id) => `scrum-${id}`;
 const complete = (t) =>
   t.status !== "見送り" &&
   !(t.state === "closed" && t.reason === "not_planned") &&
@@ -85,17 +87,25 @@ export function sprintMilestone(s, { full = false } = {}) {
   };
 }
 
-function issueOf(item, { sprints, tasksOf, hours }) {
+/** 項目の Sprint。Task は自分の Sprint が無ければ親 PBI の Sprint（記録の決まり、worker/scrum-store.ts の effectiveSprint）。 */
+export function itemSprint(item, pbiSprint) {
+  return item.kind === "task"
+    ? (item.sprint ?? pbiSprint.get(item.pbi) ?? null)
+    : item.sprint;
+}
+
+function issueOf(item, { sprints, tasksOf, hours, pbiSprint }) {
   const number = displayNumber(item);
   const gh = githubNumber(item.ref);
+  const sprint = itemSprint(item, pbiSprint);
   const milestone =
-    item.sprint !== null && sprints.has(item.sprint)
+    sprint !== null && sprints.has(sprint)
       ? (({ number, title, dueOn }) => ({
           number,
           title,
           state: "OPEN",
           dueOn,
-        }))(sprintMilestone(sprints.get(item.sprint)))
+        }))(sprintMilestone(sprints.get(sprint)))
       : null;
   return {
     id: laneId(item.id),
@@ -114,9 +124,10 @@ function issueOf(item, { sprints, tasksOf, hours }) {
     })),
     status: item.status,
     revision: iso(item.updatedAt),
-    projectItemId: null,
-    statusEditable: false,
-    readOnly: true,
+    // 画面はこの値が文字列のときだけ Status・親・並べ替えを編集させる。記録の項目は板の上で編集できる（ADR 032 第 2 段）。
+    projectItemId: `scrum-item-${item.id}`,
+    statusEditable: true,
+    readOnly: false,
     source: "scrum",
     parentId: item.kind === "task" ? laneId(item.pbi) : null,
     subIssueCount: item.kind === "pbi" ? (tasksOf.get(item.id) ?? 0) : 0,
@@ -129,18 +140,22 @@ function issueOf(item, { sprints, tasksOf, hours }) {
           ? "NOT_PLANNED"
           : "COMPLETED"
         : null,
-    fingerprint: `scrum:${item.id}:${item.revision}`,
+    // 板の書き込みの前提（expectedFingerprint）。GitHub の読み取りと同じ作り方（題・本文・担当の SHA-256）。
+    // 値は scrumBoard / scrumIssue が埋める（ここは同期の関数なので仮の値）。
+    fingerprint: "",
     ...(item.kind === "task" && hours ? { estimateHours: item.estimate } : {}),
   };
 }
 
-function prepare(snap, env) {
+export function prepare(snap, env) {
   const sprints = new Map(snap.sprints.map((s) => [s.number, s]));
   const tasksOf = new Map();
   for (const t of snap.tasks) tasksOf.set(t.pbi, (tasksOf.get(t.pbi) ?? 0) + 1);
   const ctx = {
     sprints,
     tasksOf,
+    // Task の Sprint は親から引き継ぐので、画面には引き継いだ Sprint を出す（「Sprint 違い」にしない）。
+    pbiSprint: new Map(snap.pbis.map((p) => [p.id, p.sprint])),
     hours: env.ESTIMATE_HOURS_READ_ENABLED === "true",
   };
   const lanes = snap.pbis.map((p) => issueOf(p, ctx));
@@ -152,8 +167,30 @@ function prepare(snap, env) {
   return { sprints, lanes, tasks, byLane };
 }
 
+/** server/github.mjs の fingerprint と同じ作り方（題・本文・担当の login の小文字を並べた SHA-256）。 */
+export async function itemFingerprint(item) {
+  const users = item.assignees.map((a) => a.toLowerCase()).sort();
+  const value = JSON.stringify([item.title, item.body, users]);
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return [...new Uint8Array(hash)]
+    .map((n) => n.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/** 1 件の PBI か Task を、板の書き込みの応答に入れる形（scrumBoard の lanes / tasks と同じ）で返す。 */
+export async function scrumIssue(snap, env, item) {
+  const ctx = prepare(snap, env);
+  const view = [...ctx.lanes, ...ctx.tasks].find(
+    (i) => i.id === laneId(item.id),
+  );
+  return { ...view, fingerprint: await itemFingerprint(item) };
+}
+
 /** GET /api/board と同じ形。milestone が null なら開いた PBI（recentClosed なら最近閉じたものも）と、その Task。 */
-export function scrumBoard(
+export async function scrumBoard(
   snap,
   env,
   { milestone = null, recentClosed = false, now = Date.now() } = {},
@@ -182,6 +219,14 @@ export function scrumBoard(
       (l) => l.milestone?.number === milestone || used.has(l.id),
     );
   }
+  const raw = new Map(
+    [...snap.pbis, ...snap.tasks].map((i) => [laneId(i.id), i]),
+  );
+  await Promise.all(
+    [...lanes, ...tasks].map(async (i) => {
+      i.fingerprint = await itemFingerprint(raw.get(i.id));
+    }),
+  );
   const points = env.STORY_POINTS_READ_ENABLED === "true";
   const hours = env.ESTIMATE_HOURS_READ_ENABLED === "true";
   return {

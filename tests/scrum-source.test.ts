@@ -1,6 +1,6 @@
 /**
  * 読み元の切り替えと取り込み（ADR 032）の契約:
- * - 既定（未設定・"github"）は GitHub から読む。"board" のときだけ記録から読み、板からの Issue への書き込みは閉じる
+ * - 既定（未設定・"github"）は GitHub から読む。"board" のときだけ記録から読み、Issue の残りの経路（コメントなど）は閉じる
  * - 記録から作った板・バーンダウンの観測・今の Sprint・ベロシティは、今の画面と観測の検査が受け取る形で、数字が取り込み元と一致する
  * - 取り込みは GitHub の値（SP・見積もり時間・Status・開閉・親子・並び）をそのまま写し、取り込み直しても増えない
  */
@@ -14,7 +14,6 @@ import {
   scrumCurrentSprint,
   scrumSource,
   scrumVelocity,
-  SCRUM_NUMBER_BASE,
 } from "../server/scrum-source.mjs";
 import { toOps } from "../scripts/scrum-import.mjs";
 import { validateBurnSource, summarizeBurn } from "../worker/burndown.ts";
@@ -159,10 +158,10 @@ const ENV = {
 };
 const NOW = Date.parse("2026-12-10T12:00:00+09:00");
 
-test("記録から作った板とバーンダウンの観測は、今の画面と観測の検査が受け取る形で、数字が一致する", () => {
+test("記録から作った板とバーンダウンの観測は、今の画面と観測の検査が受け取る形で、数字が一致する", async () => {
   const { s, expected } = imported();
   const snap = s.read();
-  const board = scrumBoard(snap, ENV, { milestone: 14, now: NOW });
+  const board = await scrumBoard(snap, ENV, { milestone: 14, now: NOW });
   assert.equal(board.lanes.length, expected.pbis);
   assert.equal(board.tasks.length, expected.tasks);
   assert.deepEqual(board.storyPoints.values, { 10: 3, 20: 5 });
@@ -171,12 +170,21 @@ test("記録から作った板とバーンダウンの観測は、今の画面�
     board.lanes[0].url,
     "https://github.com/engineer-first/idea-boost/issues/20",
   );
-  assert.ok(board.lanes.every((l: any) => l.statusEditable === false));
+  // 板の上で編集できる（画面は projectItemId が文字列のときだけ Status・親・並べ替えを出す）。
+  assert.ok(
+    [...board.lanes, ...board.tasks].every(
+      (i: any) =>
+        typeof i.projectItemId === "string" &&
+        /^[0-9a-f]{64}$/.test(i.fingerprint),
+    ),
+  );
   assert.ok(
     board.tasks.every((t: any) =>
       board.lanes.some((l: any) => l.id === t.lane),
     ),
   );
+  // Task は親 PBI の Sprint を引き継ぐ（取り込んだ Task は自分の Sprint を持たないが、画面で「Sprint 違い」にしない）。
+  assert.ok(board.tasks.every((t: any) => t.milestone?.number === 14));
   const burn = scrumBurndown(snap, ENV, { now: NOW });
   assert.equal(validateBurnSource(burn), true);
   const sum = summarizeBurn(burn.tasks.filter((t: any) => t.milestone === 14));
@@ -186,15 +194,17 @@ test("記録から作った板とバーンダウンの観測は、今の画面�
   const current = scrumCurrentSprint(snap, NOW);
   assert.equal(current.status, "current");
   assert.equal(current.currentSprint.number, 14);
-  // 記録だけの PBI は GitHub の Issue 番号と重ならない番号になる。
+  // 記録だけの PBI は、取り込んだ番号（10〜22）と重ならない短い番号（最大 + 1）になる。
   s.apply("bot", "bot-test-00001", [
     { op: "pbi", sprint: 14, title: "記録だけ", points: 1 },
   ]);
-  const lone = scrumBoard(s.read(), ENV, {
-    milestone: 14,
-    now: NOW,
-  }).lanes.find((l: any) => l.title === "記録だけ");
-  assert.ok(lone.number > SCRUM_NUMBER_BASE);
+  const lone = (
+    await scrumBoard(s.read(), ENV, {
+      milestone: 14,
+      now: NOW,
+    })
+  ).lanes.find((l: any) => l.title === "記録だけ");
+  assert.equal(lone.number, 23);
   assert.equal(lone.url, null);
 });
 
@@ -208,7 +218,7 @@ test("ベロシティは終わった Sprint の completed で閉じた PBI の S
   );
 });
 
-test("読み元は既定で GitHub。board のときだけ記録から読み、板から Issue へ書く経路は閉じる", async () => {
+test("読み元は既定で GitHub。board のときだけ記録から読み、Issue のコメントなどの経路は閉じる", async () => {
   assert.equal(scrumSource({}), "github");
   assert.equal(scrumSource({ SCRUM_SOURCE: "github" }), "github");
   assert.equal(scrumSource({ SCRUM_SOURCE: "BOARD" }), "github");
@@ -241,8 +251,9 @@ test("読み元は既定で GitHub。board のときだけ記録から読み、�
   assert.equal(((await board!.json()) as any).lanes.length, 2);
   const burn = await handler(req("/api/burndown"), env);
   assert.equal(((await burn!.json()) as any).tasks.length, 4);
+  // Issue の残りの経路（コメントなど）は記録に無いので閉じる。板の編集の経路は tests/scrum-writes.test.ts。
   const write = await handler(
-    req("/api/issues/12", { method: "POST", body: "{}" }),
+    req("/api/issues/12/comments", { method: "POST", body: "{}" }),
     env,
   );
   assert.equal(write!.status, 409);
@@ -315,4 +326,37 @@ test("最終形: board の間は GitHub の Issue・Project を読まず、板�
   ]);
   assert.notEqual(await key(), composed);
   assert.deepEqual(calls, []);
+});
+
+test("終わった Sprint のベロシティの分だけの取り込みは、完了で閉じた PBI の題と SP だけを写し、板のベロシティが GitHub と同じに数える", () => {
+  // 終わりの日は次の Sprint の始まりで決まるので、今の Sprint（14）も入れておく。
+  const { s } = imported();
+  const done = {
+    ...GITHUB,
+    meta: {
+      ...GITHUB.meta,
+      number: 13,
+      title: "Sprint 13",
+      dueOn: "2026-12-09T00:00:00Z",
+      description: GITHUB.meta.description.replaceAll(
+        "2026-12-09",
+        "2026-12-01",
+      ),
+    },
+    issues: [
+      issue(30, "PBI", { sp: 3, status: "完了", closed: "COMPLETED" }),
+      issue(31, "PBI", { sp: 5, status: "見送り", closed: "NOT_PLANNED" }),
+      issue(32, "PBI", { sp: 2, status: "作業中" }),
+      issue(33, "Task", { parent: 30, hours: 1, closed: "COMPLETED" }),
+    ],
+  };
+  const { ops, expected } = toOps(done, { doneOnly: true });
+  assert.deepEqual([expected.pbis, expected.points, expected.tasks], [1, 3, 0]);
+  assert.ok(ops.every((o: any) => !("body" in o)));
+  assert.equal(s.apply("import", "import-done-0001", ops).ok, true);
+  const v = scrumVelocity(s.read(), Date.parse("2026-12-10T12:00:00+09:00"));
+  assert.deepEqual(
+    v.sprints.map((x: any) => [x.number, x.velocity, x.pbis]),
+    [[13, 3, 1]],
+  );
 });
