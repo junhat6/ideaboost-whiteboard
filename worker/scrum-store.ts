@@ -867,6 +867,9 @@ export class ScrumStore {
           index,
           `revision は今 ${old.revision}`,
         );
+      // 開いているものの reopen は何もしない（Status を動かさない）。
+      if (op.op === "reopen" && old.state === "open")
+        return { op: op.op, id: old.id, ref: old.ref, changed: [] };
       const next =
         op.op === "close"
           ? {
