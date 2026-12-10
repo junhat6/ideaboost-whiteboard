@@ -25,6 +25,7 @@ function server(
     entries = {} as Record<string, Entry>,
     shared = undefined as undefined | { day: unknown },
     defaultAliases = {} as Record<string, string>,
+    people = {} as Record<string, { callNames: string[]; avatar: null }>,
     sheetMembers = [] as { login: string; name: string }[],
     laterCarry = [] as { from: string; login: string; text: string }[],
     onWrite = undefined as
@@ -324,6 +325,7 @@ function server(
         duties,
         features,
         defaultAliases,
+        people,
         sheetMembers,
         laterCarry,
       },
@@ -1353,12 +1355,13 @@ test("開いたままの画面に新しい版が出たら「読み込み直す�
   await expect(page.locator("#update-note")).toBeHidden();
 });
 
-test("音声: 話している途中で次の人へ移ったら、押した時点までを前の人に、続きを移った先の人の字幕と欄に入れる。番は音声では動かない", async ({
+test("音声: 話している途中で次の人へ移ったら、押した時点までを前の人に、続きを移った先の人の字幕と欄に入れる。番は決まった型の文でだけ声で動く", async ({
   page,
 }) => {
   await fakeVoice(page);
   const { aiCalls } = server(page, {
     features: { ai: true, voice: true, github: false },
+    people: { carol: { callNames: ["キャロ"], avatar: null } },
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="alice"]').click();
@@ -1395,6 +1398,32 @@ test("音声: 話している途中で次の人へ移ったら、押した時点
   await expect(page.locator(".caption-text")).toContainText(
     "carolさんお願いします",
   );
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  // 名前が出てくるだけ・文の途中の「〇〇です」では移らない。
+  await say("committed_transcript", "担当はキャロです。");
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+
+  // 文が「<呼び名>が話します」「<呼び名>です」の型で始まったときだけ、その人の番へ移る（2026-12-10）。呼び名は
+  // 学校のスクラムの記録（bot が書く）から届く。型の後ろの言葉は移った先の人の字幕へ入れ、「元に戻す」で戻せる。
+  await say(
+    "committed_transcript",
+    "はい、キャロです。昨日は資料を直しました。",
+  );
+  await expect(page.locator("#stage-title")).toHaveText("carol");
+  await expect(page.locator("#toast")).toContainText("carol の番");
+  await expect(page.locator(".caption-text")).toContainText(
+    "昨日は資料を直しました。",
+  );
+  await expect(page.locator(".caption-text")).not.toContainText("キャロです");
+  await page
+    .locator("#toast")
+    .getByRole("button", { name: "元に戻す" })
+    .click();
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  await say("committed_transcript", "キャロが話します");
+  await expect(page.locator("#stage-title")).toHaveText("carol");
+  // 「次へ」と戻るは今までどおり手で使える。
+  await page.keyboard.press("k");
   await expect(page.locator("#stage-title")).toHaveText("bob");
 });
 

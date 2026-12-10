@@ -9,7 +9,8 @@
 // - IDEABOOST_BOT_URL: /bot/scrum のある旧ホスト（Access の外）の origin。
 // - SCRUM_BOT_SECRET: 1Password の Automation 保管庫の「ideaboost SCRUM_BOT_SECRET」（呼び出し側が op read で渡す）。
 // - DISCORD_BOT_TOKEN: 無ければ ~/.claude/channels/discord/.env から読む（dundun のトークン）。
-// - DISCORD_GUILD_ID: 任意。チームのサーバーの ID。あればサーバー内のアイコンを先に見る。
+// - DISCORD_GUILD_ID: 任意。チームのサーバーの ID。無ければ bot が入っているサーバーが 1 つのときそれを使う。
+//   サーバー内のアイコンがあれば、本人のアイコンより先に使う（Discord の画面で見える絵と同じにする）。
 // トークン・合言葉・Discord の ID は表示・ログに出さない。出すのは件数だけ。
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -26,7 +27,10 @@ function discordToken() {
   const file = join(homedir(), ".claude/channels/discord/.env");
   for (const line of readFileSync(file, "utf8").split("\n"))
     if (line.startsWith("DISCORD_BOT_TOKEN="))
-      return line.slice("DISCORD_BOT_TOKEN=".length).trim();
+      return line
+        .slice("DISCORD_BOT_TOKEN=".length)
+        .trim()
+        .replace(/^["']|["']$/g, "");
   throw new Error("Discord のトークンが見つかりません");
 }
 
@@ -42,7 +46,7 @@ async function main() {
     throw new Error("IDEABOOST_BOT_URL（https の origin）が要ります");
   if (!secret || secret.length < 32)
     throw new Error("SCRUM_BOT_SECRET が要ります");
-  const guild = process.env.DISCORD_GUILD_ID;
+  let guild = process.env.DISCORD_GUILD_ID;
   if (guild && !ID.test(guild)) throw new Error("DISCORD_GUILD_ID は数字の ID");
   const token = discordToken();
   const bot = { authorization: `Bearer ${secret}` };
@@ -52,6 +56,13 @@ async function main() {
       "DiscordBot (https://github.com/junhat6/ideaboost-whiteboard, 1)",
   };
 
+  // サーバーの指定が無く、bot が入っているサーバーが 1 つだけなら、そのサーバーのアイコンを先に見る。
+  if (!guild) {
+    const r = await fetch(`${API}/users/@me/guilds`, { headers: discord });
+    const list = r.ok ? await r.json() : [];
+    if (Array.isArray(list) && list.length === 1 && ID.test(list[0].id))
+      guild = list[0].id;
+  }
   const read = await fetch(new URL("/bot/scrum?body=0", origin), {
     headers: bot,
   });

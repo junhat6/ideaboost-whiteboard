@@ -3,6 +3,7 @@
 // （字幕として流すだけで保存しない）、その人の番の発言全体を AI が整えた 3 欄と、人が直した内容だけを保存する。保存は項目ごとの rev で競合を検出し、結果が分からない保存は自動で送り直さない。
 import {
   callNames,
+  spokenSwitch,
   sheetRows,
   sheetOrder,
   toTsv,
@@ -3670,8 +3671,62 @@ function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
   const before = phaseKeys().includes(anchor.phase)
     ? anchor.phase
     : state.phase;
-  // 番は人が「次へ」・↓ キー・左のバーで動かす（音声の「じゃあ次」「次は〇〇」では動かさない。ADR 028 改訂 3）。
+  // 番は人が「次へ」・↓ キー・左のバーで動かす。声では「<呼び名>が話します」「<呼び名>です」の型の文で始まったときだけ
+  // その人へ移す（2026-12-10 オーナー。名前だけ・話の途中の名前では移らない。ADR 028 改訂 3 の後の追記）。
+  const to = anchor.date === state.date ? voiceSwitchTo(clean) : null;
+  if (to) {
+    const from = state.phase;
+    if (to.login !== from) {
+      selectPhase(to.login);
+      announceSwitch(to.login, from);
+    }
+    if (to.rest) routeVoice(to.login, to.rest);
+    else refreshTranscript();
+    return;
+  }
   routeVoice(before, clean);
+}
+/** 声の切り替えの先。欠席の人には移らない。 */
+function voiceSwitchTo(text) {
+  const absent = absentSet();
+  const members = state.roster
+    .filter((login) => !absent.has(login))
+    .map((login) => ({
+      login,
+      names: [
+        ...(Array.isArray(state.people?.[login]?.callNames)
+          ? state.people[login].callNames
+          : []),
+        ...callNames({
+          name: memberName(login),
+          aliases: [
+            state.settings.members?.[login]?.aliases,
+            state.defaultAliases?.[login],
+          ]
+            .filter(Boolean)
+            .join("、"),
+          login,
+        }),
+      ],
+    }));
+  return spokenSwitch(text, members);
+}
+/** 声で切り替えたことを一目で分かるように、見出しと左の行を光らせ、「元に戻す」を 8 秒出す。 */
+function announceSwitch(to, from) {
+  for (const node of [
+    document.querySelector("#stage .stage-head"),
+    document.querySelector(`#phases [data-phase="${CSS.escape(to)}"]`),
+  ]) {
+    if (!node) continue;
+    node.classList.remove("voice-switched");
+    void node.offsetWidth; // アニメーションを最初からやり直す
+    node.classList.add("voice-switched");
+  }
+  toast(
+    `🎤 ${memberName(to)} の番`,
+    { label: "元に戻す", run: () => selectPhase(from) },
+    8000,
+  );
 }
 
 // 確定した区切りを、その人の番の文字起こしに積む。欄には AI が番の発言全体から整えた内容だけを入れる。
