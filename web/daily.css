@@ -239,6 +239,16 @@ kbd {
   padding: 0 8px;
   white-space: nowrap;
 }
+/* 始める前は大きい「始める」（左の進行の上）だけを見せ、音声入力の個別の切り替えは始めた後に小さく出す（2026-12-10）。 */
+body:not([data-started]) #voice-toggle[aria-pressed="false"] {
+  display: none;
+}
+#voice-toggle {
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+}
 #voice-toggle[aria-pressed="true"] {
   border-color: var(--status-red);
   color: var(--status-red);

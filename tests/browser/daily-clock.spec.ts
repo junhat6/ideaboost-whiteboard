@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 
-// デイリーの画面の経過時間（#280）。今後守る契約: /daily でも D（と「時間を計る」）で計り始め・止め、
+// デイリーの画面の経過時間（#280）。今後守る契約: /daily でも D（と大きい「始める」）で計り始め、D（と小さい「時間を止める」）で止め、
 // 番の人は左の進行で選ばれている人で、人が変わると 0:00 から数え直す。再読み込みでは話していた人を
 // 選び直して続きから計り（交代に数えない）、15 分を超えたら「超過」の文言を出す。止めたら長さと人数だけを
 // 1 回記録に送る。入力中・修飾キー付きでは反応しない。数え方の細部は tests/daily-timer.test.ts。
@@ -119,6 +119,8 @@ test("再読み込みで話していた人を選び直して続け、15 分を�
 
   await page.locator("#clock-toggle").click();
   await expect(page.locator("#clock-display")).toBeHidden();
+  // 止めたら大きい「始める」に戻る（2026-12-10）。
+  await expect(page.getByRole("button", { name: "始める" })).toBeVisible();
   // 止めたら印を外す（計っている間だけの表示）。
   await expect(page.locator("#phases [data-spoke]")).toHaveCount(0);
   await expect(page.locator("#clock-note")).toHaveText(
@@ -132,4 +134,20 @@ test("再読み込みで話していた人を選び直して続け、15 分を�
     "total",
   ]);
   expect(records[0]).toMatchObject({ done: 2, total: 3 });
+});
+
+test("始める前は大きい「始める」だけを出し、押すと時間が始まり、止める操作は小さく出る", async ({
+  page,
+}) => {
+  server(page);
+  await page.goto("/daily");
+  const start = page.getByRole("button", { name: "始める" });
+  await expect(start).toBeVisible();
+  await expect(page.locator("#clock-toggle")).toBeHidden();
+  await start.click();
+  await expect(start).toBeHidden();
+  await expect(page.locator("#clock-display")).toBeVisible();
+  await expect(page.locator("#clock-toggle")).toHaveText("時間を止める");
+  // 時計が出れば始まったと分かるので、文は出さない。
+  await expect(page.locator("#clock-note")).toBeHidden();
 });

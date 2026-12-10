@@ -123,9 +123,11 @@ test("休みの日に開くと記入の欄を出さず前後の登校日を示�
   ]);
   await expect(days.nth(1)).toHaveAttribute("title", "PBL3 #7 5 日目 / 6");
 
-  // ヘッダーの Sprint はカレンダーの名前で、休みの日は次の何日目かを出す。
-  await expect(page.locator("#sprint-label")).toHaveText(
-    "PBL3 #7 · 休み（次は 6 日目）",
+  // ヘッダーの一番上は今の Sprint の名前と「休み」だけ。次の何日目かは読み上げ名で読む。
+  await expect(page.locator("#sprint-label")).toHaveText("Sprint 13・休み");
+  await expect(page.locator("#sprint-toggle")).toHaveAttribute(
+    "title",
+    /Sprint 13 · 休み（次は 6 日目 \/ 6）/,
   );
 
   // 前の登校日を開ける。
@@ -145,15 +147,14 @@ test("休みの日に開くと記入の欄を出さず前後の登校日を示�
   expect(posts).toEqual([]);
 });
 
-test("登校日のヘッダーはカレンダーのスプリントの何日目と残りの学校日を出す", async ({
+test("登校日のヘッダーは今の Sprint の名前とカレンダーの何日目を短く出し、残りの学校日も出す", async ({
   page,
 }) => {
   await page.clock.setFixedTime(new Date("2026-12-07T01:00:00Z"));
   daily(page, "2026-12-07");
   await page.goto("/daily");
-  await expect(page.locator("#sprint-label")).toHaveText(
-    "PBL3 #7 · 6 日目 / 6",
-  );
+  // 名前は今の Sprint（ボードの「今」と同じ）、何日目は学校のカレンダー（2026-12-10）。
+  await expect(page.locator("#sprint-label")).toHaveText("Sprint 13・6 日目");
   // バーンダウンの学校日では残り 2 日だが、カレンダーでは今日が最終日。
   await expect(page.locator("#sprint-pace")).toHaveText(
     /^今日が最終学校日 · 理想の線より /,

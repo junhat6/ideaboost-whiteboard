@@ -1677,8 +1677,8 @@ function transcriptBox(phase) {
                 : voice.active
                   ? "話すと、聞こえた言葉がここに流れます"
                   : memo
-                    ? "「音声入力」を押すと、話した内容から AI が項目を取り出して上の一覧に入れます"
-                    : "「音声入力」を押すと、話した内容を AI が整えて上の欄に入れます",
+                    ? "「始める」を押すと、話した内容から AI が項目を取り出して上の一覧に入れます"
+                    : "「始める」を押すと、話した内容を AI が整えて上の欄に入れます",
             )
           : null,
       ),
@@ -4582,6 +4582,11 @@ $("#clear-today").addEventListener("click", clearToday);
 $("#voice-toggle").addEventListener("click", () =>
   voice.active ? stopVoice() : startVoice(),
 );
+// 大きい「始める」（2026-12-10 オーナー）: 押すと時間（daily-clock.js が同じ押下で受ける）と音声入力がまとめて始まる。
+// マイクの許可はブラウザが初回だけ聞く。音声が使えない構成・休みの日・別の画面が進行役のときは、時間だけ始まる。
+$("#daily-start").addEventListener("click", () => {
+  if (state.features.voice && !voice.active) startVoice();
+});
 $("#mic-source").addEventListener("change", (e) => {
   micPicked = e.target.value === "classroom" ? "classroom" : "local";
   try {
