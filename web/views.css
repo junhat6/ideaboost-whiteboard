@@ -97,6 +97,25 @@
   color: var(--ink);
   box-shadow: 0 1px 3px #0000002a;
 }
+/* デイリーは別のページ（/daily）なので tab ではなくリンク。見た目はタブにそろえ、帯から 1 回で行けるようにする。 */
+.view-daily {
+  margin-left: -10px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+  padding: 8px 14px;
+  border-radius: 10px;
+  white-space: nowrap;
+  text-decoration: none;
+  flex: none;
+}
+.view-daily:hover {
+  color: var(--ink);
+}
+.view-daily[hidden] {
+  display: none;
+}
 .view-filters {
   margin-left: auto;
   display: flex;

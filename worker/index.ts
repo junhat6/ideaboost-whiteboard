@@ -203,6 +203,8 @@ export function dailyRoster(env: Env) {
   ].slice(0, 20);
 }
 const DAILY_PAGES = ["/daily", "/daily.html"];
+/** 打ち間違いやすい綴り。デイリーの画面へ送る（2026-12-10 オーナーが /dairy を開いて迷った）。 */
+const DAILY_TYPOS = ["/dairy", "/dairy/"];
 /** 管理簿へ入れる頼みの置き場（DAILY の別のインスタンス。デイリーの記録とは storage を分ける）。 */
 const SHEET_QUEUE_NAME = "engineer-first/idea-boost:daily-sheet";
 /** 学校のスクラムの記録の DO の名前（全体で 1 つ、ADR 032）。 */
@@ -215,6 +217,7 @@ const isScrumBotPath = (path: string) =>
   path === SCRUM_BOT_PATH || path.startsWith(SCRUM_BOT_PATH + "/");
 const isDailyPath = (path: string) =>
   DAILY_PAGES.includes(path) ||
+  DAILY_TYPOS.includes(path) ||
   /^\/daily(?:\.|-|\/)/.test(path) ||
   path === "/api/daily" ||
   path.startsWith("/api/daily/");
@@ -1406,6 +1409,11 @@ export function createWorker(
         if (result) return secure(result);
         if (request.method === "POST")
           return secure(new Response(null, { status: 405 }));
+        const typo = new URL(request.url);
+        if (DAILY_TYPOS.includes(typo.pathname)) {
+          typo.pathname = "/daily";
+          return secure(Response.redirect(typo.href, 302));
+        }
         return secure(
           await env.ASSETS.fetch(request),
           DAILY_PAGES.includes(new URL(request.url).pathname)

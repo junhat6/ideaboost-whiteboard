@@ -661,6 +661,7 @@ test("公開モードではデイリーの画面も API も 404（存在を見�
     "/api/daily/voice-token",
     "/api/daily/calendar",
     "/daily-school-days.js",
+    "/dairy",
   ])
     assert.equal(
       (await w.fetch(new Request("https://board.example" + path + p), env))
@@ -668,6 +669,16 @@ test("公開モードではデイリーの画面も API も 404（存在を見�
       404,
       p,
     );
+});
+
+// 打ち間違いの /dairy でもデイリーの画面へ着く（2026-12-10 オーナーが本番で開いて迷った）。
+test("チームモード: /dairy はデイリーの画面へ送る", async () => {
+  const r = await team().fetch(
+    new Request("https://board.example/dairy?x=1"),
+    teamEnv(),
+  );
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get("location"), "https://board.example/daily?x=1");
 });
 
 test("チームモード: 記録は DO へ名簿を添えて渡し、使える補助を秘密の有無で示す", async () => {

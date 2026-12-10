@@ -45,6 +45,10 @@ test("開くと「今」、タブとジャンル・人の絞り込みが画面�
       .evaluate((el) => el.getBoundingClientRect().top),
   ).toBe(barBottom + 8);
   await expect(page.locator("#view-bar #view-tabs")).toBeInViewport();
+  // デイリー（別のページ）にも帯から 1 回で行ける（2026-12-10 オーナー指示）。
+  await expect(
+    page.locator("#view-bar").getByRole("link", { name: "デイリー" }),
+  ).toHaveAttribute("href", "daily");
   await expect(page.locator("#chrome")).not.toHaveClass(/controls-open/);
   // 担当者の絞り込みは帯の「人」に一本化し、操作の中に二重に出さない。
   await expect(page.locator("#assignee-filter")).toBeHidden();
