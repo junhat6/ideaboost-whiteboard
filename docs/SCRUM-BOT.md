@@ -50,7 +50,7 @@ Status は `未整理・壁打ち中・着手可能・作業中・レビュー�
 
 置き場所を mini の launchd にしたのは、Discord のトークン（dundun）が mini にだけあり、Worker の cron にすると同じトークンを Worker の secret へ写す（鍵が増える）ため。作業ボードへの書き込みは既存の `SCRUM_BOT_SECRET` を使う。
 
-- スクリプト: `scripts/discord-avatars.mjs`（依存なし）。launchd から読む写しを `~/Library/Application Support/ideaboost/discord-avatars.mjs` に置く（worktree を片付けても止まらないように）。スクリプトを直したら写し直す。
-- 定期実行: `~/Library/LaunchAgents/com.ideaboost.discord-avatars.plist`（毎日 6:10 JST）。中で `OP_SERVICE_ACCOUNT_TOKEN` をキーチェーンから、`SCRUM_BOT_SECRET` を `op read` で取り、`IDEABOOST_BOT_URL`（上の旧ホスト）を付けて動かす。ログは件数だけ（`~/Library/Logs/ideaboost-discord-avatars.log`）。
-- 手で動かす: `launchctl kickstart -k gui/$(id -u)/com.ideaboost.discord-avatars`。
+- スクリプト: `scripts/discord-avatars.mjs`（依存なし）。launchd から読む写しを `~/ideaboost-discord-avatars/discord-avatars.mjs` に置き、鍵を取り出して動かす `run.sh` を同じ場所に置く（worktree を片付けても止まらないように）。スクリプトを直したら写し直す。
+- 定期実行: `~/Library/LaunchAgents/com.junhat6.ideaboost-discord-avatars.plist`（毎日 6:10 JST）。中で `OP_SERVICE_ACCOUNT_TOKEN` をキーチェーンから、`SCRUM_BOT_SECRET` を `op read` で取り、`IDEABOOST_BOT_URL`（上の旧ホスト）を付けて動かす。ログは件数だけ（`~/Library/Logs/ideaboost-discord-avatars.log`）。
+- 手で動かす: `launchctl kickstart -k gui/$(id -u)/com.junhat6.ideaboost-discord-avatars`。
 - 対象は `member` に `discord` を入れた人だけ。入れたその日のうちに見たいときは手で動かす。
