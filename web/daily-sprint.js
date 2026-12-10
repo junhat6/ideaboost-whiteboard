@@ -135,14 +135,27 @@ function schoolNow(cal) {
   return { name: null, event, at, off };
 }
 
-function schoolLabel(school) {
+// ヘッダーの一番上の短い表示（2026-12-10 オーナー「Sprint 14・3 日目」程度）。名前は今の Sprint（ボードの「今」と
+// 同じ /api/current-sprint）、何日目は学校のカレンダー。Sprint が読めなければカレンダーの名前で出す。
+// 「/ 6」・次の何日目・残りの学校日は短い表示に入れず、読み上げ名（title）と G の目標の欄で読む。
+function schoolLabel(school, title = school.name) {
+  if (!school.name)
+    return school.off
+      ? "休み"
+      : school.event
+        ? short(school.event)
+        : "スプリント外";
+  return `${title}・${school.off ? "休み" : `${school.day} 日目`}`;
+}
+/** 読み上げ名と title に入れる、略さない言い方。 */
+function schoolSpoken(school, title = school.name) {
   if (!school.name)
     return school.off
       ? `休み（次の登校日 ${dayLabel(school.at)}）`
-      : `スプリント外${school.event ? ` · ${short(school.event)}` : ""}`;
+      : `スプリント外${school.event ? ` · ${school.event}` : ""}`;
   if (school.off)
-    return `${school.name} · 休み（${school.at > todayJst() ? "次は" : "前は"} ${school.day} 日目）`;
-  return `${school.name} · ${school.day} 日目 / ${school.total}`;
+    return `${title} · 休み（${school.at > todayJst() ? "次は" : "前は"} ${school.day} 日目 / ${school.total}）`;
+  return `${title} · ${school.day} 日目 / ${school.total}`;
 }
 const short = (t) =>
   [...t].length > 12 ? [...t].slice(0, 11).join("") + "…" : t;
@@ -224,13 +237,14 @@ function paint() {
         : "milestone を確認できません"
       : "";
     pace.hidden = !view.school;
+    toggle.title = view.school ? schoolSpoken(view.school) : "";
     toggle.disabled = true;
     closePanel();
     return;
   }
   toggle.disabled = false;
   label.textContent = view.school
-    ? schoolLabel(view.school)
+    ? schoolLabel(view.school, view.sprint.title)
     : view.sprint.title;
   pace.hidden = false;
   pace.textContent = paceText(view.burn, view.school);
@@ -241,7 +255,7 @@ function paint() {
         ? "ahead"
         : "";
   const spoken = view.school
-    ? `今のスプリント: ${schoolLabel(view.school)}。${paceText(view.burn, view.school)}。G で目標を開く`
+    ? `今のスプリント: ${schoolSpoken(view.school, view.sprint.title)}。${paceText(view.burn, view.school)}。G で目標を開く`
     : `今の Sprint: ${view.sprint.title}。${view.burn?.pace?.label ?? paceText(view.burn)}。G で目標を開く`;
   toggle.setAttribute("aria-label", spoken);
   toggle.title = spoken;
