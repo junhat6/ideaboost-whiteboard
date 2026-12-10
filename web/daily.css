@@ -382,6 +382,7 @@ body:not([data-started]) #voice-toggle[aria-pressed="false"] {
   width: 28px;
   height: 28px;
   border-radius: 50%;
+  object-fit: cover;
 }
 .avatar.fallback,
 .phase-icon {
@@ -532,6 +533,13 @@ body:not([data-started]) #voice-toggle[aria-pressed="false"] {
   display: flex;
   align-items: baseline;
   gap: 14px;
+}
+/* 今の話し手の丸いアイコン（48px、Discord と同じ絵、2026-12-10）。名前の行の中央にそろえる。 */
+.stage-head > .avatar {
+  flex: none;
+  align-self: center;
+  width: 48px;
+  height: 48px;
 }
 .stage-head h1 {
   margin: 0;

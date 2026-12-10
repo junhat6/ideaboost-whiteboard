@@ -385,3 +385,94 @@ test("Worker: bot の口は認証の前に合言葉だけで通り、公開モ�
   assert.notEqual(member.status, 200);
   assert.deepEqual(calls, ["auth"]);
 });
+
+// 2026-12-10: メンバーの呼び名と Discord の ID、アイコンの控え。値は作り物。
+const webp = (fill: number, n = 64) => {
+  const b = new Uint8Array(n).fill(fill);
+  b.set(new TextEncoder().encode("RIFF"), 0);
+  b.set(new TextEncoder().encode("WEBP"), 8);
+  return b;
+};
+const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
+
+test("メンバーの呼び名と Discord の ID を bot が書け、書かなかった項目は残し、誤った形は断る", () => {
+  const { s } = store();
+  const w = s.apply("bot", rid(), [
+    { op: "member", login: "alice", callNames: ["ありす", "アリス"] },
+    { op: "member", login: "alice", discord: "123456789012345678" },
+  ]);
+  assert.equal(w.ok, true);
+  assert.deepEqual(s.read().members, [
+    {
+      login: "alice",
+      callNames: ["ありす", "アリス"],
+      discord: "123456789012345678",
+      avatar: null,
+    },
+  ]);
+  for (const bad of [
+    { op: "member", login: "Alice" },
+    { op: "member", login: "alice", callNames: ["あり す"] },
+    { op: "member", login: "alice", callNames: ["a", "a"] },
+    { op: "member", login: "alice", discord: "not-a-number" },
+    { op: "member", login: "alice", name: "x" },
+  ])
+    assert.equal(s.apply("bot", rid(), [bad]).ok, false, JSON.stringify(bad));
+  assert.equal(
+    (s.apply("bot", rid(), [{ op: "unmember", login: "bob" }]) as any).error,
+    "member_not_found",
+  );
+});
+
+test("アイコンは名簿の人の WebP だけを控え、同じ絵は書かず、bot の口から置き換え・外せる", async () => {
+  const a = app();
+  a.st.apply("bot", rid(), [{ op: "member", login: "alice", callNames: [] }]);
+  const put = (login: string, images: Record<string, string>) =>
+    a.bot(`/bot/scrum/avatar/${login}`, {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${SECRET}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ images }),
+    });
+  const first = await put("alice", { 96: b64(webp(1)), 192: b64(webp(2)) });
+  assert.equal(first.status, 200);
+  const one = (await first.json()) as any;
+  assert.equal(one.changed, true);
+  assert.match(one.hash, /^[0-9a-f]{16}$/);
+  const again = (await (
+    await put("alice", { 96: b64(webp(1)), 192: b64(webp(2)) })
+  ).json()) as any;
+  assert.deepEqual([again.changed, again.hash], [false, one.hash]);
+  assert.equal(a.st.read().members[0].avatar, one.hash);
+  assert.deepEqual(a.st.avatar("alice", 192)?.data, webp(2));
+  // 名簿に無い人・WebP でない絵・大きさが欠けたものは断る。
+  assert.equal(
+    (await put("bob", { 96: b64(webp(1)), 192: b64(webp(2)) })).status,
+    404,
+  );
+  const png = new Uint8Array(64).fill(3);
+  assert.equal(
+    (await put("alice", { 96: b64(png), 192: b64(webp(2)) })).status,
+    400,
+  );
+  assert.equal((await put("alice", { 96: b64(webp(1)) })).status, 400);
+  // メンバーの口（Access の内側）からは書けない。
+  assert.equal(
+    (
+      await a.member("/api/scrum/avatar/alice", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      })
+    ).status,
+    404,
+  );
+  const del = await a.bot("/bot/scrum/avatar/alice", {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${SECRET}` },
+  });
+  assert.equal(((await del.json()) as any).changed, true);
+  assert.equal(a.st.avatar("alice", 96), null);
+});

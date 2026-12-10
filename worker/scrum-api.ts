@@ -40,6 +40,19 @@ export interface ScrumBackend {
     | null
     | Promise<{ sprint: ScrumSprint; points: FlowPoint[] } | null>;
   baseline(sprint: number): unknown;
+  /** アイコンの置き換え・外し（bot だけ、2026-12-10）。 */
+  setAvatar?(
+    login: string,
+    images: Partial<Record<string, Uint8Array>>,
+  ): Promise<
+    { ok: true; hash: string; changed: boolean } | { ok: false; error: string }
+  >;
+  clearAvatar?(
+    login: string,
+  ):
+    | { ok: true; changed: boolean }
+    | { ok: false; error: string }
+    | Promise<{ ok: true; changed: boolean } | { ok: false; error: string }>;
 }
 
 export type ScrumBindings = {
@@ -74,7 +87,23 @@ const STATUS: Record<string, number> = {
   request_id_reused: 409,
   items_full: 507,
   plan_full: 507,
+  member_not_found: 404,
+  members_full: 507,
+  invalid_image: 400,
 };
+/** アイコンの本文（base64 の WebP 2 枚）の上限。 */
+const AVATAR_BODY_MAX = 256 * 1024;
+const LOGIN_PATH = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/;
+
+/** base64 を読む。崩れていれば null。 */
+function fromBase64(v: unknown) {
+  if (typeof v !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(v)) return null;
+  try {
+    return Uint8Array.from(atob(v), (ch) => ch.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
 
 /** 合言葉の比較（長さと中身で時間が変わりにくい形）。 */
 function sameSecret(given: string, expected: string) {
@@ -229,6 +258,49 @@ export function createScrumApp() {
     if (!auth.startsWith("Bearer ") || !sameSecret(auth.slice(7), secret))
       return c.json({ ok: false, error: "unauthorized" }, 401);
     await next();
+  });
+  // Discord のアイコンの控え（2026-12-10）。mini の同期（scripts/discord-avatars.mjs）が 1 日 1 回、
+  // {"images": {"96": "<base64 の WebP>", "192": "…"}} を送る。同じ絵なら書かない。外すのは DELETE。
+  bot.put("/avatar/:login", async (c) => {
+    const login = c.req.param("login");
+    if (!LOGIN_PATH.test(login) || c.req.url.includes("?"))
+      return c.json({ ok: false, error: "invalid_request" }, 400);
+    if (!/^application\/json(?:;|$)/i.test(c.req.header("content-type") ?? ""))
+      return c.json({ ok: false, error: "json_required" }, 415);
+    const raw = await c.req.text();
+    if (raw.length > AVATAR_BODY_MAX)
+      return c.json({ ok: false, error: "body_too_large" }, 413);
+    let body: unknown;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return c.json({ ok: false, error: "invalid_request" }, 400);
+    }
+    const images = (body as { images?: unknown } | null)?.images;
+    if (
+      !images ||
+      typeof images !== "object" ||
+      Object.keys(body as object).length !== 1
+    )
+      return c.json({ ok: false, error: "invalid_request" }, 400);
+    const decoded: Record<string, Uint8Array> = {};
+    for (const [k, v] of Object.entries(images)) {
+      const b = fromBase64(v);
+      if (!b) return c.json({ ok: false, error: "invalid_image" }, 400);
+      decoded[k] = b;
+    }
+    const store = c.env.store();
+    if (!store.setAvatar) return c.json({ ok: false, error: "not_found" }, 404);
+    const result = await store.setAvatar(login, decoded);
+    if (!result.ok) return c.json(result, (STATUS[result.error] ?? 400) as 400);
+    return c.json(result);
+  });
+  bot.delete("/avatar/:login", async (c) => {
+    const login = c.req.param("login");
+    const store = c.env.store();
+    if (!LOGIN_PATH.test(login) || !store.clearAvatar)
+      return c.json({ ok: false, error: "invalid_request" }, 400);
+    return c.json(await store.clearAvatar(login));
   });
   bot.route(
     "/",

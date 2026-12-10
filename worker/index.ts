@@ -155,6 +155,30 @@ export function dailyDefaultAliases(env: Env, roster: string[]) {
   return out;
 }
 
+/**
+ * メンバーの呼び名（声で話し手を切り替える型に使う）と Discord のアイコンの URL（2026-12-10）。学校のスクラムの記録
+ * （bot・MCP が書く）から、名簿の人だけを返す。読めなければ空（画面は今までどおり手で番を送り、頭文字の丸を出す）。
+ */
+export async function dailyPeople(env: Env, roster: string[]) {
+  const out: Record<string, { callNames: string[]; avatar: string | null }> =
+    {};
+  if (!env.SCRUM) return out;
+  let members: import("./scrum-store").ScrumMember[];
+  try {
+    members = await env.SCRUM.getByName(SCRUM_STORE_NAME).members();
+  } catch {
+    return out;
+  }
+  for (const m of members) {
+    if (!roster.includes(m.login)) continue;
+    out[m.login] = {
+      callNames: m.callNames,
+      avatar: m.avatar ? `api/daily/avatar/${m.login}/96?v=${m.avatar}` : null,
+    };
+  }
+  return out;
+}
+
 /** 管理簿の順と氏名を、名簿の人・重複なし・氏名 40 字までに絞って読む。読めなければ空（画面は呼び名で入れる）。 */
 export function dailySheetMembers(env: Env, roster: string[]) {
   const out: { login: string; name: string }[] = [];
@@ -1142,6 +1166,37 @@ export function createWorker(
           }
         }
         const dailyPath = new URL(request.url).pathname;
+        const avatarPath =
+          /^\/api\/daily\/avatar\/([a-z0-9-]{1,39})\/(96|192)$/.exec(dailyPath);
+        if (avatarPath) {
+          // メンバーの Discord のアイコン（2026-12-10）。mini の同期が学校のスクラムの記録に控えた WebP を配る。
+          // 画面は Discord の CDN を読まない。URL の v（印）が今の絵と同じときだけ長くキャッシュさせる。
+          if (request.method !== "GET")
+            return secure(new Response(null, { status: 405 }));
+          const [, login, size] = avatarPath;
+          const params = new URL(request.url).searchParams;
+          if ([...params.keys()].some((k) => k !== "v"))
+            throw new AccessError(400, "invalid_query");
+          if (!env.SCRUM || !dailyRoster(env).includes(login))
+            throw new AccessError(404, "not_found");
+          const found = await env.SCRUM.getByName(SCRUM_STORE_NAME).avatar(
+            login,
+            Number(size),
+          );
+          if (!found) throw new AccessError(404, "not_found");
+          const r = secure(
+            new Response(found.data, {
+              headers: { "Content-Type": "image/webp" },
+            }),
+            "daily",
+          );
+          if (params.get("v") === found.hash)
+            r.headers.set(
+              "Cache-Control",
+              "private, max-age=31536000, immutable",
+            );
+          return r;
+        }
         if (dailyPath === "/api/daily") {
           // デイリーの記録（ADR 028）。GET は date だけ（DO が検査）、POST は query なし。
           if (request.method === "POST" && new URL(request.url).search)
@@ -1176,8 +1231,10 @@ export function createWorker(
           // 既定の別名は settings に混ぜず別に返す（画面は呼び名の照合にだけ使い、保存しない。DO に実名を書かない）。
           data.defaultAliases = dailyDefaultAliases(env, dailyRoster(env));
           // 管理簿の順と氏名（secret）も同じく別に返す。日の記録を読むときだけ（view=plans などには付けない）。
-          if (!new URL(request.url).searchParams.has("view"))
+          if (!new URL(request.url).searchParams.has("view")) {
             data.sheetMembers = dailySheetMembers(env, dailyRoster(env));
+            data.people = await dailyPeople(env, dailyRoster(env));
+          }
           return secure(
             Response.json({ ...data, features: dailyFeatures(env) }),
           );

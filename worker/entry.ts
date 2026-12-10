@@ -332,4 +332,16 @@ export class ScrumCoordinator extends DurableObject<Env> {
   baseline(sprint: number) {
     return this.store.baseline(sprint);
   }
+  members() {
+    return this.store.members();
+  }
+  setAvatar(login: string, images: Partial<Record<string, Uint8Array>>) {
+    return this.store.setAvatar(login, images);
+  }
+  clearAvatar(login: string) {
+    return this.store.clearAvatar(login);
+  }
+  avatar(login: string, size: number) {
+    return this.store.avatar(login, size);
+  }
 }
