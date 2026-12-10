@@ -1559,3 +1559,62 @@ test("番を替えた時点での区切りの切り分けは、確定で句読�
   assert.equal(afterSpoken("今日は発表", n), "");
   assert.equal(afterSpoken("、はい", 0), "はい");
 });
+
+test("チームモード: 呼び名とアイコンは学校のスクラムの記録から名簿の人だけを渡し、アイコンは印が合えば長くキャッシュさせる", async () => {
+  // 2026-12-10。値は作り物。Discord の CDN を画面から読まず、Worker が控えを配る。
+  const img = new Uint8Array([1, 2, 3]);
+  const SCRUM = {
+    getByName: () => ({
+      members: async () => [
+        { login: "alice", callNames: ["ありす"], discord: "1", avatar: "abc" },
+        { login: "zed", callNames: ["ぜっど"], discord: "2", avatar: "def" },
+      ],
+      avatar: async (login: string, size: number) =>
+        login === "alice" && size === 192 ? { hash: "abc", data: img } : null,
+    }),
+  };
+  const DAILY = {
+    getByName: () => ({
+      fetch: async () => Response.json({ ok: true, day: {} }),
+    }),
+  };
+  const w = team();
+  const env = teamEnv({ DAILY, SCRUM });
+  const data = await (
+    await w.fetch(new Request("https://board.example/api/daily"), env)
+  ).json();
+  assert.deepEqual(data.people, {
+    alice: {
+      callNames: ["ありす"],
+      avatar: "api/daily/avatar/alice/96?v=abc",
+    },
+  });
+  const hit = await w.fetch(
+    new Request("https://board.example/api/daily/avatar/alice/192?v=abc"),
+    env,
+  );
+  assert.equal(hit.status, 200);
+  assert.equal(hit.headers.get("content-type"), "image/webp");
+  assert.equal(
+    hit.headers.get("cache-control"),
+    "private, max-age=31536000, immutable",
+  );
+  assert.deepEqual(new Uint8Array(await hit.arrayBuffer()), img);
+  // 古い印では長くキャッシュさせない。名簿に無い人・無い大きさは 404。
+  const stale = await w.fetch(
+    new Request("https://board.example/api/daily/avatar/alice/192?v=old"),
+    env,
+  );
+  assert.equal(stale.headers.get("cache-control"), "private, no-store");
+  for (const p of ["zed/192", "alice/96", "alice/64"])
+    assert.equal(
+      (
+        await w.fetch(
+          new Request("https://board.example/api/daily/avatar/" + p),
+          env,
+        )
+      ).status,
+      404,
+      p,
+    );
+});

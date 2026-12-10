@@ -16,6 +16,8 @@
 - ジャンル: PBI に `"genre":"ハッカソン"`（`ハッカソン・アプリ・発信・その他`、外すときは `null`）。画面の絞り込みと予定の段に使う。
 - 予定（画面の「予定」の節目と帯）: 節目は `{"op":"plan","ref":"hack-deadline","lane":"ハッカソン","title":"申込締切","date":"2027-01-10"}`、帯は `{"op":"plan","ref":"hack-dev","lane":"ハッカソン","title":"開発","start":"2027-01-16","end":"2027-01-22"}`。`lane` は `スプリント・ハッカソン・アプリ・発信・その他`。同じ `ref` は上書き、消すのは `{"op":"unplan","ref":"hack-dev"}`。読むと `plan` に並ぶ（Sprint で絞っても全部）。
 - 並べ替え: `{"op":"order","sprint":15,"pbis":["pbi-b","pbi-a"]}`。スプリント最初の重みを残す: `{"op":"baseline","sprint":15}`（Sprint の初日に 1 回）。
+- メンバー（2026-12-10）: `{"op":"member","login":"<GitHub の login>","callNames":["<呼び名>","<別の呼び方>"],"discord":"<Discord のユーザー ID>"}`。書かなかった項目は残る。`callNames` はデイリーで「<呼び名>が話します」「<呼び名>です」と言ったときに話し手を切り替える呼び名（空白・読点なしの 20 字まで、8 個まで）。`discord` はアイコンの同期に使う。消すのは `{"op":"unmember","login":"…"}`（アイコンも消える）。値は記録（DO）にだけ置き、リポジトリに書かない。読むと `members` に並ぶ。
+- アイコン: mini の `scripts/discord-avatars.mjs` が 1 日 1 回、Discord の ID のある人のアイコンを Discord から取り、`PUT /bot/scrum/avatar/<login>` に `{"images":{"96":"<base64 の WebP>","192":"…"}}` で控える（同じ絵なら書かない。外すのは `DELETE`）。画面は `/api/daily/avatar/<login>/<96|192>?v=<印>` から読み、Discord の CDN は読まない。
 - 履歴とバーンダウン: `GET /bot/scrum/history?since=<seq>`、`GET /bot/scrum/flow?sprint=15`（日ごとの残り・途中で増えた / 抜けた Task）、`GET /bot/scrum/baseline?sprint=15`。
 - 失敗は `{"ok":false,"error":"…","index":<何番目の op か>}`。`result_unknown` のときは自動で送り直さず、GET で確かめてから同じ `requestId` で送るか決める。
 
@@ -43,3 +45,12 @@ Status は `未整理・壁打ち中・着手可能・作業中・レビュー�
 `board` の間、GitHub の Issue・Project は読みも書きもしない。板の上の編集（題・本文・担当・Status・Close / 再開・SP・見積もり・親・Sprint、＋タスク、PBI 作成、PBI の並べ替え）は記録へ書く（画面の操作は前と同じ）。Issue 番号の残りの経路（詳細のコメント・リアクション・紐づく PR、付箋からの Issue 作成）は閉じる（書き込みは 409 `scrum_board_read_only`、読み取りは 404 `scrum_board_no_issue`）。PR・コミットの跡（Issue なしの PR、デイリーの活動）は今までどおり読む。記録だけの PBI・Task の番号は短い番号（その時点の最大の番号 + 1）で、取り込んだものは元の Issue 番号のまま。
 
 2026-12-09 に本番の記録へ Sprint 14 を取り込み、GitHub と一致した: PBI 16 件・34 SP（未設定 0）、Task 46 件・見積もり 129.5 h（未設定 1 件）、閉じた Task 8 件。取り込み直しの変更は 0 件。
+
+## Discord のアイコンの同期（mini、2026-12-10）
+
+置き場所を mini の launchd にしたのは、Discord のトークン（dundun）が mini にだけあり、Worker の cron にすると同じトークンを Worker の secret へ写す（鍵が増える）ため。作業ボードへの書き込みは既存の `SCRUM_BOT_SECRET` を使う。
+
+- スクリプト: `scripts/discord-avatars.mjs`（依存なし）。launchd から読む写しを `~/Library/Application Support/ideaboost/discord-avatars.mjs` に置く（worktree を片付けても止まらないように）。スクリプトを直したら写し直す。
+- 定期実行: `~/Library/LaunchAgents/com.ideaboost.discord-avatars.plist`（毎日 6:10 JST）。中で `OP_SERVICE_ACCOUNT_TOKEN` をキーチェーンから、`SCRUM_BOT_SECRET` を `op read` で取り、`IDEABOOST_BOT_URL`（上の旧ホスト）を付けて動かす。ログは件数だけ（`~/Library/Logs/ideaboost-discord-avatars.log`）。
+- 手で動かす: `launchctl kickstart -k gui/$(id -u)/com.ideaboost.discord-avatars`。
+- 対象は `member` に `discord` を入れた人だけ。入れたその日のうちに見たいときは手で動かす。
