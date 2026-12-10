@@ -31,6 +31,7 @@ import {
   sprintOn,
 } from "./daily-school-days.js";
 import { discordDigest } from "./daily-discord.js";
+import { sheetLink } from "./daily-sheet-link.js";
 import {
   VOICE_MAX_MS,
   afterSpoken,
@@ -4340,6 +4341,9 @@ async function insertSheet() {
   const rows = sheetRowsToSend();
   const nicknamed = sheetMembers().filter((m) => !m.full).length;
   if (!rows.length) return toast(message("no_sheet_rows"), copyAction);
+  // 入ったら管理簿の書いた行を新しいタブで開く。ポップアップの遮断を避けるため、押した瞬間（await の前）に空のタブを
+  // 開いておき、入ったらそこへ移す。入らなければ閉じる（タブを残さない）。
+  const tab = window.open("", "_blank");
   state.sheetJob = { id: "", date };
   renderSheetButton();
   const r = await api("api/daily/sheet", {
@@ -4347,6 +4351,7 @@ async function insertSheet() {
     body: { requestId: requestId(), date, rows },
   });
   if (!r.ok) {
+    tab?.close();
     state.sheetJob = null;
     renderSheetButton();
     // 結果が分からないときも自動では送り直さない（同じ日をもう一度押しても行は増えないので、人が押し直せる）。
@@ -4363,9 +4368,17 @@ async function insertSheet() {
     toast(
       `${nicknamed} 人は管理簿の氏名が未設定のため入れません。その人の行はコピーで貼ってください。`,
     );
-  await waitSheet(r.data.job.id, date);
+  await waitSheet(r.data.job.id, date, tab);
 }
-async function waitSheet(id, date) {
+/** 入れた行を開いたタブへ移す。入らなかった・リンクが作れないときは閉じる。 */
+function openSheetTab(tab, job) {
+  if (!tab) return;
+  const url = job?.state === "done" ? sheetLink(job.result) : null;
+  if (!url || tab.closed) return tab.close();
+  tab.opener = null;
+  tab.location.replace(url);
+}
+async function waitSheet(id, date, tab) {
   const until = Date.now() + SHEET_WAIT_MS;
   let job = null;
   while (Date.now() < until) {
@@ -4377,6 +4390,7 @@ async function waitSheet(id, date) {
   }
   state.sheetJob = null;
   renderSheetButton();
+  openSheetTab(tab, job);
   showSheetResult(job, shortDate(date));
 }
 function showSheetResult(job, day) {

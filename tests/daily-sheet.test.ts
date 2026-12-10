@@ -14,12 +14,14 @@ import {
 import {
   DailySheetQueue,
   handleSheetRelay,
+  parseSheetResult,
   parseSheetRows,
   RELAY_PATH,
   SHEET_LEASE_MS,
   type SheetResult,
 } from "../worker/daily-sheet.ts";
 import { createWorker } from "../worker/index.ts";
+import { sheetLink } from "../web/daily-sheet-link.js";
 
 const TAB = "DS管理簿 #3";
 const HEADER = [
@@ -541,4 +543,45 @@ test("中継の失敗の知らせ: gog の失敗の種類と、書く前か途�
   assert.equal(gogFailure("something else"), "gog_failed");
   assert.match(failureMessage("gog_keyring", false), /何も書いていません/);
   assert.match(failureMessage("gog_network", true), /途中で止まった/);
+});
+
+// 入ったら管理簿の書いた行を開く（ADR 031 追記）。ID は中継の設定から来る。形の違う値ではリンクを作らない。
+test("書いた行を開くリンク: 先頭の行へ飛ぶ URL を作り、ID・gid・行が無い・形が違えば作らない", () => {
+  const id = "a".repeat(20) + "_-B9";
+  assert.equal(
+    sheetLink({
+      spreadsheetId: id,
+      gid: 1958945895,
+      firstRow: 20,
+      lastRow: 22,
+    }),
+    `https://docs.google.com/spreadsheets/d/${id}/edit?gid=1958945895#gid=1958945895&range=A20`,
+  );
+  assert.equal(
+    sheetLink({ spreadsheetId: id, gid: 0, firstRow: 14, lastRow: 14 }),
+    `https://docs.google.com/spreadsheets/d/${id}/edit?gid=0#gid=0&range=A14`,
+  );
+  for (const bad of [
+    undefined,
+    { gid: 1, firstRow: 20 },
+    { spreadsheetId: id, firstRow: 20 },
+    { spreadsheetId: id, gid: 1 },
+    { spreadsheetId: "short", gid: 1, firstRow: 20 },
+    { spreadsheetId: id + "/../x", gid: 1, firstRow: 20 },
+    { spreadsheetId: id, gid: "1", firstRow: 20 },
+    { spreadsheetId: id, gid: 1, firstRow: 0 },
+  ])
+    assert.equal(sheetLink(bad), null, JSON.stringify(bad));
+  // 中継の結果から ID と gid を通し、形の違う値は落とす。
+  const ok = parseSheetResult({
+    ok: true,
+    firstRow: 20,
+    spreadsheetId: id,
+    gid: 7,
+  });
+  assert.equal(ok?.spreadsheetId, id);
+  assert.equal(ok?.gid, 7);
+  const bad = parseSheetResult({ ok: true, spreadsheetId: "x?y", gid: -1 });
+  assert.equal(bad?.spreadsheetId, undefined);
+  assert.equal(bad?.gid, undefined);
 });

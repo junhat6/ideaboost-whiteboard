@@ -525,7 +525,8 @@ test("欠席を付けると記入欄を閉じ、管理簿の順と氏名・列�
   ]);
 });
 
-test("中継があれば「管理簿へ入れる」でその日の頼みを置き、入れた範囲を出す。失敗したらコピーへ落とせる（ADR 031）", async ({
+const SHEET_ID = "fixture_sheet_id_0123456789";
+test("中継があれば「管理簿へ入れる」でその日の頼みを置き、入れた範囲を出して書いた行を新しいタブで開く。失敗したらタブを閉じ、コピーへ落とせる（ADR 031）", async ({
   page,
   context,
 }) => {
@@ -558,8 +559,14 @@ test("中継があれば「管理簿へ入れる」でその日の頼みを置�
       lastRow: 22,
       cells: ["A20", "B20", "D21"],
       appended: 3,
+      spreadsheetId: SHEET_ID,
+      gid: 77,
     },
   };
+  // 押した瞬間に開いた空のタブを、入ったら書いた先頭の行へ移す（外へは出さない）。
+  await context.route("https://docs.google.com/**", (route) =>
+    route.fulfill({ body: "sheet" }),
+  );
   let polls = 0;
   let reject: Record<string, unknown> | null = null;
   await page.route("**/api/daily/sheet**", async (route) => {
@@ -587,13 +594,20 @@ test("中継があれば「管理簿へ入れる」でその日の頼みを置�
   });
   await page.goto("/daily");
   const button = page.getByRole("button", { name: "管理簿へ入れる" });
+  const popup = context.waitForEvent("page");
   await button.click();
+  const tab = await popup;
   await expect(
     page.getByRole("button", { name: "管理簿へ入れています…" }),
   ).toBeDisabled();
   await expect(page.locator("#toast")).toContainText(
     "管理簿に入れました（DS管理簿 #3 の 20〜22 行目、3 セル・3 行を追加）",
   );
+  await expect(tab).toHaveURL(
+    `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit?gid=77#gid=77&range=A20`,
+  );
+  expect(await tab.evaluate(() => window.opener)).toBeNull();
+  await tab.close();
   // 氏名のある人だけ・管理簿の順で、login と記入を送る（氏名は送らない）。carol は氏名が無いので送らない。
   expect(sent).toHaveLength(1);
   expect(sent[0].date).toBe("2026-12-03");
@@ -618,10 +632,14 @@ test("中継があれば「管理簿へ入れる」でその日の頼みを置�
       message: "その日の行に 1 人の行がありません。",
     },
   };
+  const failedTab = context.waitForEvent("page");
   await button.click();
   await expect(page.locator("#toast")).toContainText(
     "管理簿に入れられませんでした: その日の行に 1 人の行がありません。",
   );
+  // 入らなければ開いたタブを閉じる（タブを残さない）。
+  const closed = await failedTab;
+  await expect.poll(() => closed.isClosed()).toBe(true);
   await page
     .locator("#toast")
     .getByRole("button", { name: "コピーする" })
@@ -631,7 +649,10 @@ test("中継があれば「管理簿へ入れる」でその日の頼みを置�
   expect(text.split("\n")[1]).toContain("Alice Liddell");
   // 頼みを受け付けなかったときは、コードだけでなく誰の何を直せばよいかを出す（2026-12-09 の invalid_request）。
   reject = { ok: false, error: "sheet_cell_too_long", login: "alice" };
+  const rejectedTab = context.waitForEvent("page");
   await button.click();
+  const rejected = await rejectedTab;
+  await expect.poll(() => rejected.isClosed()).toBe(true);
   await expect(page.locator("#toast")).toContainText(
     "さんの記入が長すぎて、管理簿の 1 セルに入れられません",
   );

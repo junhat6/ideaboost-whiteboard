@@ -119,9 +119,13 @@ async function readTable(cfg) {
   ]);
   return r.values ?? [];
 }
-async function tabTitles(cfg) {
+/** タブの一覧（名前と gid）。gid は画面が書いた行を開くリンクに使う。 */
+async function tabs(cfg) {
   const r = await gog(cfg, ["sheets", "metadata", cfg.spreadsheetId]);
-  return (r.sheets ?? []).map((s) => s.properties?.title ?? "");
+  return (r.sheets ?? []).map((s) => ({
+    title: s.properties?.title ?? "",
+    gid: s.properties?.sheetId,
+  }));
 }
 async function batchUpdate(cfg, cells, input) {
   if (!cells.length) return;
@@ -180,14 +184,23 @@ export async function apply(cfg, job, { write = true, stage = {} } = {}) {
   });
   if (!plan.ok) return { ok: false, error: plan.error, message: plan.message };
   const warnings = [];
+  let link = {};
   try {
-    const newer = newerTabs(await tabTitles(cfg), cfg.tab);
+    const all = await tabs(cfg);
+    const gid = all.find((t) => t.title === cfg.tab)?.gid;
+    // 画面が書いた行を開くため（ADR 031 追記）。読めなければ付けず、画面はタブを開かない。
+    if (Number.isSafeInteger(gid))
+      link = { spreadsheetId: cfg.spreadsheetId, gid };
+    const newer = newerTabs(
+      all.map((t) => t.title),
+      cfg.tab,
+    );
     if (newer.length)
       warnings.push(
         `新しいタブ「${newer.join("」「")}」があります。期が変わったら mini の設定のタブを替えてください。`,
       );
   } catch {
-    /* タブの一覧は知らせのためだけ。読めなくても書く */
+    /* タブの一覧は知らせとリンクのためだけ。読めなくても書く */
   }
   const base = {
     tab: plan.tab,
@@ -196,6 +209,7 @@ export async function apply(cfg, job, { write = true, stage = {} } = {}) {
     appended: plan.appended,
     cells: plan.cells.map((c) => c.cell),
     warnings,
+    ...link,
   };
   if (!write) return { ok: true, dryRun: true, ...base };
   // 日付（A）だけはシートに日付として読ませる（USER_ENTERED）。ほかは書いた文字のまま（RAW。"=" で始まる文も数式にしない）。
