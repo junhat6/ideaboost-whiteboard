@@ -53,4 +53,5 @@ Status は `未整理・壁打ち中・着手可能・作業中・レビュー�
 - スクリプト: `scripts/discord-avatars.mjs`（依存なし）。launchd から読む写しを `~/ideaboost-discord-avatars/discord-avatars.mjs` に置き、鍵を取り出して動かす `run.sh` を同じ場所に置く（worktree を片付けても止まらないように）。スクリプトを直したら写し直す。
 - 定期実行: `~/Library/LaunchAgents/com.junhat6.ideaboost-discord-avatars.plist`（毎日 6:10 JST）。`run.sh` が `SCRUM_BOT_SECRET` をキーチェーン（`ideaboost-scrum-bot-secret`）から読み、`IDEABOOST_BOT_URL`（上の旧ホスト）を付けて動かす。launchd の中では `op read` が返らなかった（2026-12-10）ので、管理簿の中継と同じくキーチェーンに置いた。正本は 1Password の Automation「ideaboost SCRUM_BOT_SECRET」で、変えたらキーチェーンへ入れ直す。ログは件数だけ（`~/Library/Logs/ideaboost-discord-avatars.log`）。
 - 手で動かす: `launchctl kickstart -k gui/$(id -u)/com.junhat6.ideaboost-discord-avatars`。
+- Discord の CDN は `size=192` を 400 で断る（2 の累乗などしか受けない）。192px の枠には CDN の 256px を入れる（2026-12-10、初回の同期が 6 人とも `cdn 400` で落ちた）。
 - 対象は `member` に `discord` を入れた人だけ。入れたその日のうちに見たいときは手で動かす。
