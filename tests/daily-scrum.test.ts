@@ -21,6 +21,7 @@ import {
   isLaterLine,
   laterItems,
   mentioned,
+  spokenSwitch,
 } from "../web/daily-phrases.js";
 
 class MemoryLedger implements Ledger {
@@ -1617,4 +1618,36 @@ test("チームモード: 呼び名とアイコンは学校のスクラムの記
       404,
       p,
     );
+});
+
+test("声の切り替え: 文が「<呼び名>が話します」「<呼び名>です」の型で始まったときだけ、その人と残りの言葉を返す", () => {
+  // 2026-12-10。呼び名は作り物。名前が出てくるだけ・文の途中では移らない（誤って移らないことを優先する）。
+  const m = [
+    { login: "alice", names: ["ありす", "アリス"] },
+    { login: "bob", names: ["ボブ", "ぼぶ太"] },
+  ];
+  const cases: [string, null | { login: string; rest: string }][] = [
+    [
+      "アリスが話します。昨日は API を作りました",
+      { login: "alice", rest: "昨日は API を作りました" },
+    ],
+    ["はい、ぼぶです。", { login: "bob", rest: "" }],
+    ["ボブです、昨日は発表の準備", { login: "bob", rest: "昨日は発表の準備" }],
+    [
+      "ありがとうございました。次はボブさんが話します",
+      { login: "bob", rest: "" },
+    ],
+    ["ありすから発表します", { login: "alice", rest: "" }],
+    // 長い呼び名を先に見る。
+    ["ぼぶ太です", { login: "bob", rest: "" }],
+    ["担当はアリスです", null],
+    ["アリスさんに聞いてください", null],
+    ["ボブですが、それは違います", null],
+    ["アリス", null],
+    ["", null],
+  ];
+  for (const [text, want] of cases)
+    assert.deepEqual(spokenSwitch(text, m), want, text);
+  // 2 文字未満の呼び名は使わない。
+  assert.equal(spokenSwitch("Aです", [{ login: "a", names: ["A"] }]), null);
 });

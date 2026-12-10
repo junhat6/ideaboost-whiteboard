@@ -336,3 +336,66 @@ export function mentioned(text, members) {
     )
     .map((o) => o.login);
 }
+
+// 声で話し手を切り替える（2026-12-10 オーナー）。文字起こしの 1 文が「<呼び名>が話します」「<呼び名>です」など決まった
+// 型で始まったときだけ、その人の番へ移る。名前が出てくるだけでは移らない（「担当は〇〇です」「〇〇さんに聞いて」で
+// 誤って移らないよう、文の頭（前置きの「はい」「じゃあ」「次は」などの後）から始まる型だけを見る）。
+// 2026-12-03 に「次は〇〇」「じゃあ次」で移る形を消した（ADR 028 改訂 3）のは、話の途中の名前で移ったため。
+const SWITCH_LEAD =
+  /^(?:(?:はい|えー+|えっと|ええと|あー+|じゃあ|では|それでは|続いて|つづいて|次は|つぎは|次に|つぎに|最後は|最後に)[、,]?)*/;
+const SWITCH_TAIL =
+  /^(?:さん|くん|君|ちゃん)?(?:(?:が|から)(?:話します|話しします|はなします|発表します|はっぴょうします)|です(?=[、,]|$))/;
+const kanaFold = (s) =>
+  String(s || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+
+/**
+ * 確定した文字起こし 1 区切りから、切り替える先の人を探す。1 区切りに複数あれば後ろの方。
+ * members: [{login, names: 呼ばれうる名前（2 文字以上）}]。見つからなければ null。
+ * rest は、型の言葉を除いた残り（切り替えた先の人の発言として扱う）。
+ * @returns {{login: string, rest: string} | null}
+ */
+export function spokenSwitch(text, members) {
+  const names = [];
+  for (const m of members || [])
+    for (const n of m.names || []) {
+      const f = kanaFold(n);
+      if ([...f].length >= 2) names.push({ login: m.login, name: f });
+    }
+  // 長い名前を先に見る（「まめこ」を「まめ」と取り違えない）。
+  names.sort((a, b) => b.name.length - a.name.length);
+  const sentences = String(text || "")
+    .normalize("NFKC")
+    .split(/(?<=[。．.!?！？\n])/);
+  let found = null;
+  sentences.forEach((raw, i) => {
+    const s = kanaFold(raw).replace(/^[、,。\s]+/, "");
+    const body = s.replace(SWITCH_LEAD, "");
+    for (const { login, name } of names) {
+      if (!body.startsWith(name)) continue;
+      const tail = SWITCH_TAIL.exec(
+        body.slice(name.length).replace(/[。．.!?！？]+$/, ""),
+      );
+      if (!tail) continue;
+      // 型より後ろ（同じ文の続きと、後ろの文）を残りにする。NFKC と仮名・英字の折りたたみは 1 文字ずつなので、
+      // 空白と頭の句読点を除いた元の文で同じ文字数を落とせば、型の後ろの位置になる。
+      const cut = raw
+        .normalize("NFKC")
+        .replace(/\s+/g, "")
+        .replace(/^[、,。]+/, "")
+        .slice(s.length - body.length + name.length + tail[0].length);
+      found = {
+        login,
+        rest: [cut, ...sentences.slice(i + 1)]
+          .join("")
+          .replace(/^[、,。\s]+/, "")
+          .trim(),
+      };
+      break;
+    }
+  });
+  return found;
+}
