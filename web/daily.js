@@ -3,6 +3,7 @@
 // （字幕として流すだけで保存しない）、その人の番の発言全体を AI が整えた 3 欄と、人が直した内容だけを保存する。保存は項目ごとの rev で競合を検出し、結果が分からない保存は自動で送り直さない。
 import {
   callNames,
+  spokenSwitch,
   sheetRows,
   sheetOrder,
   toTsv,
@@ -125,6 +126,7 @@ const state = {
   sheetJob: null, // 管理簿へ入れている頼み {id, date}（ADR 031、保存しない）
   phase: "general",
   boardPeople: new Map(),
+  people: {},
   drafts: new Map(), // `${date}|${login}` → {fields, rev, dirty, saving, problem, timer}
   activity: new Map(), // `${date}|${login}` → {status, data, error}
   proposals: new Map(), // `${date}|${phase}` → {kind, result}
@@ -268,6 +270,10 @@ async function load(date) {
     defaultAliases: r.data.defaultAliases || {},
     // 管理簿の行の順と氏名（secret）。コピーにだけ使い、画面には出さない。
     sheetMembers: Array.isArray(r.data.sheetMembers) ? r.data.sheetMembers : [],
+    // 呼び名（声で話し手を切り替える型）と Discord のアイコン（学校のスクラムの記録、2026-12-10）。日の記録を読むときだけ届く。
+    ...(r.data.people && typeof r.data.people === "object"
+      ? { people: r.data.people }
+      : {}),
     features: r.data.features || state.features,
   });
   const phases = phaseKeys();
@@ -307,6 +313,44 @@ const memberName = (login) =>
   state.boardPeople.get(login)?.name ||
   login;
 const phaseKeys = () => ["general", ...state.roster, "teacher"];
+/**
+ * 人の丸いアイコン（2026-12-10）。Discord と同じ絵を Worker の控え（96px・192px の WebP）から読み、Discord の CDN は
+ * 読まない。控えが無ければボードの担当者の絵、それも無ければ頭文字の丸。読めなかったら頭文字に替える。
+ */
+function avatarEl(login, px) {
+  const initial = () =>
+    el(
+      "span",
+      {
+        class: "avatar fallback",
+        "aria-hidden": "true",
+        style: `width:${px}px;height:${px}px;font-size:${Math.round(px / 2)}px`,
+      },
+      memberName(login).slice(0, 1),
+    );
+  const own = state.people?.[login]?.avatar;
+  const src =
+    typeof own === "string" &&
+    /^api\/daily\/avatar\/[a-z0-9-]+\/96\?v=[0-9a-f]+$/.test(own)
+      ? own
+      : state.boardPeople.get(login)?.avatarUrl;
+  if (!src) return initial();
+  const img = el("img", {
+    class: "avatar",
+    src,
+    srcset:
+      src === own ? `${own} 1x, ${own.replace("/96?", "/192?")} 2x` : null,
+    alt: "",
+    width: px,
+    height: px,
+    loading: "lazy",
+    decoding: "async",
+  });
+  img.addEventListener("error", () => img.replaceWith(initial()), {
+    once: true,
+  });
+  return img;
+}
 const entryOf = (login) => state.day?.entries?.[login];
 const absentSet = () => new Set(state.roster.filter((l) => entryOf(l)?.absent));
 const phaseTitle = (key) => MEMO_TITLES[key] || memberName(key);
@@ -524,7 +568,6 @@ function renderRail() {
       // 期限が来た約束（#285）があれば、番の前に分かるよう件数を添える。
       const due = memo || entry?.absent ? 0 : duePromisesOf(key).length;
       if (due) badge = [`期限 ${due}`, badge].filter(Boolean).join(" · ");
-      const person = memo ? null : state.boardPeople.get(key);
       return el(
         "li",
         {},
@@ -552,19 +595,7 @@ function renderRail() {
                 { class: "phase-icon", "aria-hidden": "true" },
                 key === "general" ? "◎" : "✎",
               )
-            : person?.avatarUrl
-              ? el("img", {
-                  class: "avatar",
-                  src: person.avatarUrl,
-                  alt: "",
-                  width: 28,
-                  height: 28,
-                })
-              : el(
-                  "span",
-                  { class: "avatar fallback", "aria-hidden": "true" },
-                  memberName(key).slice(0, 1),
-                ),
+            : avatarEl(key, 28),
           el(
             "span",
             { class: "phase-name" },
@@ -758,7 +789,7 @@ function refreshStageParts() {
     refreshMemoList(login);
 }
 
-function stageHead(title, extra = []) {
+function stageHead(title, extra = [], icon = null) {
   const keys = phaseKeys();
   return el(
     "header",
@@ -768,6 +799,7 @@ function stageHead(title, extra = []) {
       { class: "stage-step" },
       `${keys.indexOf(state.phase) + 1} / ${keys.length}`,
     ),
+    icon,
     el("h1", { id: "stage-title" }, title),
     ...extra,
   );
@@ -856,25 +888,29 @@ function memberStage(login) {
   const d = draftOf(login);
   const entry = entryOf(login);
   const absent = !!entry?.absent;
-  const head = stageHead(memberName(login), [
-    memberName(login) === login
-      ? null
-      : el("span", { class: "stage-login" }, login),
-    el(
-      "label",
-      { class: "absent-toggle" },
-      el("input", {
-        type: "checkbox",
-        checked: absent,
-        // 進行役が別の画面にいる間は読むだけ（発表中の人の欄を見ている人が崩さない）。
-        disabled: otherHost(),
-        onchange: (e) => setAbsent(login, e.target.checked),
-      }),
-      "欠席",
-    ),
-    tidyState(login),
-    saveState(d),
-  ]);
+  const head = stageHead(
+    memberName(login),
+    [
+      memberName(login) === login
+        ? null
+        : el("span", { class: "stage-login" }, login),
+      el(
+        "label",
+        { class: "absent-toggle" },
+        el("input", {
+          type: "checkbox",
+          checked: absent,
+          // 進行役が別の画面にいる間は読むだけ（発表中の人の欄を見ている人が崩さない）。
+          disabled: otherHost(),
+          onchange: (e) => setAbsent(login, e.target.checked),
+        }),
+        "欠席",
+      ),
+      tidyState(login),
+      saveState(d),
+    ],
+    avatarEl(login, 48),
+  );
   if (absent)
     return el(
       "div",
@@ -3635,8 +3671,62 @@ function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
   const before = phaseKeys().includes(anchor.phase)
     ? anchor.phase
     : state.phase;
-  // 番は人が「次へ」・↓ キー・左のバーで動かす（音声の「じゃあ次」「次は〇〇」では動かさない。ADR 028 改訂 3）。
+  // 番は人が「次へ」・↓ キー・左のバーで動かす。声では「<呼び名>が話します」「<呼び名>です」の型の文で始まったときだけ
+  // その人へ移す（2026-12-10 オーナー。名前だけ・話の途中の名前では移らない。ADR 028 改訂 3 の後の追記）。
+  const to = anchor.date === state.date ? voiceSwitchTo(clean) : null;
+  if (to) {
+    const from = state.phase;
+    if (to.login !== from) {
+      selectPhase(to.login);
+      announceSwitch(to.login, from);
+    }
+    if (to.rest) routeVoice(to.login, to.rest);
+    else refreshTranscript();
+    return;
+  }
   routeVoice(before, clean);
+}
+/** 声の切り替えの先。欠席の人には移らない。 */
+function voiceSwitchTo(text) {
+  const absent = absentSet();
+  const members = state.roster
+    .filter((login) => !absent.has(login))
+    .map((login) => ({
+      login,
+      names: [
+        ...(Array.isArray(state.people?.[login]?.callNames)
+          ? state.people[login].callNames
+          : []),
+        ...callNames({
+          name: memberName(login),
+          aliases: [
+            state.settings.members?.[login]?.aliases,
+            state.defaultAliases?.[login],
+          ]
+            .filter(Boolean)
+            .join("、"),
+          login,
+        }),
+      ],
+    }));
+  return spokenSwitch(text, members);
+}
+/** 声で切り替えたことを一目で分かるように、見出しと左の行を光らせ、「元に戻す」を 8 秒出す。 */
+function announceSwitch(to, from) {
+  for (const node of [
+    document.querySelector("#stage .stage-head"),
+    document.querySelector(`#phases [data-phase="${CSS.escape(to)}"]`),
+  ]) {
+    if (!node) continue;
+    node.classList.remove("voice-switched");
+    void node.offsetWidth; // アニメーションを最初からやり直す
+    node.classList.add("voice-switched");
+  }
+  toast(
+    `🎤 ${memberName(to)} の番`,
+    { label: "元に戻す", run: () => selectPhase(from) },
+    8000,
+  );
 }
 
 // 確定した区切りを、その人の番の文字起こしに積む。欄には AI が番の発言全体から整えた内容だけを入れる。

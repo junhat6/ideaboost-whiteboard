@@ -1758,7 +1758,8 @@ function server(env: McpEnv) {
         "op は sprint（number・title・start・review・goal で Sprint を立てる / 直す）・pbi（id か ref で探し、無ければ作る。sprint・title・status・points・genre・assignees・rank）・" +
         "task（pbi に親の PBI の id か ref。title・status・estimate・assignees）・close（reason は completed か not_planned）・reopen・" +
         "order（sprint と pbis の並び）・baseline（Sprint の最初の重みを残す）・" +
-        "plan（予定の画面の節目か帯。ref・lane・title と、節目は date、帯は start と end。同じ ref は上書き）・unplan（ref の予定を消す）。status は " +
+        "plan（予定の画面の節目か帯。ref・lane・title と、節目は date、帯は start と end。同じ ref は上書き）・unplan（ref の予定を消す）・" +
+        "member（login のメンバーの callNames（デイリーで「<呼び名>が話します」と言って話し手を切り替える呼び名の配列）と discord（Discord のユーザー ID、アイコンの同期に使う）。書かなかった項目は残す）・unmember（login のメンバーとアイコンを消す）。status は " +
         SCRUM_STATUSES.join("・") +
         "。genre は " +
         SCRUM_GENRES.join("・") +
@@ -1783,6 +1784,8 @@ function server(env: McpEnv) {
                 "baseline",
                 "plan",
                 "unplan",
+                "member",
+                "unmember",
               ]),
             }),
           )

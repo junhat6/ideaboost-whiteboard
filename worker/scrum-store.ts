@@ -16,7 +16,7 @@
 export interface ScrumSql {
   exec(
     query: string,
-    ...bindings: (string | number | null)[]
+    ...bindings: (string | number | null | ArrayBuffer)[]
   ): { toArray(): Record<string, unknown>[] };
 }
 export interface ScrumStorage {
@@ -70,6 +70,12 @@ export const SCRUM_LIMITS = {
   /** 予定（節目・帯）の件数と題の長さ。 */
   plan: 200,
   planTitle: 40,
+  /** メンバー（呼び名・Discord の ID、2026-12-10）の人数、呼び名の数と長さ。 */
+  members: 20,
+  callNames: 8,
+  callName: 20,
+  /** アイコン 1 枚の大きさ（WebP）。96px・192px の顔の絵は数 KB〜数十 KB。 */
+  avatarBytes: 64 * 1024,
   /** requestId を覚えておく日数と件数。 */
   requestDays: 30,
   requests: 3000,
@@ -179,7 +185,23 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, hash TEXT NOT NULL, at INTEGER NOT NULL, result TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS baselines (sprint INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, snapshot TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS plan (ref TEXT PRIMARY KEY, lane TEXT NOT NULL, title TEXT NOT NULL, start TEXT NOT NULL, end TEXT, updated_at INTEGER NOT NULL)`,
+  // メンバーの呼び名（声で話し手を切り替える）と Discord の ID（アイコンの同期）。2026-12-10。実名は公開リポジトリに
+  // 置かないので、値は bot（/bot/scrum）・MCP が書くこの表にだけ持つ。
+  `CREATE TABLE IF NOT EXISTS members (login TEXT PRIMARY KEY, call_names TEXT NOT NULL DEFAULT '[]', discord TEXT, updated_at INTEGER NOT NULL)`,
+  // Discord のアイコンの控え（WebP、96px と 192px）。画面は Discord の CDN を読まず、ここから配る。
+  `CREATE TABLE IF NOT EXISTS avatars (login TEXT NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, data BLOB NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (login, size))`,
 ];
+/** 控えるアイコンの大きさ（px）。画面は 1x に 96、2x に 192 を使う。 */
+export const AVATAR_SIZES = [96, 192] as const;
+export type AvatarSize = (typeof AVATAR_SIZES)[number];
+export type ScrumMember = {
+  login: string;
+  callNames: string[];
+  discord: string | null;
+  /** 今のアイコンの印（バイト列の SHA-256 の先頭 16 桁）。無ければ null。 */
+  avatar: string | null;
+};
+const DISCORD_ID = /^\d{15,22}$/;
 
 type Row = Record<string, unknown>;
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -281,7 +303,14 @@ export type ScrumOp =
       start?: string;
       end?: string;
     }
-  | { op: "unplan"; ref: string };
+  | { op: "unplan"; ref: string }
+  | {
+      op: "member";
+      login: string;
+      callNames?: string[];
+      discord?: string | null;
+    }
+  | { op: "unmember"; login: string };
 
 const OP_KEYS: Record<string, string[]> = {
   sprint: ["op", "number", "title", "start", "review", "goal"],
@@ -320,6 +349,8 @@ const OP_KEYS: Record<string, string[]> = {
   baseline: ["op", "sprint", "replace"],
   plan: ["op", "ref", "lane", "title", "date", "start", "end"],
   unplan: ["op", "ref"],
+  member: ["op", "login", "callNames", "discord"],
+  unmember: ["op", "login"],
 };
 
 const sprintNumber = (v: unknown) =>
@@ -487,6 +518,35 @@ export function validateOp(raw: unknown, index: number): ScrumOp {
     case "unplan":
       if (v.ref === undefined) throw bad("ref が要る");
       break;
+    case "member":
+    case "unmember":
+      if (typeof v.login !== "string" || !LOGIN.test(v.login))
+        throw bad("login は GitHub の login（英小文字）");
+      if (
+        v.callNames !== undefined &&
+        !(
+          Array.isArray(v.callNames) &&
+          v.callNames.length <= SCRUM_LIMITS.callNames &&
+          v.callNames.every(
+            (n) =>
+              typeof n === "string" &&
+              n.trim() === n &&
+              text(n, SCRUM_LIMITS.callName, 1) &&
+              !/[\s、,，]/.test(n),
+          ) &&
+          new Set(v.callNames).size === v.callNames.length
+        )
+      )
+        throw bad(
+          `callNames は空白・読点を含まない 1〜${SCRUM_LIMITS.callName} 文字の配列（${SCRUM_LIMITS.callNames} 個まで、重複なし）`,
+        );
+      if (
+        v.discord !== undefined &&
+        v.discord !== null &&
+        !(typeof v.discord === "string" && DISCORD_ID.test(v.discord))
+      )
+        throw bad("discord は Discord のユーザー ID（数字）か null");
+      break;
   }
   return v as ScrumOp;
 }
@@ -535,6 +595,8 @@ export type ScrumSnapshot = {
   baselines: { sprint: number; at: number }[];
   /** 予定（マスタースケジュールの節目と帯）。Sprint で絞っても全部返す。 */
   plan: PlanEntry[];
+  /** メンバーの呼び名・Discord の ID・アイコンの印（2026-12-10）。Sprint で絞っても全部返す。 */
+  members: ScrumMember[];
   /** 最後の履歴の番号。変わっていなければ同じ値。 */
   revision: number;
 };
@@ -643,10 +705,110 @@ export class ScrumStore {
       pbis,
       tasks,
       plan: this.q(`SELECT * FROM plan ORDER BY start, ref`).map(rowPlan),
+      members: this.members(),
       baselines: this.q(`SELECT sprint, at FROM baselines ORDER BY sprint`)
         .map((r) => ({ sprint: Number(r.sprint), at: Number(r.at) }))
         .filter((b) => q.sprint === undefined || b.sprint === q.sprint),
       revision: this.revision(),
+    };
+  }
+
+  /** メンバーの呼び名・Discord の ID・アイコンの印（login の順）。 */
+  members(): ScrumMember[] {
+    const avatars = new Map(
+      this.q(`SELECT login, hash FROM avatars WHERE size = ?`, 96).map((r) => [
+        String(r.login),
+        String(r.hash),
+      ]),
+    );
+    return this.q(`SELECT * FROM members ORDER BY login`).map((r) => ({
+      login: String(r.login),
+      callNames: JSON.parse(String(r.call_names)) as string[],
+      discord: r.discord === null ? null : String(r.discord),
+      avatar: avatars.get(String(r.login)) ?? null,
+    }));
+  }
+
+  /**
+   * アイコンを置き換える（mini の同期が 1 日 1 回呼ぶ）。全部の大きさを WebP で受け、印が同じなら書かない。
+   * メンバーの表に無い login は断る（知らない人の絵を貯めない）。
+   */
+  async setAvatar(
+    login: string,
+    images: Partial<Record<string, Uint8Array>>,
+  ): Promise<
+    { ok: true; hash: string; changed: boolean } | { ok: false; error: string }
+  > {
+    if (!LOGIN.test(login)) return { ok: false, error: "invalid_request" };
+    if (!this.q(`SELECT login FROM members WHERE login = ?`, login).length)
+      return { ok: false, error: "member_not_found" };
+    const keys = Object.keys(images);
+    if (
+      keys.length !== AVATAR_SIZES.length ||
+      !AVATAR_SIZES.every((n) => images[String(n)] instanceof Uint8Array)
+    )
+      return { ok: false, error: "invalid_request" };
+    for (const n of AVATAR_SIZES) {
+      const b = images[String(n)]!;
+      if (b.length > SCRUM_LIMITS.avatarBytes || !isWebp(b))
+        return { ok: false, error: "invalid_image" };
+    }
+    // 印は 96px と 192px をつないだバイト列の SHA-256。URL に付けて長いキャッシュを効かせる。
+    const all = new Uint8Array(
+      AVATAR_SIZES.reduce((a, n) => a + images[String(n)]!.length, 0),
+    );
+    let at = 0;
+    for (const n of AVATAR_SIZES) {
+      all.set(images[String(n)]!, at);
+      at += images[String(n)]!.length;
+    }
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", all));
+    const hash = [...digest.slice(0, 8)]
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const old = this.q(
+      `SELECT hash FROM avatars WHERE login = ? AND size = ?`,
+      login,
+      96,
+    )[0];
+    if (old?.hash === hash) return { ok: true, hash, changed: false };
+    const now = this.now();
+    this.storage.transactionSync(() => {
+      for (const n of AVATAR_SIZES)
+        this.storage.sql.exec(
+          `INSERT OR REPLACE INTO avatars (login, size, hash, data, updated_at) VALUES (?, ?, ?, ?, ?)`,
+          login,
+          n,
+          hash,
+          images[String(n)]!.slice().buffer as ArrayBuffer,
+          now,
+        );
+    });
+    return { ok: true, hash, changed: true };
+  }
+  /** アイコンを外す（Discord でアイコンを外した人）。 */
+  clearAvatar(login: string) {
+    if (!LOGIN.test(login))
+      return { ok: false as const, error: "invalid_request" };
+    const n = Number(
+      this.q(`SELECT COUNT(*) AS n FROM avatars WHERE login = ?`, login)[0].n,
+    );
+    this.q(`DELETE FROM avatars WHERE login = ?`, login);
+    return { ok: true as const, changed: n > 0 };
+  }
+  /** 配るアイコン。無ければ null。 */
+  avatar(login: string, size: number) {
+    if (!LOGIN.test(login) || !AVATAR_SIZES.includes(size as AvatarSize))
+      return null;
+    const r = this.q(
+      `SELECT hash, data FROM avatars WHERE login = ? AND size = ?`,
+      login,
+      size,
+    )[0];
+    if (!r) return null;
+    return {
+      hash: String(r.hash),
+      data: new Uint8Array(r.data as ArrayBuffer),
     };
   }
 
@@ -945,6 +1107,45 @@ export class ScrumStore {
         });
       }
       return { op: op.op, ref: op.ref, created: !old, changed };
+    }
+    // メンバーは Sprint の記録の履歴（バーンダウン）に入れない。呼び名の直しは履歴の重みに関わらないため。
+    if (op.op === "member") {
+      const old = this.q(`SELECT * FROM members WHERE login = ?`, op.login)[0];
+      if (!old) {
+        const count = Number(this.q(`SELECT COUNT(*) AS n FROM members`)[0].n);
+        if (count >= SCRUM_LIMITS.members)
+          throw new ScrumError("members_full", index);
+      }
+      const prev = {
+        callNames: old ? (JSON.parse(String(old.call_names)) as string[]) : [],
+        discord: old?.discord == null ? null : String(old.discord),
+      };
+      const next = {
+        callNames: op.callNames ?? prev.callNames,
+        discord: op.discord === undefined ? prev.discord : op.discord,
+      };
+      const changed = [
+        ...(stable(next.callNames) !== stable(prev.callNames)
+          ? ["callNames"]
+          : []),
+        ...(next.discord !== prev.discord ? ["discord"] : []),
+      ];
+      if (!old || changed.length)
+        this.q(
+          `INSERT OR REPLACE INTO members (login, call_names, discord, updated_at) VALUES (?, ?, ?, ?)`,
+          op.login,
+          JSON.stringify(next.callNames),
+          next.discord,
+          at,
+        );
+      return { op: op.op, ref: op.login, created: !old, changed };
+    }
+    if (op.op === "unmember") {
+      if (!this.q(`SELECT login FROM members WHERE login = ?`, op.login).length)
+        throw new ScrumError("member_not_found", index, op.login);
+      this.q(`DELETE FROM members WHERE login = ?`, op.login);
+      this.q(`DELETE FROM avatars WHERE login = ?`, op.login);
+      return { op: op.op, ref: op.login, changed: ["member"] };
     }
     if (op.op === "unplan") {
       const old = this.q(`SELECT * FROM plan WHERE ref = ?`, op.ref).map(
@@ -1340,4 +1541,10 @@ export function sprintSummary(snap: ScrumSnapshot, sprint: number) {
     ),
     closedTasks: tasks.filter((t) => t.state === "closed").length,
   };
+}
+
+/** WebP（RIFF....WEBP）か。中身の検査はブラウザに任せ、形の入口だけ見る。 */
+function isWebp(b: Uint8Array) {
+  const tag = (o: number) => String.fromCharCode(...b.slice(o, o + 4));
+  return b.length > 12 && tag(0) === "RIFF" && tag(8) === "WEBP";
 }

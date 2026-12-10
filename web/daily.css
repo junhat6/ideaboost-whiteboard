@@ -382,6 +382,7 @@ body:not([data-started]) #voice-toggle[aria-pressed="false"] {
   width: 28px;
   height: 28px;
   border-radius: 50%;
+  object-fit: cover;
 }
 .avatar.fallback,
 .phase-icon {
@@ -532,6 +533,13 @@ body:not([data-started]) #voice-toggle[aria-pressed="false"] {
   display: flex;
   align-items: baseline;
   gap: 14px;
+}
+/* 今の話し手の丸いアイコン（48px、Discord と同じ絵、2026-12-10）。名前の行の中央にそろえる。 */
+.stage-head > .avatar {
+  flex: none;
+  align-self: center;
+  width: 48px;
+  height: 48px;
 }
 .stage-head h1 {
   margin: 0;
@@ -1438,4 +1446,19 @@ body:not([data-started]) #voice-toggle[aria-pressed="false"] {
   margin: 0;
   color: var(--muted);
   font-size: 14px;
+}
+
+/* 声で話し手を切り替えたとき（2026-12-10）。見出しと左の行を accent で 1.6 秒光らせ、だれの番になったかを一目で分かるようにする。 */
+.voice-switched {
+  animation: voice-switched 1.6s ease-out;
+}
+@keyframes voice-switched {
+  0%,
+  30% {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+  to {
+    box-shadow: 0 0 0 3px transparent;
+  }
 }
