@@ -16,7 +16,12 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const SIZES = [96, 192];
+// 控える枠（作業ボードの 96px・192px）と、Discord の CDN に頼む大きさ。CDN は 2 の累乗と一部の値しか受けず、
+// size=192 は 400 を返す（2026-12-10 に確かめた。96・128・256 は通る）。2x の枠には 256px を入れ、画面が縮めて出す。
+const SIZES = [
+  { slot: 96, cdn: 96 },
+  { slot: 192, cdn: 256 },
+];
 const API = "https://discord.com/api/v10";
 const CDN = "https://cdn.discordapp.com";
 const ID = /^\d{15,22}$/;
@@ -111,12 +116,12 @@ async function main() {
         continue;
       }
       const images = {};
-      for (const size of SIZES) {
+      for (const { slot, cdn } of SIZES) {
         // 動くアイコン（a_）も WebP の止まった絵で取る。
-        const r = await fetch(`${CDN}/${path}.webp?size=${size}`);
+        const r = await fetch(`${CDN}/${path}.webp?size=${cdn}`);
         const b = Buffer.from(await r.arrayBuffer());
         if (!r.ok || !isWebp(b)) throw new Error(`cdn ${r.status}`);
-        images[size] = b.toString("base64");
+        images[slot] = b.toString("base64");
       }
       const put = await fetch(new URL(`/bot/scrum/avatar/${m.login}`, origin), {
         method: "PUT",
