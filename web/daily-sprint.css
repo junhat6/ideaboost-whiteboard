@@ -1,9 +1,10 @@
 /* デイリーのヘッダーの Sprint の状況と目標（#275）。色は daily.css のトークンを使う。 */
 .sprint-status {
   position: relative;
-  /* 狭い幅ではヘッダーの他の操作より先に縮み、残りは … で切る（全文は読み上げ名と目標の欄）。 */
+  /* 狭い幅ではヘッダーの他の操作より先に縮み、差の 1 行を … で切る（全文は読み上げ名と目標の欄）。
+     「Sprint 14・3 日目」の分（12em）は残す。 */
   flex: 0 100 auto;
-  min-width: 120px;
+  min-width: 12em;
 }
 .sprint-status > button {
   display: flex;
@@ -16,12 +17,11 @@
   overflow: hidden;
   white-space: nowrap;
 }
+/* 「Sprint 14・3 日目」は短いので切らない（2026-12-10）。縮むのは差の 1 行から。 */
 .sprint-label {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 16px;
+  flex: none;
+  font-size: 18px;
   font-weight: 700;
-  text-overflow: ellipsis;
 }
 .sprint-pace {
   min-width: 0;
