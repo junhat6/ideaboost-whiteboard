@@ -37,6 +37,9 @@ export type SheetResult = {
   appended?: number;
   cells?: string[];
   warnings?: string[];
+  /** 書いた行を画面が開くため（ADR 031 追記）。中継の設定の管理簿の ID とタブの gid。 */
+  spreadsheetId?: string;
+  gid?: number;
 };
 export type SheetJobState =
   | "pending" // 中継の受け取り待ち
@@ -163,6 +166,15 @@ export function parseSheetResult(raw: unknown): SheetResult | null {
     appended: num(o.appended),
     cells,
     warnings,
+    spreadsheetId:
+      typeof o.spreadsheetId === "string" &&
+      /^[A-Za-z0-9_-]{20,100}$/.test(o.spreadsheetId)
+        ? o.spreadsheetId
+        : undefined,
+    gid:
+      Number.isSafeInteger(o.gid) && (o.gid as number) >= 0
+        ? (o.gid as number)
+        : undefined,
   };
 }
 
