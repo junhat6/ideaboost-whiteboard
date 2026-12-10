@@ -987,6 +987,11 @@ test("音声と AI はキーが無ければ出さない。キーがあればボ�
   server(page, { features: { ai: true, voice: true, github: true } });
   await page.reload();
   await page.locator('#phases [data-phase="alice"]').click();
+  // 始める前は大きい「始める」だけで、音声入力の個別の切り替えは始めた後に出す（2026-12-10）。
+  await expect(page.getByRole("button", { name: "始める" })).toBeVisible();
+  await expect(page.locator("#voice-toggle")).toBeHidden();
+  await page.keyboard.press("d");
+  await expect(page.getByRole("button", { name: "始める" })).toBeHidden();
   await expect(page.locator("#voice-toggle")).toBeVisible();
   await page.getByText("GitHub からの案（発表の前に）").click();
   await expect(page.getByRole("button", { name: "AI で下書き" })).toBeVisible();
@@ -1168,7 +1173,7 @@ test("音声: 生の文字は字幕に流すだけで、欄には AI が番の�
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   await say("partial_transcript", "えーっと昨日は");
@@ -1234,7 +1239,7 @@ test("音声: 全体の連絡の番も、AI が番の発言全体から項目を
   await page.locator("#memo-input").fill("手で書いた連絡");
   await page.getByRole("button", { name: "追加" }).click();
   await expect(page.locator(".memo-text")).toHaveText(["手で書いた連絡"]);
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   await say(
@@ -1298,7 +1303,7 @@ test("音声: 全体の連絡の番で AI が止まっても、生の言葉は�
   });
   await page.goto("/daily");
   await expect(page.locator("#stage-title")).toHaveText("全体の連絡・共有事項");
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   await say("committed_transcript", "えーっと、じゃあ始めます。");
@@ -1357,7 +1362,7 @@ test("音声: 話している途中で次の人へ移ったら、押した時点
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   // 教室の雑音で無音の区切りが来ないまま、次の人が話し始める。
@@ -1402,7 +1407,7 @@ test("音声: AI が使えないときは、言いよどみを消して前置き
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   await say(
@@ -1430,7 +1435,7 @@ test("AI が止まったら理由を示し、その日は自動では呼び直�
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   await say("committed_transcript", "昨日は企画書を直しました");
@@ -1473,7 +1478,7 @@ test("AI の整えが遅いときは、欄を前の内容のまま残し、字�
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   await say("committed_transcript", "昨日は企画書を直しました");
@@ -1513,7 +1518,7 @@ test("人が直した欄は AI の結果で置き換えず、前の AI の結果
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   await say("committed_transcript", "昨日は企画書を直しました");
@@ -1556,7 +1561,7 @@ test("「聞こえた言葉を消す」の後も、それまでに整えた欄�
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   await say("committed_transcript", "昨日は企画書を直しました");
@@ -1586,7 +1591,7 @@ test("AI が止まった後の発言は、予備の振り分けで欄に入れ�
   });
   await page.goto("/daily");
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const say = sayer(page);
   await say("committed_transcript", "昨日は企画書を直しました");
@@ -1785,7 +1790,7 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
     ws.onMessage(() => {});
   });
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#live-state")).toContainText("この画面が進行役");
   await expect(viewer.locator("#live-state")).toHaveText(
     "Alice Example さんの画面に合わせています",
@@ -1796,9 +1801,8 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
     "aria-pressed",
     "true",
   );
-  await expect(page.locator("#clock-note")).toHaveText(
-    "音声入力に合わせて計り始めました（枠 15 分）",
-  );
+  // 「始める」で始めたので、時計が出るだけで「計り始めました」の文は出さない（文言は最小限、2026-12-10）。
+  await expect(page.locator("#clock-note")).toBeHidden();
   await expect(viewer.locator("#clock-toggle")).toHaveAttribute(
     "aria-pressed",
     "false",
@@ -1828,7 +1832,7 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
     "記入済み",
   );
   // 見ている画面からは進行役になれない。
-  await viewer.getByRole("button", { name: "音声入力" }).click();
+  await viewer.getByRole("button", { name: "始める" }).click();
   await expect(viewer.locator("#toast")).toHaveText(
     "Alice Example さんの画面が進行役です。終わってから「音声入力」を押してください。",
   );
@@ -1877,7 +1881,8 @@ test("中継: 音声入力を始めた画面が進行役になり、同じ日の
     "readOnly",
     false,
   );
-  await viewer.getByRole("button", { name: "音声入力" }).click();
+  // 見ている画面は前に「始める」を押して断られた（時間だけ始まっている）ので、音声入力の小さい切り替えで代わる。
+  await viewer.getByRole("button", { name: "音声入力", exact: true }).click();
   await expect(viewer.locator("#live-state")).toContainText("この画面が進行役");
   await other.close();
 });
@@ -1935,7 +1940,7 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
   // 押す前から、教室のマイクがつながっているかを選択の色で分ける。
   await expect(mic).toHaveAttribute("data-mic", "on");
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#live-state")).toContainText("この画面が進行役");
   await expect
     .poll(() => (room.last("listen")?.session as string) ?? "")
@@ -2021,7 +2026,8 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
 
   // 「この PC」を選べば、教室のマイクがあってもこの PC のマイクで聞き取る（選択は覚える）。
   await mic.selectOption("local");
-  await page.getByRole("button", { name: "音声入力" }).click();
+  // 時間は計り続けているので、音声入力だけを小さい切り替えで始め直す。
+  await page.getByRole("button", { name: "音声入力", exact: true }).click();
   await expect
     .poll(() =>
       page.evaluate(() => (window as unknown as { __mics?: number }).__mics),
@@ -2051,7 +2057,7 @@ test("教室のマイク: 教室の PC に会議用マイクが外れていた�
   await expect(mic).toHaveValue("local");
   await mic.selectOption("classroom");
   await expect(mic).toHaveAttribute("data-mic", "missing");
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#toast")).toContainText(
     "会議用マイクがつながっていません",
   );
@@ -2256,7 +2262,7 @@ test("聞き取りの用語（#341）: 並び・呼び名の欄で足すと保�
   await page.getByRole("button", { name: "やめる" }).click();
 
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#voice-state")).toContainText("聞き取り中");
   const url = await page.evaluate(
     () => (window as unknown as Record<string, { url: string }>).__socket.url,
@@ -2305,7 +2311,7 @@ test("MacBook の 100%（幅 1470px）でも、ヘッダーと 3 つの欄が横
   await page.goto("/daily");
   live.device();
   await page.locator('#phases [data-phase="alice"]').click();
-  await page.getByRole("button", { name: "音声入力" }).click();
+  await page.getByRole("button", { name: "始める" }).click();
   await expect(page.locator("#live-state")).toContainText("この画面が進行役");
   await expect(page.locator("#voice-state")).toBeVisible();
   const right = async (selector: string) => {

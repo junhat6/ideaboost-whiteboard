@@ -97,8 +97,10 @@ function paint() {
   const running = !!timer;
   markRail();
   toggle.setAttribute("aria-pressed", String(running));
-  toggle.textContent = running ? "止める" : "時間を計る";
+  toggle.textContent = running ? "時間を止める" : "時間を計る";
   root.classList.toggle("running", running);
+  // 始める前は大きい「始める」だけを見せ、ヘッダーの音声入力の切り替えは始めた後に小さく出す（daily.css）。
+  document.body.toggleAttribute("data-started", running);
   if (!timer) {
     display.hidden = true;
     root.classList.remove("over");
@@ -203,6 +205,11 @@ async function stop() {
 }
 
 toggle.addEventListener("click", () => (timer ? void stop() : start()));
+// 大きい「始める」（2026-12-10）: 時間と音声入力をまとめて始める。音声は daily.js が同じ押下で始める。
+$("#daily-start").addEventListener("click", () => {
+  // 時計が出れば始まったと分かるので、「計り始めました」の文は出さない（文言は最小限）。
+  if (!timer) start("");
+});
 // 進行役の画面で今日の音声入力が始まったら（#344）、止まっていれば計り始める。計っている間は何もしない。
 document.addEventListener("daily-voice-started", () => {
   if (!timer) start("音声入力に合わせて計り始めました（枠 15 分）");
