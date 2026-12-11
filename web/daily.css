@@ -243,6 +243,11 @@ kbd {
 body:not([data-started]) #voice-toggle[aria-pressed="false"] {
   display: none;
 }
+/* 止めるも 1 つ（2026-12-11 オーナー）: 計っている間は左の「止める」が音声入力もまとめて止めるので、
+   ヘッダーの「音声入力を止める」は出さない。音声だけが切れたときは「音声入力」でやり直せるよう出す。 */
+body[data-started] #voice-toggle[aria-pressed="true"] {
+  display: none;
+}
 #voice-toggle {
   border-color: transparent;
   background: none;

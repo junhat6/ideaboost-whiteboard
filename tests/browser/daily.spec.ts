@@ -1459,6 +1459,44 @@ test("音声: 話している途中で次の人へ移ったら、押した時点
   await expect(page.locator("#stage-title")).toHaveText("bob");
 });
 
+test("止めるも 1 つ: 始めた後は左の「止める」だけで時間と音声入力をまとめて止め、もう一度「始める」で両方始まる", async ({
+  page,
+}) => {
+  // 2026-12-11 オーナー「始めるは統一されたけど止めるも統一したい」。別々の停止ボタンは出さない。
+  await fakeVoice(page);
+  server(page, { features: { ai: false, voice: true, github: false } });
+  await page.goto("/daily");
+  const start = page.getByRole("button", { name: "始める" });
+  const stop = page.getByRole("button", { name: "止める", exact: true });
+  await start.click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  await expect(page.locator("#clock-display")).toBeVisible();
+  await expect(stop).toBeVisible();
+  await expect(page.locator("#voice-toggle")).toBeHidden();
+
+  await stop.click();
+  await expect(page.locator("#voice-state")).toBeHidden();
+  await expect(page.locator("#clock-display")).toBeHidden();
+  await expect(page.locator("#voice-toggle")).toBeHidden();
+  await expect(start).toBeVisible();
+
+  await start.click();
+  await expect(page.locator("#voice-state")).toContainText("聞き取り中");
+  await expect(page.locator("#clock-display")).toBeVisible();
+  // 音声認識だけが切れたときは、時間は計り続け、「音声入力」で音声だけをやり直せる。
+  await page.evaluate(() =>
+    (
+      window as unknown as Record<string, EventTarget>
+    ).__socket.dispatchEvent(new Event("close")),
+  );
+  await expect(
+    page.getByRole("button", { name: "音声入力", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator("#clock-display")).toBeVisible();
+  await stop.click();
+  await expect(start).toBeVisible();
+});
+
 test("音声: AI が使えないときは、言いよどみを消して前置きで欄へ振り分ける", async ({
   page,
 }) => {
@@ -2047,9 +2085,13 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
     "data-tone",
     "retry",
   );
+  // 止める操作は左の「止める」1 つ（時間と音声入力をまとめて止める。2026-12-11 オーナー）。
+  await expect(
+    page.getByRole("button", { name: "止める", exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "音声入力を止める" }),
-  ).toBeVisible();
+  ).toBeHidden();
   room.say({ t: "mic-state", state: "listening", session });
   await expect(page.locator("#voice-state")).toHaveText(
     "● 教室のマイクで聞き取り中",
@@ -2076,19 +2118,22 @@ test("教室のマイク: 進行役の画面で選んで始めると、教室の
   const back = live.device();
   expect(back.last("hello")).toMatchObject({ session });
 
-  // 止めると、教室のマイクにすぐ止めるよう伝える。
-  await page.getByRole("button", { name: "音声入力を止める" }).click();
+  // 「止める」で時間と一緒に音声入力も止まり、教室のマイクにすぐ止めるよう伝える。
+  await page.getByRole("button", { name: "止める", exact: true }).click();
   expect(back.last("listen")).toEqual({
     t: "listen",
     session: null,
     ended: true,
   });
   await expect(mic).toBeVisible();
+  await expect(page.locator("#clock-display")).toBeHidden();
+  await expect(page.locator("#voice-toggle")).toBeHidden();
 
   // 「この PC」を選べば、教室のマイクがあってもこの PC のマイクで聞き取る（選択は覚える）。
   await mic.selectOption("local");
-  // 時間は計り続けているので、音声入力だけを小さい切り替えで始め直す。
-  await page.getByRole("button", { name: "音声入力", exact: true }).click();
+  // 止めた後も「始める」で時間と音声入力をまた始められる。
+  await page.getByRole("button", { name: "始める" }).click();
+  await expect(page.locator("#clock-display")).toBeVisible();
   await expect
     .poll(() =>
       page.evaluate(() => (window as unknown as { __mics?: number }).__mics),
@@ -2386,7 +2431,7 @@ test("MacBook の 100%（幅 1470px）でも、ヘッダーと 3 つの欄が横
     ".field-blockers",
     "#to-board",
     "#clear-today",
-    "#voice-toggle",
+    "#voice-state",
   ])
     expect(await right(selector), selector).toBeLessThanOrEqual(1470);
   // ヘッダーの部品は重ならない（状態の文字は … で切り、全文は title）。
