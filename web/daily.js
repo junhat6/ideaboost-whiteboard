@@ -3,7 +3,7 @@
 // （字幕として流すだけで保存しない）、その人の番の発言全体を AI が整えた 3 欄と、人が直した内容だけを保存する。保存は項目ごとの rev で競合を検出し、結果が分からない保存は自動で送り直さない。
 import {
   callNames,
-  spokenSwitch,
+  voiceCue,
   sheetRows,
   sheetOrder,
   toTsv,
@@ -3314,6 +3314,7 @@ const voice = {
   partial: "", // 今の区切りの確定前の文字（音声認識から届いたまま）
   composing: false, // 日本語入力の変換中
   pending: [], // 変換中に届いた確定（変換が終わってから流し込む）
+  switchedAt: 0, // 声で番を移した時刻（弱い合図を続けて見ないため）
 };
 
 function clearTranscript(phase, rerender = true) {
@@ -3411,20 +3412,31 @@ async function startVoice() {
   });
 }
 // 呼び名を語彙として渡し、「〇〇が話します」を聞き取りやすくする（名前は文字起こしと同じ送り先にだけ渡る）。
-// チームの用語（#341）も渡す。各人の 1 つ目の呼び名 → 用語 → 残りの呼び名の順に並べ、上限（自分のマイクは 50 語、
-// 教室のマイクの中継は 30 語）で後ろから切る。用語は 24 語までなので、6 人なら中継でも用語は削られず、削られるのは
-// 2 つ目以降の呼び名になる（番は手で送るので、名前の聞き分けより固有名詞を優先する）。
+// 声の切り替えで照らす呼び名（記録の callNames・表示名・別名・既定の別名）と同じものを渡す。2026-12-11 のデイリーで
+// 切り替わったのは 1 人だけだった。照らす側は記録の callNames を見ていたのに、語彙には表示名と画面の別名しか渡しておらず、
+// 認識が呼び名を語彙に無い書き方で書くと照らせなかったため。
+// チームの用語（#341）も渡す。各人の 1 つ目 → 各人の 2 つ目 → 用語 → 残りの呼び名の順に並べ、上限（自分のマイクは
+// 50 語、教室のマイクの中継は 30 語）で後ろから切る。ひらがなとカタカナだけが違う書き方は 1 つにまとめる（照らす側で同じに見る）。
 function voiceKeyterms(limit = VOICE_TERMS_MAX) {
-  const first = [],
-    rest = [];
-  for (const login of state.roster)
-    callNames({
-      name: memberName(login),
-      aliases: state.settings.members?.[login]?.aliases,
-    })
-      .slice(0, 3)
-      .forEach((n, i) => (i ? rest : first).push(n));
-  return [...new Set([...first, ...teamTerms(), ...rest])].slice(0, limit);
+  const lists = voiceMembers({ all: true }).map(({ names }) => {
+    const seen = new Set();
+    return names.filter((n) => {
+      const k = n.replace(/[ァ-ヶ]/g, (c) =>
+        String.fromCharCode(c.charCodeAt(0) - 0x60),
+      );
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  });
+  const first = lists.map((l) => l[0]),
+    second = lists.map((l) => l[1]),
+    rest = lists.flatMap((l) => l.slice(2));
+  return [
+    ...new Set(
+      [...first, ...second, ...teamTerms(), ...rest].filter(Boolean),
+    ),
+  ].slice(0, limit);
 }
 // ElevenLabs のリアルタイムの keyterms は 50 語までの版がある（超えると接続が拒まれうる）。
 const VOICE_TERMS_MAX = 50;
@@ -3454,7 +3466,30 @@ function heardPartial(text) {
   if (voice.partial.trim()) heardPulse();
   if (!voice.anchor && voice.partial.trim())
     voice.anchor = { date: state.date, phase: state.phase, skip: 0 };
+  partialSwitch();
   showPartial(state.phase, afterSpoken(voice.partial, voice.anchor?.skip ?? 0));
+}
+/**
+ * 確定前の文字で話し手を切り替える（2026-12-11）。確定は無音の区切り（VAD）を待つので、名前を言ってから 1〜2 秒、
+ * 教室の雑音で無音が来なければもっと遅れる。確定前の文字に合図が見えた時点で移り、合図より前の言葉は前の人の発言として
+ * 確定させ、合図の後ろの言葉は移った先の人の字幕に出す（手で「次へ」を押したときの切り分け cutSegment と同じ扱い）。
+ * 同じ区切りの確定で同じ合図をもう一度見ないよう、合図の終わりまでを skip に足し、移った先を anchor に覚える。
+ */
+function partialSwitch() {
+  const a = voice.anchor;
+  if (!a || a.date !== state.date) return;
+  const heard = afterSpoken(voice.partial, a.skip);
+  const hit = voiceSwitchTo(heard, { final: false, anchor: a });
+  if (!hit) return;
+  const { to, cue } = hit;
+  if (cue.before) onCommitted(cue.before, a, { cue: false });
+  voice.anchor = {
+    date: a.date,
+    phase: to,
+    skip: a.skip + cue.upto,
+    switched: to,
+  };
+  switchTo(to);
 }
 function heardCommitted(text) {
   if ((text || "").trim()) heardPulse();
@@ -3654,7 +3689,11 @@ function refreshTranscript() {
   if (t) t.replaceWith(transcriptBox(state.phase));
   relayCaption();
 }
-function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
+function onCommitted(
+  text,
+  anchor = { date: state.date, phase: state.phase },
+  { cue: useCue = true } = {},
+) {
   const clean = text.trim();
   const partialOf = state.transcripts.get(anchor.date + "|" + anchor.phase);
   if (partialOf) partialOf.partial = "";
@@ -3671,45 +3710,84 @@ function onCommitted(text, anchor = { date: state.date, phase: state.phase }) {
   const before = phaseKeys().includes(anchor.phase)
     ? anchor.phase
     : state.phase;
-  // 番は人が「次へ」・↓ キー・左のバーで動かす。声では「<呼び名>が話します」「<呼び名>です」の型の文で始まったときだけ
-  // その人へ移す（2026-12-10 オーナー。名前だけ・話の途中の名前では移らない。ADR 028 改訂 3 の後の追記）。
-  const to = anchor.date === state.date ? voiceSwitchTo(clean) : null;
-  if (to) {
-    const from = state.phase;
-    if (to.login !== from) {
-      selectPhase(to.login);
-      announceSwitch(to.login, from);
-    }
-    if (to.rest) routeVoice(to.login, to.rest);
+  // 番は人が「次へ」・↓ キー・左のバーで動かす。声では文が決まった型（「<呼び名>です」「<呼び名>が話します」
+  // 「<呼び名>さんお願いします」「次、<呼び名>。」「以上です」など、voiceCue）で始まったときだけ移す
+  // （2026-12-10・12-11 オーナー。話の途中の名前では移らない。ADR 028 の追記）。合図より前の言葉は前の人へ入れる。
+  // 確定前の文字で切り替えた区切り（partialSwitch）は、同じ先へもう一度は移らない（「元に戻す」を押した後も）。
+  const hit =
+    useCue && anchor.date === state.date
+      ? voiceSwitchTo(clean, { final: true, anchor })
+      : null;
+  if (hit) {
+    const { to, cue } = hit;
+    if (cue.before) routeVoice(before, cue.before);
+    switchTo(to);
+    if (cue.rest) routeVoice(to, cue.rest);
     else refreshTranscript();
     return;
   }
   routeVoice(before, clean);
 }
-/** 声の切り替えの先。欠席の人には移らない。 */
-function voiceSwitchTo(text) {
-  const absent = absentSet();
-  const members = state.roster
+// 弱い合図（呼び名だけの文・「以上です」）は、声で移ってからこの間は見ない（「以上です。以上です」で 2 人進む、
+// 名前を言い直して行き来する、を防ぐ）。強い合図（「〇〇です」「〇〇が話します」「〇〇さんお願いします」）は待たない。
+const VOICE_SWITCH_QUIET_MS = 3000;
+/**
+ * 声の切り替えの先。欠席の人には移らない。今の話し手と同じ人・同じ区切りで移った先と同じ人では移らない
+ * （合図の言葉は外す）。advance（「以上です」）は今の番の次（欠席を飛ばす）。
+ * @returns {{to: string, cue: ReturnType<typeof voiceCue>} | null}
+ */
+function voiceSwitchTo(text, { final, anchor }) {
+  const cue = voiceCue(text, voiceMembers(), { final });
+  if (!cue) return null;
+  if (cue.weak && Date.now() - (voice.switchedAt || 0) < VOICE_SWITCH_QUIET_MS)
+    return null;
+  const to = cue.advance
+    ? stepPhase(phaseKeys(), state.phase, 1, absentSet())
+    : cue.login;
+  if (to === state.phase || to === anchor?.switched) {
+    // 進む先が無い「以上です」は、言葉をそのまま今の人に残す（合図として扱わない）。
+    if (cue.advance) return null;
+    // 今の人が名乗った・同じ区切りで同じ人をもう一度: 移らずに、合図の言葉だけ外す。
+    return { to: state.phase, cue };
+  }
+  return { to, cue };
+}
+/** 声で番を移す。今と同じなら何もしない。 */
+function switchTo(to) {
+  const from = state.phase;
+  if (to === from) return;
+  voice.switchedAt = Date.now();
+  selectPhase(to);
+  announceSwitch(to, from);
+}
+/**
+ * 名簿の人と、声で呼ばれうる名前（記録の callNames → 表示名・別名・既定の別名・login の読み）。発表の順。
+ * all: false（既定）なら欠席の人を除く（声で欠席の人へは移らない）。
+ */
+function voiceMembers({ all = false } = {}) {
+  const absent = all ? new Set() : absentSet();
+  return state.roster
     .filter((login) => !absent.has(login))
     .map((login) => ({
       login,
       names: [
-        ...(Array.isArray(state.people?.[login]?.callNames)
-          ? state.people[login].callNames
-          : []),
-        ...callNames({
-          name: memberName(login),
-          aliases: [
-            state.settings.members?.[login]?.aliases,
-            state.defaultAliases?.[login],
-          ]
-            .filter(Boolean)
-            .join("、"),
-          login,
-        }),
+        ...new Set([
+          ...(Array.isArray(state.people?.[login]?.callNames)
+            ? state.people[login].callNames
+            : []),
+          ...callNames({
+            name: memberName(login),
+            aliases: [
+              state.settings.members?.[login]?.aliases,
+              state.defaultAliases?.[login],
+            ]
+              .filter(Boolean)
+              .join("、"),
+            login,
+          }),
+        ]),
       ],
     }));
-  return spokenSwitch(text, members);
 }
 /** 声で切り替えたことを一目で分かるように、見出しと左の行を光らせ、「元に戻す」を 8 秒出す。 */
 function announceSwitch(to, from) {

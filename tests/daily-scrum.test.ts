@@ -21,7 +21,7 @@ import {
   isLaterLine,
   laterItems,
   mentioned,
-  spokenSwitch,
+  voiceCue,
 } from "../web/daily-phrases.js";
 
 class MemoryLedger implements Ledger {
@@ -1620,34 +1620,85 @@ test("チームモード: 呼び名とアイコンは学校のスクラムの記
     );
 });
 
-test("声の切り替え: 文が「<呼び名>が話します」「<呼び名>です」の型で始まったときだけ、その人と残りの言葉を返す", () => {
-  // 2026-12-10。呼び名は作り物。名前が出てくるだけ・文の途中では移らない（誤って移らないことを優先する）。
+test("声の切り替え: 文が決まった型で始まったときだけ、移る先と前後の言葉を返す（確定前は意味が変わりうる弱い型を待つ）", async () => {
+  const { afterSpoken } = await import("../web/daily-recognizer.js");
+  // 2026-12-10・12-11。呼び名は作り物。名前が文の途中に出てくるだけでは移らない（誤って移らないことを優先する）。
   const m = [
     { login: "alice", names: ["ありす", "アリス"] },
     { login: "bob", names: ["ボブ", "ぼぶ太"] },
+    { login: "ryu", names: ["りゅうじ"] },
   ];
-  const cases: [string, null | { login: string; rest: string }][] = [
+  const pick = (c: ReturnType<typeof voiceCue>) =>
+    c && {
+      to: c.advance ? "(next)" : c.login,
+      weak: c.weak,
+      before: c.before,
+      rest: c.rest,
+    };
+  type Want = null | { to: string; weak: boolean; before: string; rest: string };
+  const cue = (to: string, rest = "", before = "", weak = false): Want => ({
+    to,
+    weak,
+    before,
+    rest,
+  });
+  const cases: [string, boolean, Want][] = [
+    // 強い型（自己紹介）。
     [
       "アリスが話します。昨日は API を作りました",
-      { login: "alice", rest: "昨日は API を作りました" },
+      true,
+      cue("alice", "昨日は API を作りました"),
     ],
-    ["はい、ぼぶです。", { login: "bob", rest: "" }],
-    ["ボブです、昨日は発表の準備", { login: "bob", rest: "昨日は発表の準備" }],
+    ["はい、ぼぶです。", true, cue("bob")],
+    ["ボブです、昨日は発表の準備", true, cue("bob", "昨日は発表の準備")],
     [
       "ありがとうございました。次はボブさんが話します",
-      { login: "bob", rest: "" },
+      true,
+      cue("bob", "", "ありがとうございました。"),
     ],
-    ["ありすから発表します", { login: "alice", rest: "" }],
-    // 長い呼び名を先に見る。
-    ["ぼぶ太です", { login: "bob", rest: "" }],
-    ["担当はアリスです", null],
-    ["アリスさんに聞いてください", null],
-    ["ボブですが、それは違います", null],
-    ["アリス", null],
-    ["", null],
+    ["ありすから発表します", true, cue("alice")],
+    ["ぼぶ太です", true, cue("bob")], // 長い呼び名を先に見る
+    // 長音のゆれ・カタカナとひらがなは同じに見る。
+    ["リュージです", true, cue("ryu")],
+    ["りゅじが話します", true, cue("ryu")],
+    // 呼ぶ型。
+    ["じゃあ次、ボブさんお願いします", true, cue("bob")],
+    ["それでは次りゅうじさんどうぞ", false, cue("ryu")],
+    // 弱い型（呼び名だけの文・「以上です」）。
+    ["次、アリス。", false, cue("alice", "", "", true)],
+    ["アリス", true, cue("alice", "", "", true)],
+    [
+      "今日は以上。以上です。",
+      true,
+      cue("(next)", "", "今日は以上。以上です。", true),
+    ],
+    [
+      "以上です。ボブです、昨日は",
+      false,
+      cue("bob", "昨日は", "以上です。"),
+    ],
+    // 確定前は、続きで意味が変わりうる弱い型を待つ。
+    ["アリス", false, null],
+    ["以上です", false, null],
+    ["次はアリスと一緒に", false, null],
+    ["アリスが話し", false, null],
+    // 文の途中・問いかけ・文の一部の「です」では移らない。
+    ["担当はアリスです", true, null],
+    ["アリスさんに聞いてください", true, null],
+    ["ボブですが、それは違います", true, null],
+    ["アリスですか", false, null],
+    ["アリスですよね?", true, null],
+    ["アリス?", true, null],
+    ["3つ以上です", true, null],
+    ["", true, null],
   ];
-  for (const [text, want] of cases)
-    assert.deepEqual(spokenSwitch(text, m), want, text);
+  for (const [text, final, want] of cases)
+    assert.deepEqual(pick(voiceCue(text, m, { final })), want, text);
+  // 確定前の文字の切り分け: 合図の終わりまでの文字数（句読点・空白を除く）。
+  const said = "えー、はい、ボブです昨日は";
+  const { upto } = voiceCue(said, m, { final: false })!;
+  assert.equal(upto, 8);
+  assert.equal(afterSpoken(said, upto), "昨日は");
   // 2 文字未満の呼び名は使わない。
-  assert.equal(spokenSwitch("Aです", [{ login: "a", names: ["A"] }]), null);
+  assert.equal(voiceCue("Aです", [{ login: "a", names: ["A"] }]), null);
 });
