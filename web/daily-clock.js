@@ -97,7 +97,8 @@ function paint() {
   const running = !!timer;
   markRail();
   toggle.setAttribute("aria-pressed", String(running));
-  toggle.textContent = running ? "時間を止める" : "時間を計る";
+  // 計っている間は「止める」1 つで、時間と音声入力をまとめて止める（2026-12-11 オーナー。始めるも止めるも 1 つ）。
+  toggle.textContent = running ? "止める" : "時間を計る";
   root.classList.toggle("running", running);
   // 始める前は大きい「始める」だけを見せ、ヘッダーの音声入力の切り替えは始めた後に小さく出す（daily.css）。
   document.body.toggleAttribute("data-started", running);
@@ -204,7 +205,12 @@ async function stop() {
   );
 }
 
-toggle.addEventListener("click", () => (timer ? void stop() : start()));
+// 止めるときは音声入力も止める（daily.js が daily-stop を受ける）。時間だけを止める操作は出さない。
+function stopAll() {
+  document.dispatchEvent(new CustomEvent("daily-stop"));
+  void stop();
+}
+toggle.addEventListener("click", () => (timer ? stopAll() : start()));
 // 大きい「始める」（2026-12-10）: 時間と音声入力をまとめて始める。音声は daily.js が同じ押下で始める。
 $("#daily-start").addEventListener("click", () => {
   // 時計が出れば始まったと分かるので、「計り始めました」の文は出さない（文言は最小限）。
@@ -229,7 +235,7 @@ document.addEventListener("keydown", (e) => {
   if (e.target?.closest?.("textarea,input,select,[contenteditable],dialog"))
     return;
   e.preventDefault();
-  if (timer) void stop();
+  if (timer) stopAll();
   else start();
 });
 // 人が変わったらすぐに数え直す（毎秒の更新を待たない）。描き直された行にも印を付け直す。

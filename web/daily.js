@@ -4755,6 +4755,10 @@ $("#voice-toggle").addEventListener("click", () =>
 $("#daily-start").addEventListener("click", () => {
   if (state.features.voice && !voice.active) startVoice();
 });
+// 止めるも 1 つ（2026-12-11 オーナー）: 左の「止める」（と D）で時間と一緒に音声入力も止める（daily-clock.js が送る）。
+document.addEventListener("daily-stop", () => {
+  if (voice.active) stopVoice();
+});
 $("#mic-source").addEventListener("change", (e) => {
   micPicked = e.target.value === "classroom" ? "classroom" : "local";
   try {
