@@ -40,6 +40,15 @@
   let tab = "now",
     genre = null;
   const extra = { history: null, historyRev: -1, work: null, workAt: 0 };
+  // まだ決めていないこと（題が「未決：」の開いた Task）と決めたこと（「決定：」の閉じた Task）の見分け。
+  // 読めなければ印を出さず、Task は元の順のまま（PBI の画面はそのまま使える）。
+  let dec = null;
+  void import("./decisions.js")
+    .then((m) => {
+      dec = m;
+      paint();
+    })
+    .catch(() => {});
 
   // ---- 記録の読み方 ----
   const columnOf = (t) => W()?.statusColumn?.(t.status) ?? null;
@@ -74,8 +83,12 @@
     const all = snap.lanes.filter(inSprint);
     const who = person();
     const tasksOf = new Map(all.map((l) => [l.id, []]));
+    // 見送りで閉じた「決定：」の Task も、決めたこととして Task の下に出す（数・残りには入れない）。
+    const decidedOf = new Map(all.map((l) => [l.id, []]));
     for (const t of snap.tasks || [])
-      if (tasksOf.has(t.lane) && !dropped(t)) tasksOf.get(t.lane).push(t);
+      if (!tasksOf.has(t.lane)) continue;
+      else if (!dropped(t)) tasksOf.get(t.lane).push(t);
+      else if (dec?.isDecision(t)) decidedOf.get(t.lane).push(t);
     const owns = (l) =>
       !who ||
       (l.assignees || []).some((a) => a.login === who) ||
@@ -111,6 +124,8 @@
         return {
           lane: l,
           tasks,
+          dropDecided: decidedOf.get(l.id),
+          undecided: dec ? dec.undecidedCount(tasks) : 0,
           total,
           left,
           done,
@@ -471,14 +486,18 @@
                 st = pbiState(p),
                 rate = p.tasks.length ? (p.done / p.tasks.length) * 100 : 0,
                 sp = m.points[p.lane.number];
-              const row = `<button type="button" class="vw-prow" data-pbi="${esc(id)}" aria-expanded="${open}" aria-controls="vw-tasks-${esc(id)}"><span class="vw-st ${st}" style="--p:${rate}%" aria-label="${st === "done" ? "済み" : st === "stuck" ? "返事待ち" : st === "doing" ? "作業中" : "これから"}"></span><span class="vw-ttl">${esc(subject(p.lane.title))}${p.waiting.length && !p.finished ? ' <span class="vw-pill w">返事待ち</span>' : ""}</span><span class="vw-track" aria-hidden="true"><i style="width:${rate}%"></i></span><span class="vw-cnt vw-num">${p.done}/${p.tasks.length}</span>${avatars(owners(p))}<span class="vw-sp vw-num">${typeof sp === "number" ? `${f1(sp)} SP` : ""}</span></button>`;
+              const row = `<button type="button" class="vw-prow" data-pbi="${esc(id)}" aria-expanded="${open}" aria-controls="vw-tasks-${esc(id)}"><span class="vw-st ${st}" style="--p:${rate}%" aria-label="${st === "done" ? "済み" : st === "stuck" ? "返事待ち" : st === "doing" ? "作業中" : "これから"}"></span><span class="vw-ttl">${esc(subject(p.lane.title))}${p.undecided ? ` <span class="vw-pill u">未決 ${p.undecided}</span>` : ""}${p.waiting.length && !p.finished ? ' <span class="vw-pill w">返事待ち</span>' : ""}</span><span class="vw-track" aria-hidden="true"><i style="width:${rate}%"></i></span><span class="vw-cnt vw-num">${p.done}/${p.tasks.length}</span>${avatars(owners(p))}<span class="vw-sp vw-num">${typeof sp === "number" ? `${f1(sp)} SP` : ""}</span></button>`;
+              const list = dec
+                ? dec.decisionOrder([...p.tasks, ...p.dropDecided])
+                : p.tasks;
               const tasks = open
                 ? `<div class="vw-tasks" id="vw-tasks-${esc(id)}">${
-                    p.tasks.length
-                      ? p.tasks
+                    list.length
+                      ? list
                           .map(
                             (t) =>
-                              `<div><span class="vw-st sm ${complete(t) ? "done" : columnOf(t) === "Wait" ? "stuck" : ""}"></span>${complete(t) ? `<s>${esc(t.title)}</s>` : esc(t.title)}${columnOf(t) === "Wait" && !complete(t) ? '<span class="vw-pill w">返事待ち</span>' : ""}<span class="vw-h vw-num">${typeof t.estimateHours === "number" ? f1(t.estimateHours) + "h" : ""}</span>${t.assignees?.length ? avatars(t.assignees) : ""}</div>`,
+                              // 決めたことは済みの丸にするが、打ち消し線は引かない（取り消しに見えないように）。
+                              `<div${dec?.isUndecided(t) ? ' class="vw-und"' : ""}><span class="vw-st sm ${complete(t) || dec?.isDecision(t) ? "done" : columnOf(t) === "Wait" ? "stuck" : ""}"></span>${complete(t) && !dec?.isDecision(t) ? `<s>${esc(t.title)}</s>` : esc(t.title)}${columnOf(t) === "Wait" && !complete(t) ? '<span class="vw-pill w">返事待ち</span>' : ""}<span class="vw-h vw-num">${typeof t.estimateHours === "number" ? f1(t.estimateHours) + "h" : ""}</span>${t.assignees?.length ? avatars(t.assignees) : ""}</div>`,
                           )
                           .join("")
                       : '<p class="vw-quiet">Task はまだありません</p>'
@@ -852,11 +871,19 @@
     const sprint = m?.sprint?.title || "";
     $("#view-sprint").textContent = sprint;
     const who = person();
+    // ハッカソンに絞っている間だけ、まだ決めていないことの合計をジャンルの絞り込みのすぐ後に出す。
+    const undecided =
+      genre === "ハッカソン" && m
+        ? m.pbis.reduce((a, p) => a + p.undecided, 0)
+        : 0;
     const filters =
       GENRES.map(
         ([n, k]) =>
           `<button type="button" class="vw-chip" data-genre="${k}" data-value="${esc(n)}" aria-pressed="${genre === n}"><span class="vw-dot"></span>${n}</button>`,
       ).join("") +
+      (undecided
+        ? `<span class="vw-pill u vw-undecided">未決 ${undecided}</span>`
+        : "") +
       (m?.people?.length
         ? '<span class="vw-sep" aria-hidden="true"></span>' +
           m.people
