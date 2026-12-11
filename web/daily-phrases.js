@@ -1,4 +1,5 @@
 // デイリースクラムの画面の、DOM に依らない決まり（ADR 028）。単体テストから直接読む。
+import { spokenLength } from "./daily-recognizer.js";
 
 // ローマ字の login から読みのカタカナを作る（「rion0918」→「リオン」、「mame77」→「マメ」）。
 // 音声認識へ渡す語彙（keyterms）に読みを足し、別名を登録していない人の名前も聞き取りやすくする。
@@ -337,65 +338,138 @@ export function mentioned(text, members) {
     .map((o) => o.login);
 }
 
-// 声で話し手を切り替える（2026-12-10 オーナー）。文字起こしの 1 文が「<呼び名>が話します」「<呼び名>です」など決まった
-// 型で始まったときだけ、その人の番へ移る。名前が出てくるだけでは移らない（「担当は〇〇です」「〇〇さんに聞いて」で
-// 誤って移らないよう、文の頭（前置きの「はい」「じゃあ」「次は」などの後）から始まる型だけを見る）。
-// 2026-12-03 に「次は〇〇」「じゃあ次」で移る形を消した（ADR 028 改訂 3）のは、話の途中の名前で移ったため。
+// 声で話し手を切り替える（2026-12-10 オーナー、2026-12-11 に広げた）。文字起こしの 1 文が決まった型で始まったときだけ
+// 移る。名前が文の途中に出てくるだけでは移らない（「担当は〇〇です」「〇〇さんに聞いて」）。
+// 型（文の頭の「はい」「じゃあ」「次は」などの後）:
+// - 強い型: 「<呼び名>が話します / から話します / が発表します」「<呼び名>です」（「です」の後が「か」「ね」「が」などなら移らない）
+// - 呼ぶ型: 「<呼び名>さんお願いします / どうぞ / の番」
+// - 弱い型: 呼び名だけの文（「次、りおん。」）・「以上です」「終わりです」だけの文（次の人へ進む）。続けて移るのを抑える（呼び出し側）。
+// 確定前の文字（interim）でも判定する。そのときは、続きで意味が変わりうる弱い型（呼び名だけ・「以上です」で句点が無い）を待つ。
 const SWITCH_LEAD =
-  /^(?:(?:はい|えー+|えっと|ええと|あー+|じゃあ|では|それでは|続いて|つづいて|次は|つぎは|次に|つぎに|最後は|最後に)[、,]?)*/;
-const SWITCH_TAIL =
-  /^(?:さん|くん|君|ちゃん)?(?:(?:が|から)(?:話します|話しします|はなします|発表します|はっぴょうします)|です(?=[、,]|$))/;
-const kanaFold = (s) =>
-  String(s || "")
-    .normalize("NFKC")
+  /^(?:(?:はい|えー+|えっと|ええと|あー+|それじゃあ|それでは|それじゃ|じゃあ|じゃ|では|続いて|つづいて|次は|つぎは|次に|つぎに|次|つぎ|最後は|最後に|さいごは|さいごに|ありがとうございました|ありがとうございます)[、,]?)*/;
+const HONORIFIC = /^(?:さん|くん|君|ちゃん)?/;
+const STRONG_TAIL =
+  /^(?:の方から|のほうから|が|から)?(?:話させていただきます|はなさせていただきます|発表させていただきます|話します|話しします|はなします|発表します|はっぴょうします)/;
+const CALL_TAIL =
+  /^[、,]?(?:お願いします|おねがいします|お願いいたします|どうぞ|の番です|の番|のばんです|のばん)/;
+const CALL_TAIL_DONE = /^[、,]?(?:お願い|おねがい)$/; // 文の終わりのときだけ
+// 「〇〇です」の後に続くと、自己紹介ではなく文の一部になる言葉（「ボブですが」「アリスですよね」）。
+const DESU_NOT = /^(?:か|ね|よ|が|けど|けれど|し|から|ので|って|と|な|わ)/;
+const ADVANCE =
+  /^(?:(?:以上|いじょう)(?:です|になります|となります|でした|で(?:す|終わりです|おわりです|終わります|おわります))?|終わりです|おわりです|終わります|おわります|おしまいです)(?:ありがとうございました|ありがとうございます)?$/;
+const END = /[。．.!?！？\n]+$/;
+
+// 1 文字ずつの折りたたみ（文字数を変えない。型の後ろの位置を元の文で数えるため）: カタカナ→ひらがな、英字は小文字。
+const foldChars = (s) =>
+  s
     .toLowerCase()
-    .replace(/\s+/g, "")
     .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+// 呼び名の照合の型。長音のゆれ（「りゅうじ」「りゅーじ」「リュージ」）を同じに見る。
+const nameFold = (n) =>
+  foldChars(String(n || "").normalize("NFKC").replace(/\s+/g, ""))
+    .replace(/ー/g, "")
+    .replace(/([ゅょ])う/g, "$1");
+function namePattern(folded) {
+  let re = "";
+  for (const c of folded) {
+    re += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    re += /[ゅょ]/.test(c) ? "[うー]?" : "ー?";
+  }
+  return new RegExp("^" + re);
+}
 
 /**
- * 確定した文字起こし 1 区切りから、切り替える先の人を探す。1 区切りに複数あれば後ろの方。
- * members: [{login, names: 呼ばれうる名前（2 文字以上）}]。見つからなければ null。
- * rest は、型の言葉を除いた残り（切り替えた先の人の発言として扱う）。
- * @returns {{login: string, rest: string} | null}
+ * 文字起こしから、話し手を切り替える合図を探す。1 区切りに複数あれば後ろの方。見つからなければ null。
+ * members: [{login, names: 呼ばれうる名前（2 文字以上）}]。final: 確定した文字か（false なら確定前で、意味が変わりうる型は待つ）。
+ * @returns {{login: string|null, advance: boolean, weak: boolean, before: string, rest: string, upto: number} | null}
+ *   login: 移る先（advance のときは null。呼び出し側が次の人を決める）。weak: 弱い型（続けて移るのを抑える対象）。
+ *   before: 合図より前の言葉（前の人の発言）。rest: 合図より後ろの言葉（移った先の人の発言）。
+ *   upto: 合図の終わりまでの、句読点・空白を除いた文字数（確定前の文字の切り分けに使う）。
  */
-export function spokenSwitch(text, members) {
+export function voiceCue(text, members, { final = true } = {}) {
   const names = [];
   for (const m of members || [])
     for (const n of m.names || []) {
-      const f = kanaFold(n);
-      if ([...f].length >= 2) names.push({ login: m.login, name: f });
+      const f = nameFold(n);
+      if ([...f].length >= 2)
+        names.push({ login: m.login, len: f.length, re: namePattern(f) });
     }
   // 長い名前を先に見る（「まめこ」を「まめ」と取り違えない）。
-  names.sort((a, b) => b.name.length - a.name.length);
+  names.sort((a, b) => b.len - a.len);
   const sentences = String(text || "")
     .normalize("NFKC")
     .split(/(?<=[。．.!?！？\n])/);
   let found = null;
+  let spokenBefore = 0;
   sentences.forEach((raw, i) => {
-    const s = kanaFold(raw).replace(/^[、,。\s]+/, "");
-    const body = s.replace(SWITCH_LEAD, "");
-    for (const { login, name } of names) {
-      if (!body.startsWith(name)) continue;
-      const tail = SWITCH_TAIL.exec(
-        body.slice(name.length).replace(/[。．.!?！？]+$/, ""),
-      );
+    const rawN = raw.replace(/\s+/g, "").replace(/^[、,。]+/, "");
+    const here = spokenBefore;
+    spokenBefore += spokenLength(raw);
+    const s = foldChars(rawN);
+    const endMark = (END.exec(s) || [""])[0];
+    // 句点で終わっているか、確定した文字の最後の文（無音で区切られた）なら、文が終わっている。
+    const closed = !!endMark || (final && i === sentences.length - 1);
+    const question = /[?？]/.test(endMark);
+    const lead = SWITCH_LEAD.exec(s)[0];
+    const body = s.slice(lead.length);
+    const later = sentences.slice(i + 1).join("");
+    const core = body.slice(0, body.length - endMark.length);
+    if (closed && !question && ADVANCE.test(core.replace(/[、,]+$/, ""))) {
+      found = {
+        login: null,
+        advance: true,
+        weak: true,
+        before: sentences.slice(0, i + 1).join("").trim(),
+        rest: later.replace(/^[、,。\s]+/, "").trim(),
+        upto: spokenBefore,
+      };
+      return;
+    }
+    for (const { login, re } of names) {
+      const m = re.exec(body);
+      if (!m) continue;
+      const afterName = body.slice(m[0].length);
+      const hon = HONORIFIC.exec(afterName)[0];
+      const after = afterName.slice(hon.length);
+      const tail = matchTail(after, endMark, closed, question);
       if (!tail) continue;
-      // 型より後ろ（同じ文の続きと、後ろの文）を残りにする。NFKC と仮名・英字の折りたたみは 1 文字ずつなので、
-      // 空白と頭の句読点を除いた元の文で同じ文字数を落とせば、型の後ろの位置になる。
-      const cut = raw
-        .normalize("NFKC")
-        .replace(/\s+/g, "")
-        .replace(/^[、,。]+/, "")
-        .slice(s.length - body.length + name.length + tail[0].length);
+      const used = lead.length + m[0].length + hon.length + tail.len;
+      const cut = rawN.slice(used);
       found = {
         login,
-        rest: [cut, ...sentences.slice(i + 1)]
-          .join("")
-          .replace(/^[、,。\s]+/, "")
-          .trim(),
+        advance: false,
+        weak: tail.weak,
+        before: sentences.slice(0, i).join("").trim(),
+        rest: (cut + later).replace(/^[、,。\s]+/, "").trim(),
+        upto: here + spokenLength(rawN.slice(0, used)),
       };
       break;
     }
   });
   return found;
 }
+// 呼び名の後ろが型に合うか。合えば {len: 型の文字数, weak}。
+function matchTail(after, endMark, closed, question) {
+  const strong = STRONG_TAIL.exec(after);
+  if (strong) return { len: strong[0].length, weak: false };
+  const call = CALL_TAIL.exec(after);
+  if (call) return { len: call[0].length, weak: false };
+  const core = after.slice(0, after.length - endMark.length);
+  if (closed && !question && CALL_TAIL_DONE.test(core))
+    return { len: core.length, weak: false };
+  if (core.startsWith("です")) {
+    const next = core.slice(2);
+    if (question) return null;
+    // 確定前でも「〇〇です」で止まっていれば移る（自己紹介は名前を言って間を置くことが多く、確定を待つと遅い。
+    // 続きが「か」「ね」になったら、その時はもう移っている。誤りは「元に戻す」で戻す）。
+    if (!next) return { len: 2, weak: false };
+    if (/^[、,]/.test(next) || !DESU_NOT.test(next))
+      return { len: 2, weak: false };
+    return null;
+  }
+  // 呼び名だけの文（「次、りおん。」「いくやさん」）。文が終わっているときだけ。
+  if (closed && !question && !core.replace(/[、,]+$/, ""))
+    return { len: core.length, weak: true };
+  return null;
+}
+

@@ -1355,7 +1355,7 @@ test("開いたままの画面に新しい版が出たら「読み込み直す�
   await expect(page.locator("#update-note")).toBeHidden();
 });
 
-test("音声: 話している途中で次の人へ移ったら、押した時点までを前の人に、続きを移った先の人の字幕と欄に入れる。番は決まった型の文でだけ声で動く", async ({
+test("音声: 話している途中で次の人へ移ったら、押した時点までを前の人に、続きを移った先の人の字幕と欄に入れる。番は決まった型の文でだけ声で動き、確定前の文字でも移る", async ({
   page,
 }) => {
   await fakeVoice(page);
@@ -1392,35 +1392,67 @@ test("音声: 話している途中で次の人へ移ったら、押した時点
   expect(
     aiCalls.findLast((c) => c.mode === "tidy" && c.name === "bob")!.transcript,
   ).toBe("昨日は企画書を直しました。");
-  // 番は人が動かす。音声の「じゃあ次」「次は〇〇」では動かさない（オーナーの判断、ADR 028 改訂 3）。
-  await say("committed_transcript", "はい。じゃあ次。");
-  await say("committed_transcript", "で、次は、carol。carolさんお願いします");
-  await expect(page.locator(".caption-text")).toContainText(
-    "carolさんお願いします",
+  // 記録の呼び名（bot が書く callNames）も音声認識の語彙に渡す（照らす呼び名と語彙をそろえる。2026-12-11）。
+  const url = await page.evaluate(
+    () => (window as unknown as Record<string, { url: string }>).__socket.url,
   );
-  await expect(page.locator("#stage-title")).toHaveText("bob");
-  // 名前が出てくるだけ・文の途中の「〇〇です」では移らない。
+  expect(new URL(url).searchParams.getAll("keyterms")).toContain("キャロ");
+  // 「じゃあ次」だけ・名前が文の途中に出てくるだけでは移らない（ADR 028 改訂 3 の誤り）。
+  await say("committed_transcript", "はい。じゃあ次。");
   await say("committed_transcript", "担当はキャロです。");
+  await expect(page.locator(".caption-text")).toContainText(
+    "担当はキャロです。",
+  );
   await expect(page.locator("#stage-title")).toHaveText("bob");
 
-  // 文が「<呼び名>が話します」「<呼び名>です」の型で始まったときだけ、その人の番へ移る（2026-12-10）。呼び名は
-  // 学校のスクラムの記録（bot が書く）から届く。型の後ろの言葉は移った先の人の字幕へ入れ、「元に戻す」で戻せる。
-  await say(
-    "committed_transcript",
-    "はい、キャロです。昨日は資料を直しました。",
-  );
+  // 「以上です」だけの文で次の人へ進む。続けての「以上です」では進まない（弱い合図は移った直後に見ない）。
+  await say("committed_transcript", "資料は直しました。以上です。");
   await expect(page.locator("#stage-title")).toHaveText("carol");
   await expect(page.locator("#toast")).toContainText("carol の番");
-  await expect(page.locator(".caption-text")).toContainText(
-    "昨日は資料を直しました。",
-  );
-  await expect(page.locator(".caption-text")).not.toContainText("キャロです");
+  await say("committed_transcript", "以上です。");
+  await expect(page.locator(".caption-text")).toContainText("以上です。");
+  await expect(page.locator("#stage-title")).toHaveText("carol");
   await page
     .locator("#toast")
     .getByRole("button", { name: "元に戻す" })
     .click();
   await expect(page.locator("#stage-title")).toHaveText("bob");
-  await say("committed_transcript", "キャロが話します");
+
+  // 「<呼び名>です」は確定を待たずに、確定前の文字で移る。合図の後ろの言葉は移った先の字幕に出し、
+  // 同じ区切りの確定ではもう一度移らない・合図の言葉を字幕に残さない。
+  await say("partial_transcript", "はい、キャロです");
+  await expect(page.locator("#stage-title")).toHaveText("carol");
+  await expect(page.locator("#toast")).toContainText("carol の番");
+  await say("partial_transcript", "はい、キャロです 昨日は資料");
+  await expect(page.locator(".caption-text .partial")).toHaveText("昨日は資料");
+  // 確定の前に「元に戻す」を押したら、同じ区切りの確定では移り直さない。戻すのは手で番を動かしたのと同じで、
+  // 押すまでの言葉は移った先の人、続きは戻した先の人に入る。
+  await page
+    .locator("#toast")
+    .getByRole("button", { name: "元に戻す" })
+    .click();
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  await say(
+    "committed_transcript",
+    "はい、キャロです。昨日は資料を直しました。",
+  );
+  await expect(page.locator(".caption-text")).toContainText("を直しました。");
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  await page.locator('#phases [data-phase="carol"]').click();
+  await expect(page.locator(".caption-text")).toContainText("昨日は資料");
+  await expect(page.locator(".caption-text")).not.toContainText("キャロです");
+  await page.locator('#phases [data-phase="bob"]').click();
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  // そのまま確定が届いても二度は移らず、合図の言葉は字幕に残さない。
+  await say("partial_transcript", "キャロです");
+  await expect(page.locator("#stage-title")).toHaveText("carol");
+  await say("committed_transcript", "キャロです。資料を見ました。");
+  await expect(page.locator(".caption-text")).toContainText("資料を見ました。");
+  await expect(page.locator(".caption-text")).not.toContainText("キャロです");
+  await page.locator('#phases [data-phase="bob"]').click();
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  // 進行役が呼ぶ型でも移る。
+  await say("committed_transcript", "じゃあ次、キャロさんお願いします");
   await expect(page.locator("#stage-title")).toHaveText("carol");
   // 「次へ」と戻るは今までどおり手で使える。
   await page.keyboard.press("k");
