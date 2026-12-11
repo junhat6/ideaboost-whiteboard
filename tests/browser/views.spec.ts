@@ -135,6 +135,65 @@ test("PBI は行を押すと Task が開き、予定は記録の節目と帯を�
   expect(f.posts()).toBe(0);
 });
 
+// まだ決めていないことを PBI を開かずに見せる（2026-12-11 オーナーの困りごと）。守る契約:
+// - 題が「未決：」で始まる開いた Task の数を PBI の行に「未決 N」で出す。0 なら出さない。
+// - 印（行）を押すと、未決が上・ふつうが中・「決定：」の閉じた Task が下。見送りで閉じた決定も消さない。
+// - ハッカソンに絞ったときだけ、未決の合計を絞り込みのそばに出す。読むだけで何も書かない。
+test("PBI の行に未決の数を出し、開くと未決が上・決定が下、ハッカソンの合計も出す", async ({
+  page,
+}) => {
+  const f = await setup(page);
+  const board = f.board as any;
+  board.lanes.forEach(
+    (l: { genre?: string }, i: number) =>
+      (l.genre = i < 2 ? "ハッカソン" : "アプリ"),
+  );
+  const task = (id: string) => board.tasks.find((t: any) => t.id === id);
+  Object.assign(task("t0-3-0"), {
+    title: "決定：発表は三分にする",
+    state: "CLOSED",
+    stateReason: "COMPLETED",
+  });
+  Object.assign(task("t0-1-1"), {
+    title: "決定：見送りで閉じた決めごと",
+    state: "CLOSED",
+    stateReason: "NOT_PLANNED",
+  });
+  task("t0-0-3").title = "未決：審査で見る点｜検証｜1/10 まで";
+  task("t0-2-0").title = "未決：会場の広さ";
+  Object.assign(task("t0-0-4"), { title: "未決：もう決めた", state: "CLOSED" });
+  task("t1-0-0").title = "未決：作品の名前";
+  task("t2-0-0").title = "未決：アプリの色";
+  await page.goto("/");
+  await page.getByRole("tab", { name: "PBI" }).click();
+  const rows = page.locator("#view-screen [data-pbi]");
+  const marks = page.locator("#view-screen .vw-prow .vw-pill.u");
+  await expect(marks).toHaveText(["未決 2", "未決 1", "未決 1"]);
+  await expect(rows.nth(0).locator(".vw-pill.u")).toHaveText("未決 2");
+  await expect(rows.nth(3).locator(".vw-pill.u")).toHaveCount(0);
+
+  await rows.nth(0).locator(".vw-pill.u").click();
+  await expect(rows.nth(0)).toHaveAttribute("aria-expanded", "true");
+  const lines = page.locator("#view-screen .vw-tasks > div");
+  await expect(lines.nth(0)).toContainText("未決：審査で見る点");
+  await expect(lines.nth(1)).toContainText("未決：会場の広さ");
+  await expect(lines.nth(2)).not.toContainText("未決：");
+  const n = await lines.count();
+  await expect(lines.nth(n - 2)).toContainText("決定：発表は三分にする");
+  await expect(lines.nth(n - 1)).toContainText("決定：見送りで閉じた決めごと");
+  await expect(lines.nth(n - 1).locator("s")).toHaveCount(0);
+  await expect(lines.filter({ hasText: "未決：もう決めた" })).toHaveCount(1);
+
+  const total = page.locator("#view-filters .vw-undecided");
+  await expect(total).toHaveCount(0);
+  await page.getByRole("button", { name: "ハッカソン" }).click();
+  await expect(total).toHaveText("未決 3");
+  await expect(marks).toHaveCount(2);
+  await page.getByRole("button", { name: "アプリ" }).click();
+  await expect(total).toHaveCount(0);
+  expect(f.posts()).toBe(0);
+});
+
 // - グラフは記録の流れ（/api/scrum/flow の各日の終わり）から実際・理想・見込みの線を学校日の軸に引き、
 //   途中で足した・外した Task を並べる。ベロシティは終わった Sprint と今の予定 SP。
 // - ひとは担当ごとの残りと関わっている PBI（人どうしの順位は出さない）。
