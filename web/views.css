@@ -514,6 +514,16 @@ body.has-view-bar:not([data-view="flow"])
   font-size: 14px;
   color: var(--ink);
 }
+/* 狭い幅では帯と SP をたたみ、題（と未決・返事待ちの札）を潰さない。 */
+@media (max-width: 700px) {
+  .vw-prow {
+    grid-template-columns: 18px minmax(0, 1fr) auto auto;
+  }
+  .vw-prow .vw-track,
+  .vw-prow .vw-sp {
+    display: none;
+  }
+}
 .vw-prow:hover {
   background: var(--surface);
   border-color: var(--input-border);
@@ -576,6 +586,18 @@ body.has-view-bar:not([data-view="flow"])
 .vw-pill.g {
   background: var(--vw-good-soft);
   color: var(--vw-good);
+}
+/* 未決: 返事待ち（橙の面）と同じ注意の色で、面を塗らず輪郭だけにして騒がしくしない。 */
+.vw-pill.u {
+  color: var(--vw-warn);
+  box-shadow: inset 0 0 0 1px var(--vw-warn);
+}
+.vw-undecided {
+  flex: none;
+  align-self: center;
+  margin: 0 2px 0 4px;
+  font-size: 12px;
+  line-height: 20px;
 }
 .vw-pill.b {
   background: var(--soft);

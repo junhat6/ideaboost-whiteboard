@@ -25,6 +25,7 @@ const assets = [
   "issue-ref.js",
   "daily-timer.js",
   "goal-checks.js",
+  "decisions.js",
   "styles.css",
   "editor-bundle.js",
   "diagram-worker.js",
