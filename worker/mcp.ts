@@ -1759,7 +1759,7 @@ function server(env: McpEnv) {
         "task（pbi に親の PBI の id か ref。title・status・estimate・assignees）・close（reason は completed か not_planned）・reopen・" +
         "order（sprint と pbis の並び）・baseline（Sprint の最初の重みを残す）・" +
         "plan（予定の画面の節目か帯。ref・lane・title と、節目は date、帯は start と end。同じ ref は上書き）・unplan（ref の予定を消す）・" +
-        "member（login のメンバーの callNames（デイリーで「<呼び名>が話します」と言って話し手を切り替える呼び名の配列）と discord（Discord のユーザー ID、アイコンの同期に使う）。書かなかった項目は残す）・unmember（login のメンバーとアイコンを消す）。status は " +
+        "member（login のメンバーの callNames（デイリーで「<呼び名>です」「<呼び名>が話します」と言って話し手を切り替える呼び名の配列。音声認識の語彙にも渡る）と discord（Discord のユーザー ID、アイコンの同期に使う）。書かなかった項目は残す）・unmember（login のメンバーとアイコンを消す）。status は " +
         SCRUM_STATUSES.join("・") +
         "。genre は " +
         SCRUM_GENRES.join("・") +

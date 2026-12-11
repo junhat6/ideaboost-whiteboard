@@ -16,7 +16,7 @@
 - ジャンル: PBI に `"genre":"ハッカソン"`（`ハッカソン・アプリ・発信・その他`、外すときは `null`）。画面の絞り込みと予定の段に使う。
 - 予定（画面の「予定」の節目と帯）: 節目は `{"op":"plan","ref":"hack-deadline","lane":"ハッカソン","title":"申込締切","date":"2027-01-10"}`、帯は `{"op":"plan","ref":"hack-dev","lane":"ハッカソン","title":"開発","start":"2027-01-16","end":"2027-01-22"}`。`lane` は `スプリント・ハッカソン・アプリ・発信・その他`。同じ `ref` は上書き、消すのは `{"op":"unplan","ref":"hack-dev"}`。読むと `plan` に並ぶ（Sprint で絞っても全部）。
 - 並べ替え: `{"op":"order","sprint":15,"pbis":["pbi-b","pbi-a"]}`。スプリント最初の重みを残す: `{"op":"baseline","sprint":15}`（Sprint の初日に 1 回）。
-- メンバー（2026-12-10）: `{"op":"member","login":"<GitHub の login>","callNames":["<呼び名>","<別の呼び方>"],"discord":"<Discord のユーザー ID>"}`。書かなかった項目は残る。`callNames` はデイリーで「<呼び名>が話します」「<呼び名>です」と言ったときに話し手を切り替える呼び名（空白・読点なしの 20 字まで、8 個まで）。`discord` はアイコンの同期に使う。消すのは `{"op":"unmember","login":"…"}`（アイコンも消える）。値は記録（DO）にだけ置き、リポジトリに書かない。読むと `members` に並ぶ。
+- メンバー（2026-12-10）: `{"op":"member","login":"<GitHub の login>","callNames":["<呼び名>","<別の呼び方>"],"discord":"<Discord のユーザー ID>"}`。書かなかった項目は残る。`callNames` はデイリーで「<呼び名>です」「<呼び名>が話します」「<呼び名>さんお願いします」などと言ったときに話し手を切り替える呼び名（空白・読点なしの 20 字まで、8 個まで）。音声認識の語彙にも渡るので、認識が書きがちな書き方（漢字・ひらがな・カタカナ）をそれぞれ入れておくと当たりやすい（長音のゆれとひらがな・カタカナの違いは同じに見る）。`discord` はアイコンの同期に使う。消すのは `{"op":"unmember","login":"…"}`（アイコンも消える）。値は記録（DO）にだけ置き、リポジトリに書かない。読むと `members` に並ぶ。
 - アイコン: mini の `scripts/discord-avatars.mjs` が 1 日 1 回、Discord の ID のある人のアイコンを Discord から取り、`PUT /bot/scrum/avatar/<login>` に `{"images":{"96":"<base64 の WebP>","192":"…"}}` で控える（同じ絵なら書かない。外すのは `DELETE`）。画面は `/api/daily/avatar/<login>/<96|192>?v=<印>` から読み、Discord の CDN は読まない。
 - 履歴とバーンダウン: `GET /bot/scrum/history?since=<seq>`、`GET /bot/scrum/flow?sprint=15`（日ごとの残り・途中で増えた / 抜けた Task）、`GET /bot/scrum/baseline?sprint=15`。
 - 失敗は `{"ok":false,"error":"…","index":<何番目の op か>}`。`result_unknown` のときは自動で送り直さず、GET で確かめてから同じ `requestId` で送るか決める。
@@ -51,6 +51,7 @@ Status は `未整理・壁打ち中・着手可能・作業中・レビュー�
 置き場所を mini の launchd にしたのは、Discord のトークン（dundun）が mini にだけあり、Worker の cron にすると同じトークンを Worker の secret へ写す（鍵が増える）ため。作業ボードへの書き込みは既存の `SCRUM_BOT_SECRET` を使う。
 
 - スクリプト: `scripts/discord-avatars.mjs`（依存なし）。launchd から読む写しを `~/ideaboost-discord-avatars/discord-avatars.mjs` に置き、鍵を取り出して動かす `run.sh` を同じ場所に置く（worktree を片付けても止まらないように）。スクリプトを直したら写し直す。
-- 定期実行: `~/Library/LaunchAgents/com.junhat6.ideaboost-discord-avatars.plist`（毎日 6:10 JST）。中で `OP_SERVICE_ACCOUNT_TOKEN` をキーチェーンから、`SCRUM_BOT_SECRET` を `op read` で取り、`IDEABOOST_BOT_URL`（上の旧ホスト）を付けて動かす。ログは件数だけ（`~/Library/Logs/ideaboost-discord-avatars.log`）。
+- 定期実行: `~/Library/LaunchAgents/com.junhat6.ideaboost-discord-avatars.plist`（毎日 6:10 JST）。`run.sh` が `SCRUM_BOT_SECRET` をキーチェーン（`ideaboost-scrum-bot-secret`）から読み、`IDEABOOST_BOT_URL`（上の旧ホスト）を付けて動かす。launchd の中では `op read` が返らなかった（2026-12-10）ので、管理簿の中継と同じくキーチェーンに置いた。正本は 1Password の Automation「ideaboost SCRUM_BOT_SECRET」で、変えたらキーチェーンへ入れ直す。ログは件数だけ（`~/Library/Logs/ideaboost-discord-avatars.log`）。
 - 手で動かす: `launchctl kickstart -k gui/$(id -u)/com.junhat6.ideaboost-discord-avatars`。
+- Discord の CDN は `size=192` を 400 で断る（2 の累乗などしか受けない）。192px の枠には CDN の 256px を入れる（2026-12-10、初回の同期が 6 人とも `cdn 400` で落ちた）。
 - 対象は `member` に `discord` を入れた人だけ。入れたその日のうちに見たいときは手で動かす。
