@@ -3485,11 +3485,11 @@ function partialSwitch() {
   if (cue.before) onCommitted(cue.before, a, { cue: false });
   voice.anchor = {
     date: a.date,
-    phase: to,
+    phase: to ?? a.phase,
     skip: a.skip + cue.upto,
-    switched: to,
+    switched: to ?? a.switched,
   };
-  switchTo(to);
+  if (to) switchTo(to);
 }
 function heardCommitted(text) {
   if ((text || "").trim()) heardPulse();
@@ -3721,8 +3721,8 @@ function onCommitted(
   if (hit) {
     const { to, cue } = hit;
     if (cue.before) routeVoice(before, cue.before);
-    switchTo(to);
-    if (cue.rest) routeVoice(to, cue.rest);
+    if (to) switchTo(to);
+    if (cue.rest) routeVoice(to ?? before, cue.rest);
     else refreshTranscript();
     return;
   }
@@ -3733,8 +3733,8 @@ function onCommitted(
 const VOICE_SWITCH_QUIET_MS = 3000;
 /**
  * 声の切り替えの先。欠席の人には移らない。今の話し手と同じ人・同じ区切りで移った先と同じ人では移らない
- * （合図の言葉は外す）。advance（「以上です」）は今の番の次（欠席を飛ばす）。
- * @returns {{to: string, cue: ReturnType<typeof voiceCue>} | null}
+ * （to は null。合図の言葉は外し、言葉は区切りの話し手に入れる）。advance（「以上です」）は今の番の次（欠席を飛ばす）。
+ * @returns {{to: string | null, cue: ReturnType<typeof voiceCue>} | null}
  */
 function voiceSwitchTo(text, { final, anchor }) {
   const cue = voiceCue(text, voiceMembers(), { final });
@@ -3748,7 +3748,7 @@ function voiceSwitchTo(text, { final, anchor }) {
     // 進む先が無い「以上です」は、言葉をそのまま今の人に残す（合図として扱わない）。
     if (cue.advance) return null;
     // 今の人が名乗った・同じ区切りで同じ人をもう一度: 移らずに、合図の言葉だけ外す。
-    return { to: state.phase, cue };
+    return { to: null, cue };
   }
   return { to, cue };
 }

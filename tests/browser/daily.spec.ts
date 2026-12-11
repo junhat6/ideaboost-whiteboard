@@ -1425,18 +1425,31 @@ test("音声: 話している途中で次の人へ移ったら、押した時点
   await expect(page.locator("#toast")).toContainText("carol の番");
   await say("partial_transcript", "はい、キャロです 昨日は資料");
   await expect(page.locator(".caption-text .partial")).toHaveText("昨日は資料");
-  await say(
-    "committed_transcript",
-    "はい、キャロです。昨日は資料を直しました。",
-  );
-  await expect(page.locator(".caption-text")).toContainText(
-    "昨日は資料を直しました。",
-  );
-  await expect(page.locator(".caption-text")).not.toContainText("キャロです");
+  // 確定の前に「元に戻す」を押したら、同じ区切りの確定では移り直さない。戻すのは手で番を動かしたのと同じで、
+  // 押すまでの言葉は移った先の人、続きは戻した先の人に入る。
   await page
     .locator("#toast")
     .getByRole("button", { name: "元に戻す" })
     .click();
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  await say(
+    "committed_transcript",
+    "はい、キャロです。昨日は資料を直しました。",
+  );
+  await expect(page.locator(".caption-text")).toContainText("を直しました。");
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  await page.locator('#phases [data-phase="carol"]').click();
+  await expect(page.locator(".caption-text")).toContainText("昨日は資料");
+  await expect(page.locator(".caption-text")).not.toContainText("キャロです");
+  await page.locator('#phases [data-phase="bob"]').click();
+  await expect(page.locator("#stage-title")).toHaveText("bob");
+  // そのまま確定が届いても二度は移らず、合図の言葉は字幕に残さない。
+  await say("partial_transcript", "キャロです");
+  await expect(page.locator("#stage-title")).toHaveText("carol");
+  await say("committed_transcript", "キャロです。資料を見ました。");
+  await expect(page.locator(".caption-text")).toContainText("資料を見ました。");
+  await expect(page.locator(".caption-text")).not.toContainText("キャロです");
+  await page.locator('#phases [data-phase="bob"]').click();
   await expect(page.locator("#stage-title")).toHaveText("bob");
   // 進行役が呼ぶ型でも移る。
   await say("committed_transcript", "じゃあ次、キャロさんお願いします");
