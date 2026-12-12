@@ -358,3 +358,114 @@ export function formatFlow({ rows, fields }) {
     ),
   ].join("\n");
 }
+
+/*
+ * スプリント最初の重み（baseline）と、PBI ごとの重み（貢献の割合）。
+ *
+ * - 今のボードの baseline は「その時の PBI の SP と Task の見積」を写したもの（ADR 032）。人ごとの割合の器は今のボードに無い。
+ * - Laminar の baseline {sprint} は、送った時点の Laminar の値を写し、置き換えない。開始日の次の日以降は、送らなくても
+ *   最初の /bot/scrum の書き込みの前に自動で写る。だから同期は、項目を今のボードに合わせた後の最初の /bot/scrum の
+ *   書き込みに baseline を入れる（importDoc の ops）。その日のうちに同期が流れれば、今のボードと同じ日の値が写る。
+ */
+
+/** 今のボードに baseline があり、Laminar にまだ無い Sprint の baseline op。 */
+export function baselineOps(doc, lamBaselines) {
+  return doc.extras.baselines
+    .filter((b) => b && lamBaselines[b.sprint] == null)
+    .map((b) => ({ op: "baseline", sprint: b.sprint }));
+}
+
+/** Laminar の baseline を Sprint ごとに読む（無ければ null）。 */
+export async function readLaminarBaselines(api, sprints) {
+  const out = {};
+  for (const n of [...new Set(sprints)].sort((a, b) => a - b))
+    out[n] = await api.get(`/bot/scrum/baseline?sprint=${n}`);
+  return out;
+}
+
+const sum = (xs) => round(xs.reduce((a, b) => a + (b ?? 0), 0));
+/** baseline 1 つの数字（PBI の件数・SP、Task の件数・h、重みのある PBI）。 */
+function baselineSummary(pbis, tasks) {
+  return {
+    pbis: pbis.length,
+    points: sum(pbis.map((p) => p.points)),
+    tasks: tasks.length,
+    hours: sum(tasks.map((t) => t.estimate)),
+    weighted: pbis.filter((p) => p.weights?.length).length,
+  };
+}
+
+/**
+ * 今のボードと Laminar の baseline を Sprint ごとに照らす。今のボードの項目は extras.itemIds で ref に直し、
+ * ref ごとの SP・見積まで比べる。今のボードに無く Laminar だけにある（自動で写った）ものは数えるだけで、失敗にしない。
+ */
+export function baselineCheck(doc, lamBaselines) {
+  const keyOf = (id, ref) => doc.extras.itemIds[String(id)] ?? ref;
+  const board = new Map(doc.extras.baselines.map((b) => [b.sprint, b]));
+  const sprints = [
+    ...new Set([
+      ...board.keys(),
+      ...Object.keys(lamBaselines)
+        .filter((n) => lamBaselines[n])
+        .map(Number),
+    ]),
+  ].sort((a, b) => a - b);
+  const rows = sprints.map((n) => {
+    const b = board.get(n);
+    const l = lamBaselines[n] ?? null;
+    const row = {
+      sprint: n,
+      board: b ? baselineSummary(b.pbis, b.tasks) : null,
+      laminar: l ? baselineSummary(l.pbis ?? [], l.tasks ?? []) : null,
+      boardDay: b ? day(b.at) : null,
+      laminarDay: l ? day(l.at < 1e12 ? l.at * 1000 : l.at) : null,
+      diff: 0,
+    };
+    if (!b) return { ...row, ok: true, laminarOnly: true };
+    if (!l) return { ...row, ok: false };
+    const want = new Map([
+      ...b.pbis.map((p) => [`p:${keyOf(p.id, p.ref)}`, p.points ?? null]),
+      ...b.tasks.map((t) => [`t:${keyOf(t.id, t.ref)}`, t.estimate ?? null]),
+    ]);
+    const got = new Map([
+      ...(l.pbis ?? []).map((p) => [`p:${p.ref}`, p.points ?? null]),
+      ...(l.tasks ?? []).map((t) => [`t:${t.ref}`, t.estimate ?? null]),
+    ]);
+    for (const k of new Set([...want.keys(), ...got.keys()]))
+      if (!want.has(k) || !got.has(k) || want.get(k) !== got.get(k)) row.diff++;
+    return { ...row, ok: row.diff === 0 };
+  });
+  return { rows, ok: rows.every((r) => r.ok) };
+}
+
+/** Laminar の PBI の重み: 付いている件数と、合計が 100（±0.01）でない件数。今のボードには重みの器が無い。 */
+export function weightsCheck(lam) {
+  const weighted = lam.pbis.filter((p) => p.weights?.length);
+  const off = weighted.filter(
+    (p) => Math.abs(p.weights.reduce((a, w) => a + w.share, 0) - 100) > 0.01,
+  );
+  return {
+    pbis: lam.pbis.length,
+    weighted: weighted.length,
+    notHundred: off.length,
+    ok: off.length === 0,
+  };
+}
+
+export function formatBaselines({ rows }, w) {
+  const s = (x) => (x ? `${x.pbis}/${x.points}/${x.tasks}/${x.hours}` : "—");
+  return [
+    "| Sprint | 今のボード（PBI/SP/Task/h） | Laminar（PBI/SP/Task/h） | 写した日（ボード → Laminar） | 値の違う項目 | 一致 |",
+    "|---|---|---|---|---|---|",
+    ...rows.map(
+      (r) =>
+        `| ${r.sprint} | ${s(r.board)} | ${s(r.laminar)} | ${r.boardDay ?? "—"} → ${r.laminarDay ?? "—"} | ${r.board && r.laminar ? r.diff : "—"} | ${r.laminarOnly ? "Laminar だけ（自動）" : r.ok ? "○" : "×"} |`,
+    ),
+    ...(rows.length ? [] : ["| （まだ無い） | — | — | — | — | ○ |"]),
+    "",
+    "| 重み（PBI ごとの割合） | 今のボード | Laminar |",
+    "|---|---|---|",
+    `| 重みのある PBI | 器なし | ${w.weighted} / ${w.pbis} |`,
+    `| 合計が 100 でない PBI | 器なし | ${w.notHundred} |`,
+  ].join("\n");
+}

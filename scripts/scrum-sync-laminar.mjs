@@ -10,6 +10,8 @@
  * 3. Laminar を読み直し、Sprint ごとの PBI の件数・SP・Task の件数・時間・完了と、項目ごとの値を照らす。
  * 4. ジャンルと並びを Laminar の /bot/scrum（pbi の genre・order の op）で書き、get_scrum と照らす（laminar-school.mjs）。
  * 5. 履歴（events）と予定（plan）は、Laminar に器があるときだけ送り、今の Sprint の日ごとの残り h を照らす。
+ * 6. スプリント最初の重み（baseline）: 今のボードにあって Laminar に無い Sprint は、2 の値を揃える書き込みと同じ回で
+ *    baseline の op を送る。Sprint ごとに今のボードと Laminar の写しを照らし、PBI ごとの重みの件数・合計が 100 でない件数を出す。
  *
  * 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として出すだけ。
  * 表は数字だけ（題・人の名前は出さない）。どこかで違えば終了コード 1。
@@ -43,6 +45,11 @@ import {
   compareFlow,
   formatFlow,
   boardFlow,
+  baselineOps,
+  readLaminarBaselines,
+  baselineCheck,
+  weightsCheck,
+  formatBaselines,
 } from "./laminar-school.mjs";
 
 const run = promisify(execFile);
@@ -114,7 +121,13 @@ async function main() {
     `\n2. Laminar へ取り込む${dryRun ? "（--dry-run: 書かない）" : ""}`,
   );
   const api = laminarFromEnv(env);
-  const { result } = await importDoc(doc, api, { dryRun });
+  // 今のボードに baseline のある Sprint のうち、Laminar にまだ写しが無いもの（Laminar の写しは置き換えない）。
+  const before = await readLaminarBaselines(
+    api,
+    doc.extras.baselines.map((b) => b.sprint),
+  );
+  const blOps = baselineOps(doc, before);
+  const { result } = await importDoc(doc, api, { dryRun, ops: blOps });
   if (dryRun) {
     const lam = await readLaminarScrum(api);
     const g = genreOrderPlan(doc, lam);
@@ -123,6 +136,9 @@ async function main() {
     );
     console.log("\n5. 履歴・予定");
     await pushExtras(api, doc, lam, { dryRun: true });
+    console.log(
+      `\n6. 最初の重み: 送る baseline ${blOps.length} 件${blOps.length ? `（Sprint ${blOps.map((o) => o.sprint).join("・")}）` : ""}`,
+    );
     return console.log("書いていません（--dry-run）。");
   }
 
@@ -191,12 +207,25 @@ async function main() {
     }
   }
 
-  if (!check.ok || !flowOk) {
+  console.log(
+    `\n6. スプリント最初の重み（今のボード → Laminar、送った baseline ${blOps.length} 件）`,
+  );
+  const after = await readLaminarBaselines(api, [
+    ...doc.extras.baselines.map((b) => b.sprint),
+    ...doc.sprints.map((s) => Number(s.externalRef.replace(/^sprint:/, ""))),
+  ]);
+  const bl = baselineCheck(doc, after);
+  const w = weightsCheck(lam);
+  console.log(formatBaselines(bl, w));
+
+  if (!check.ok || !flowOk || !bl.ok || !w.ok) {
     console.error(
       "照らし合わせが合いません:",
       [
         !check.ok && "ジャンル・並び",
         !flowOk && "日ごとの残り h・見送り h・見積なし",
+        !bl.ok && "スプリント最初の重み",
+        !w.ok && "重みの合計",
       ]
         .filter(Boolean)
         .join(" / "),

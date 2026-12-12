@@ -325,13 +325,16 @@ export function client({ base, workspace, accessId, accessSecret, pk }) {
           res.setEncoding("utf8");
           res.on("data", (c) => (text += c));
           res.on("end", () => {
+            // 本文が JSON の null（baseline がまだ無いなど）も正しい応答として返す。
             let json = null;
+            let parsed = false;
             try {
               json = JSON.parse(text);
+              parsed = true;
             } catch {
               /* HTML（Access のログイン・画面）など */
             }
-            if (res.statusCode >= 200 && res.statusCode < 300 && json !== null)
+            if (res.statusCode >= 200 && res.statusCode < 300 && parsed)
               return resolve(json);
             const err = new Error(
               `${method} ${url.pathname} が ${res.statusCode} で失敗しました: ${json?.error ? JSON.stringify(json.error).slice(0, 300) : "JSON ではない応答"}`,
@@ -454,10 +457,26 @@ export function laminarFromEnv(env = process.env) {
  * 書き出しを Laminar へ取り込み、読み直して照らし合わせる。dryRun なら読んで件数を返すだけ。
  * 返り値の result は reconcileLaminar の形（dryRun では null）。
  */
+/**
+ * 取り込みの最後に送る /bot/scrum の書き込み（ops の並び）。消す値を 200 件ずつ、最後の 1 つに extra を足す。
+ * extra（baseline）を値を揃える書き込みと同じ 1 回に置くと、Laminar の自動の写し（開始日の次の日から、
+ * 書き込みの前に写る）より先に、揃った値で写る（消す値が 200 件を超える日は、前の回で自動の写しが先に起こりうる）。
+ */
+export function botRequests(clears, extra = []) {
+  const out = [];
+  for (let i = 0; i < clears.length; i += 200)
+    out.push(clears.slice(i, i + 200));
+  if (!extra.length) return out;
+  if (out.length && out[out.length - 1].length + extra.length <= 200)
+    out[out.length - 1] = [...out[out.length - 1], ...extra];
+  else out.push(extra);
+  return out;
+}
+
 export async function importDoc(
   doc,
   api,
-  { dryRun = false, log = console.log } = {},
+  { dryRun = false, log = console.log, ops = [] } = {},
 ) {
   checkDoc(doc);
   let state = await readState(api);
@@ -588,10 +607,11 @@ export async function importDoc(
   state = await readState(api);
   await write("task");
   // 消す値は Laminar の /bot/scrum で（全部通るか何もしないか、200 件ずつ）。結果が分からなければ送り直さない。
-  for (let i = 0; i < clears.length; i += 200)
+  // ops（baseline など）は、値を今のボードに合わせ終えた最後の書き込みに足す。
+  for (const [i, batch] of botRequests(clears, ops).entries())
     await api.post("/bot/scrum", {
       requestId: `sync-clear-${Date.now()}-${i}`,
-      ops: clears.slice(i, i + 200),
+      ops: batch,
     });
 
   // 4. 読み直して照らし合わせ

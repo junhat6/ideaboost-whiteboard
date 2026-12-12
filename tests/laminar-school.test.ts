@@ -8,7 +8,11 @@ import {
   formatFlow,
   boardFlow,
   EXTRAS,
+  baselineOps,
+  baselineCheck,
+  weightsCheck,
 } from "../scripts/laminar-school.mjs";
+import { botRequests } from "../scripts/scrum-import-laminar.mjs";
 
 // Laminar の get_scrum のジャンル・並びを今のボードに合わせる契約と、履歴・予定は器があるときだけ送る契約、
 // 日ごとの残り h の照らし方。データは作り物。
@@ -263,4 +267,109 @@ test("日ごとの数字は日の終わりの点を JST の日付で照らし、
   assert.equal(off.ok, false);
   assert.match(formatFlow(off), /2 → 0/);
   assert.equal(compareFlow(board, [null, board[1], board[2]]).ok, false);
+});
+
+test("Sprint の初日に今のボードで取った baseline は、その日の同期で Laminar にも写り、2 回目は送らない", () => {
+  const jst = (t: string) => Date.parse(`${t}+09:00`);
+  // 今のボード: Sprint 15 の初日（12/15）の計画の後に baseline を取った。PBI 2・Task 2（見積なし 1）。
+  const board = {
+    extras: {
+      itemIds: {
+        "1": "ideaboost:1",
+        "2": "github:9",
+        "3": "ideaboost:3",
+        "4": "ideaboost:4",
+      },
+      baselines: [
+        {
+          sprint: 15,
+          at: jst("2026-12-15T12:00:00"),
+          pbis: [
+            { id: 1, ref: null, points: 5 },
+            { id: 2, ref: "github:9", points: 3 },
+          ],
+          tasks: [
+            { id: 3, ref: null, pbi: 1, estimate: 2 },
+            { id: 4, ref: null, pbi: 2, estimate: null },
+          ],
+        },
+      ],
+    },
+  };
+  // 作り物の Laminar: 取り込みで値は今のボードと揃っている。baseline の op を受けたら、その時の値で写す（置き換えない）。
+  const values = {
+    pbis: [
+      { ref: "ideaboost:1", points: 5, weights: [] },
+      { ref: "github:9", points: 3, weights: [] },
+    ],
+    tasks: [
+      { ref: "ideaboost:3", estimate: 2 },
+      { ref: "ideaboost:4", estimate: null },
+    ],
+  };
+  const laminar: Record<number, unknown> = {
+    14: { at: jst("2026-12-10T08:00:00"), pbis: [], tasks: [] },
+    15: null,
+  };
+  const syncAt = jst("2026-12-15T18:00:00");
+  const ops = baselineOps(board, laminar);
+  assert.deepEqual(ops, [{ op: "baseline", sprint: 15 }]);
+  // 値を消す書き込みがあれば同じ回に、無ければ baseline だけで 1 回送る。
+  const clear = { op: "task", ref: "ideaboost:4", estimate: null };
+  assert.deepEqual(botRequests([clear], ops), [[clear, ...ops]]);
+  assert.deepEqual(botRequests([], ops), [ops]);
+  assert.deepEqual(botRequests(Array(200).fill(clear), ops).length, 2);
+  for (const o of ops)
+    laminar[o.sprint] ??= { at: syncAt, ...structuredClone(values) };
+
+  const c = baselineCheck(board, laminar);
+  assert.equal(c.ok, true);
+  const r15 = c.rows.find((r: Row) => r.sprint === 15);
+  assert.equal(r15.boardDay, "2026-12-15");
+  assert.equal(r15.laminarDay, "2026-12-15");
+  assert.deepEqual(r15.laminar, {
+    pbis: 2,
+    points: 8,
+    tasks: 2,
+    hours: 2,
+    weighted: 0,
+  });
+  // 今のボードに無く Laminar が自動で写した Sprint は数えるだけ。
+  assert.equal(c.rows.find((r: Row) => r.sprint === 14).laminarOnly, true);
+  // 2 回目の同期は送らない（Laminar の写しは置き換えない）。
+  assert.deepEqual(baselineOps(board, laminar), []);
+
+  // 写しの値が違えば（写す前に見積が変わった）、項目の数で失敗にする。
+  const late = structuredClone(laminar);
+  (late[15] as { tasks: Row[] }).tasks[0].estimate = 3;
+  const bad = baselineCheck(board, late);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.rows.find((r: Row) => r.sprint === 15).diff, 1);
+  // Laminar にまだ写っていなければ失敗。
+  assert.equal(baselineCheck(board, { 15: null }).ok, false);
+});
+
+test("重みは付いている PBI と、合計が 100 でない PBI を数える", () => {
+  const w = weightsCheck({
+    pbis: [
+      {
+        ref: "a",
+        weights: [
+          { login: "alice-dev", share: 60 },
+          { login: "bob-dev", share: 40 },
+        ],
+      },
+      {
+        ref: "b",
+        weights: [
+          { login: "alice-dev", share: 33.33 },
+          { login: "bob-dev", share: 33.33 },
+          { login: "carol-dev", share: 33.34 },
+        ],
+      },
+      { ref: "c", weights: [{ login: "alice-dev", share: 90 }] },
+      { ref: "d", weights: [] },
+    ],
+  });
+  assert.deepEqual(w, { pbis: 4, weighted: 3, notHundred: 1, ok: false });
 });
