@@ -7,6 +7,7 @@
  *   server/scrum-writes.mjs が記録へ書く。GitHub の Issue へは読みも書きもしない（コメントなどの経路は閉じる）。
  * - 番号: 記録の項目ごとの短い番号（item.number）。GitHub から取り込んだもの（ref が github:<番号>）は元の Issue 番号、
  *   記録だけのものはその時点の最大の番号 + 1。古い記録（番号の列が無い頃）だけ SCRUM_NUMBER_BASE + id に戻る。
+ *   url はどれも null（GitHub の Issue へつながない。元の Issue は移したときに not planned で閉じた）。
  * - Sprint は GitHub の milestone と同じ形（題・期日・割り当ての期間）にし、今の Sprint の決め方とベロシティの数え方は
  *   GitHub の読み取りと同じ関数を使う。
  */
@@ -96,7 +97,6 @@ export function itemSprint(item, pbiSprint) {
 
 function issueOf(item, { sprints, tasksOf, hours, pbiSprint }) {
   const number = displayNumber(item);
-  const gh = githubNumber(item.ref);
   const sprint = itemSprint(item, pbiSprint);
   const milestone =
     sprint !== null && sprints.has(sprint)
@@ -111,7 +111,9 @@ function issueOf(item, { sprints, tasksOf, hours, pbiSprint }) {
     id: laneId(item.id),
     nodeId: laneId(item.id),
     number,
-    url: gh ? `https://github.com/${OWNER}/${REPO}/issues/${gh}` : null,
+    // 正本は記録なので、取り込んだ項目にも GitHub の Issue へのリンクを付けない。元の Issue は移したときに
+    // not planned で閉じてあり（2026-12-09）、リンク先で「見送り」に見えてしまう。番号は元の Issue 番号のまま。
+    url: null,
     title: item.title,
     body: item.body,
     author: null,
