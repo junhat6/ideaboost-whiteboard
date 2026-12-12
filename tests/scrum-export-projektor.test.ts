@@ -6,7 +6,7 @@ import {
   formatTable,
 } from "../scripts/scrum-export-projektor.mjs";
 
-// Projektor（fork）へ写す書き出しの契約: 対応（PBI→Story・Task→Task・SP・見積もり・担当・Status・ジャンル）と、
+// Laminar（Projektor の fork）へ写す書き出しの契約: 対応（PBI→Story・Task→Task・SP・見積もり・担当・Status・ジャンル）と、
 // 器の無いものを extras に残すこと、照らし合わせが数字の違いを見逃さないこと。データは作り物。
 type Item = Record<string, unknown>;
 const base = {

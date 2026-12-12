@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 作業ボードの学校のスクラムの記録（ADR 032、GET /bot/scrum）を、Projektor（TAJD/projektor）の fork へ写すための
- * JSON に直して出す（docs/SCRUM-BOT.md の「Projektor への書き出し」）。読むだけで、作業ボードにも Projektor にも何も書かない。
+ * 作業ボードの学校のスクラムの記録（ADR 032、GET /bot/scrum）を、Laminar（TAJD/projektor の fork）へ写すための
+ * JSON に直して出す（docs/SCRUM-BOT.md の「Laminar（Projektor の fork）への書き出し」）。読むだけで、作業ボードにも Laminar にも何も書かない。
  *
  *   SCRUM_BOT_SECRET="$(op read 'op://Automation/ideaboost SCRUM_BOT_SECRET/credential')" \
  *     node scripts/scrum-export-projektor.mjs --out "$(mktemp -d)/scrum-projektor.json"
@@ -16,7 +16,7 @@
  * 形は TAJD/projektor の apps/api/src/schemas（sprints.ts の CreateSprintSchema・MoveIssuesToSprintSchema、
  * issues.ts の CreateIssuesSchema、task-statuses.ts・custom-fields.ts）と MCP の create_issues・move_issues_to_sprint
  * （2026-12-12、057bccf）に合わせた。Projektor の id（UUID・PROJ-42）は取り込むまで決まらないので、sprintId・parentId は
- * この JSON の中の照合キー（externalRef）で書き、fork の取り込みが UUID に直す。
+ * この JSON の中の照合キー（externalRef）で書き、Laminar の取り込みが UUID に直す。
  */
 import { writeFile } from "node:fs/promises";
 
@@ -28,7 +28,7 @@ export const PROJEKTOR_REF =
 
 /**
  * 作業ボードの Status → Projektor の task status（key は [a-z][a-z0-9_]*、category は todo・in_progress・done・cancelled）。
- * status は Projektor の既定の StatusEnum への落とし先（fork に自前の status を足す前でも取り込めるように）。
+ * status は Projektor の既定の StatusEnum への落とし先（Laminar に自前の status を足す前でも取り込めるように）。
  */
 export const STATUSES = [
   {
@@ -171,7 +171,7 @@ export function toProjektor(
     ...snapshot.tasks.map((t) => issue(t, "task")),
   ];
 
-  // Projektor に器が無いもの。落とさずに残し、後で fork に表を足して入れる。
+  // Projektor に器が無いもの。落とさずに残し、後で Laminar に表を足して入れる。
   const extras = {
     /** 記録の id（events・baselines の item・pbi が指す）→ 照合キー。 */
     itemIds: Object.fromEntries(keyById),
