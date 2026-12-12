@@ -10,24 +10,25 @@
  *     node scripts/scrum-import-laminar.mjs --in <書き出した JSON> --dry-run
  *
  * --dry-run は Laminar を読んで、作る・直す・そのままの件数を出すだけ。外すと書き、読み直して照らし合わせる。
- * 宛先は LAMINAR_URL（既定 https://scrum.junhat6.com）、workspace は LAMINAR_WORKSPACE（既定 projektor）。
+ * 宛先は LAMINAR_URL（既定 https://laminar.junhat6.com）、workspace は LAMINAR_WORKSPACE（既定 projektor）。
  * 鍵は Access の service token（CF-Access-Client-Id / Secret）と pk_ トークン（Bearer）の両方を付ける。値は出さない。
  *
  * - 照合: custom field `ideaboost_ref`。あれば直し（変わった項目だけ送る）、無ければ作る。何度流しても二重にならない。
  *   Sprint は名前（Sprint 14 など）で照らす。
- * - Status は Laminar の /bot/scrum（school/scrum/service.ts の LABEL_TO_KEY）と同じ対応: 未整理 → backlog、
- *   壁打ち中・着手可能 → todo、作業中 → in_progress、レビュー中 → in_review、完了 → done、見送り → dropped。
- * - 担当: Laminar の利用者は Access のメールから作られ、GitHub の login との対応を持たない。メール・実名を
- *   スクリプトに書かずに結べないので、login をカスタム項目 `github_assignees`（カンマ区切り）に入れ、利用者への
- *   結び付けは後に回す。
+ * - Status は Laminar の /bot/scrum（docs/SCHOOL-SCRUM.md）と同じ対応: 未整理 → backlog、壁打ち中 → discussing、
+ *   着手可能 → todo、作業中 → in_progress、レビュー中 → in_review、完了 → done、見送り → dropped。
+ * - 担当: login をカスタム項目 `github_assignees`（カンマ区切り）に入れる（Laminar の /bot/scrum と同じ置き場所）。
+ *   Laminar の利用者への結び付けは Laminar の school_people が受け持つ（このスクリプトはメール・実名を持たない）。
  * - extras（履歴・最初の重み・並び・予定など）は Laminar に器ができるまで入れない。
- * - custom field は Laminar が null・空を読み飛ばすので、元で消した SP・時間・担当は Laminar では消せない（残る）。
+ * - custom field は REST が null・空を読み飛ばすので、元で消した SP・時間・担当は Laminar の /bot/scrum の op
+ *   （points: null・estimate: null・assignees: []）で消す。
+ * - 今のボードに無い（Laminar だけにある）項目は消さない・見送りにもしない。件数を出すだけ。
  * - 書けたか分からない失敗は自動で送り直さない。流し直せば ideaboost_ref で照らすので二重にならない。
  */
 import { readFile } from "node:fs/promises";
 import https from "node:https";
 import dns from "node:dns";
-import { countExport } from "./scrum-export-projektor.mjs";
+import { countExport, formatTable } from "./scrum-export-projektor.mjs";
 
 export const PROJECT = { key: "SCRUM", name: "学校のスクラム" };
 export const REF_FIELD = "ideaboost_ref";
@@ -39,7 +40,7 @@ export const FIELDS = [
 /** 書き出しの statusKey → Laminar の task status の key。 */
 export const STATUS_KEY = {
   untriaged: "backlog",
-  discussing: "todo",
+  discussing: "discussing",
   ready: "todo",
   in_progress: "in_progress",
   in_review: "in_review",
@@ -104,11 +105,30 @@ export function patchOf(row, want) {
       k === "story_points" || k === "estimate_hours"
         ? numOrNull(have[k])
         : (have[k] ?? null);
-    // Laminar は null・空の値を読み飛ばす（消せない）ので、消す向きの違いは送らない。
+    // REST は null・空の値を読み飛ばす（消せない）ので、消す向きは clearsOf で /bot/scrum から送る。
     if (h !== v && v !== null) cf[k] = v;
   }
   if (Object.keys(cf).length) p.customFields = cf;
   return p;
+}
+
+/** 元で消した custom field（Laminar には値が残っている）を、Laminar の /bot/scrum の op にする。 */
+const CLEAR_OP = {
+  story_points: ["points", null],
+  estimate_hours: ["estimate", null],
+  [ASSIGNEE_FIELD]: ["assignees", []],
+};
+export function clearsOf(row, want, type) {
+  const have = fieldMap(row.customFields);
+  const fields = Object.entries(CLEAR_OP).filter(
+    ([k]) => want.customFields[k] === null && (have[k] ?? "") !== "",
+  );
+  if (!fields.length) return null;
+  return {
+    op: type === "story" ? "pbi" : "task",
+    ref: want.customFields[REF_FIELD],
+    ...Object.fromEntries(fields.map(([, [name, v]]) => [name, v])),
+  };
 }
 
 /** 作る本文（POST /api/issues/bulk の 1 件）。null の custom field は送らない。 */
@@ -164,7 +184,12 @@ export function itemPlan(doc, rows, ids) {
   }
   const refIds = { ...ids.refIds };
   for (const [ref, r] of byRef) refIds[ref] ??= r.id;
-  const out = { create: [], update: [], same: 0 };
+  const out = {
+    create: [],
+    update: [],
+    same: 0,
+    notOnBoard: { pbis: 0, tasks: 0 },
+  };
   for (const type of ["story", "task"])
     for (const issue of doc.issues.filter((i) => i.type === type)) {
       const row = byRef.get(issue.externalRef);
@@ -172,19 +197,28 @@ export function itemPlan(doc, rows, ids) {
       if (!row) out.create.push({ issue, want });
       else {
         const patch = patchOf(row, want);
-        if (Object.keys(patch).length)
-          out.update.push({ issue, id: row.id, patch });
+        const clear = clearsOf(row, want, type);
+        if (Object.keys(patch).length || clear)
+          out.update.push({ issue, id: row.id, patch, clear });
         else out.same++;
       }
     }
+  // 今のボードに無い（Laminar だけにある）項目。消さない・見送りにもしない。数えるだけ。
+  const onBoard = new Set(doc.issues.map((i) => i.externalRef));
+  for (const [ref, r] of byRef)
+    if (!onBoard.has(ref))
+      out.notOnBoard[r.type_key === "story" ? "pbis" : "tasks"]++;
   return out;
 }
 
 /** Laminar から読み直した issue を、書き出しと同じ数え方で Sprint ごとに数える。 */
-export function countLaminar(rows, sprintNames) {
+export function countLaminar(rows, sprintNames, onBoard = null) {
   const nameById = new Map(sprintNames.map((s) => [s.id, s.externalRef]));
   const issues = rows
-    .filter((r) => fieldMap(r.customFields)[REF_FIELD])
+    .filter((r) => {
+      const ref = fieldMap(r.customFields)[REF_FIELD];
+      return ref && (!onBoard || onBoard.has(ref));
+    })
     .map((r) => {
       const cf = fieldMap(r.customFields);
       return {
@@ -206,7 +240,11 @@ export function countLaminar(rows, sprintNames) {
 /** 元（書き出し）と Laminar の数字を並べ、項目ごとの値の違いも数える。 */
 export function reconcileLaminar(doc, rows, sprints, ids) {
   const src = countExport(doc),
-    got = countLaminar(rows, sprints);
+    got = countLaminar(
+      rows,
+      sprints,
+      new Set(doc.issues.map((i) => i.externalRef)),
+    );
   const COLUMNS = ["pbis", "points", "tasks", "hours", "donePbis", "doneTasks"];
   const zero = Object.fromEntries(COLUMNS.map((c) => [c, 0]));
   const keys = [...new Set([...src.keys(), ...got.keys()])].sort(
@@ -231,22 +269,35 @@ export function reconcileLaminar(doc, rows, sprints, ids) {
     problems.push(`Laminar に無い項目が ${left.create.length} 件あります`);
   if (left.update.length)
     problems.push(`値の違う項目が ${left.update.length} 件あります`);
-  return { rows: table, problems, ok: problems.length === 0 };
+  return {
+    rows: table,
+    problems,
+    ok: problems.length === 0,
+    notOnBoard: left.notOnBoard,
+  };
 }
 
 // --- HTTP（読み取りと書き込み） ---
 
-/** 手元の DNS（Tailscale など）が新しいホストを引けないときだけ、1.1.1.1 に聞く。 */
+/**
+ * 手元の DNS（Tailscale など）が新しいホストを引けないときだけ、公開の DNS に順に聞く。Resolver は「無い」の答えでは
+ * 次のサーバーへ進まないので、1 つずつ聞く（2026-12-13、この Mac では 1.1.1.1 が 3 割ほど「無い」と答えた）。
+ */
+const PUBLIC_DNS = ["8.8.8.8", "9.9.9.9", "1.1.1.1"];
 function lookup(host, opts, cb) {
   dns.lookup(host, opts, (err, address, family) => {
     if (!err || err.code !== "ENOTFOUND") return cb(err, address, family);
-    const r = new dns.Resolver();
-    r.setServers(["1.1.1.1", "1.0.0.1"]);
-    r.resolve4(host, (e2, addrs) => {
-      if (e2 || !addrs.length) return cb(err);
-      if (opts?.all) return cb(null, [{ address: addrs[0], family: 4 }]);
-      cb(null, addrs[0], 4);
-    });
+    const next = (i) => {
+      if (i >= PUBLIC_DNS.length) return cb(err);
+      const r = new dns.Resolver({ timeout: 3000, tries: 2 });
+      r.setServers([PUBLIC_DNS[i]]);
+      r.resolve4(host, (e2, addrs) => {
+        if (e2 || !addrs?.length) return next(i + 1);
+        if (opts?.all) return cb(null, [{ address: addrs[0], family: 4 }]);
+        cb(null, addrs[0], 4);
+      });
+    };
+    next(0);
   });
 }
 
@@ -292,9 +343,11 @@ export function client({ base, workspace, accessId, accessSecret, pk }) {
       );
       req.on("error", (e) => {
         const err = new Error(
-          `${method} ${url.pathname} の結果が分かりません（${e.code ?? e.message}）。自動では送り直しません。流し直すと ideaboost_ref で照らします`,
+          method === "GET"
+            ? `${method} ${url.pathname} を読めませんでした（${e.code ?? e.message}）`
+            : `${method} ${url.pathname} の結果が分かりません（${e.code ?? e.message}）。自動では送り直しません。流し直すと ideaboost_ref で照らします`,
         );
-        err.ambiguous = true;
+        err.ambiguous = method !== "GET";
         reject(err);
       });
       if (data) req.write(data);
@@ -304,6 +357,7 @@ export function client({ base, workspace, accessId, accessSecret, pk }) {
     get: (p) => call("GET", p),
     post: (p, b) => call("POST", p, b),
     patch: (p, b) => call("PATCH", p, b),
+    base,
   };
 }
 
@@ -372,27 +426,40 @@ const FIELD_FOR_SPRINT = (s) =>
     }).filter(([, v]) => v !== undefined),
   );
 
-async function main() {
-  const a = args(process.argv.slice(2));
-  const doc = JSON.parse(await readFile(a.in, "utf8"));
-  if (doc.format !== "ideaboost-scrum-export/projektor" || doc.version !== 1)
+/** 書き出しの形か確かめる。 */
+export function checkDoc(doc) {
+  if (doc?.format !== "ideaboost-scrum-export/projektor" || doc.version !== 1)
     throw new Error(
       "scrum-export-projektor.mjs の書き出し（version 1）ではありません",
     );
-  const env = process.env;
+}
+
+/** Laminar の bot の鍵（環境変数）から client を作る。値は出さない。 */
+export function laminarFromEnv(env = process.env) {
   for (const k of ["LAMINAR_ACCESS_ID", "LAMINAR_ACCESS_SECRET", "LAMINAR_PK"])
     if (!env[k])
       throw new Error(
         `${k} がありません（1Password の Automation の ideaboost-scrum-bot-access・ideaboost-scrum-bot-pk から op read で渡す）`,
       );
-  const api = client({
-    base: env.LAMINAR_URL || "https://scrum.junhat6.com",
+  return client({
+    base: env.LAMINAR_URL || "https://laminar.junhat6.com",
     workspace: env.LAMINAR_WORKSPACE || "projektor",
     accessId: env.LAMINAR_ACCESS_ID,
     accessSecret: env.LAMINAR_ACCESS_SECRET,
     pk: env.LAMINAR_PK,
   });
+}
 
+/**
+ * 書き出しを Laminar へ取り込み、読み直して照らし合わせる。dryRun なら読んで件数を返すだけ。
+ * 返り値の result は reconcileLaminar の形（dryRun では null）。
+ */
+export async function importDoc(
+  doc,
+  api,
+  { dryRun = false, log = console.log } = {},
+) {
+  checkDoc(doc);
   let state = await readState(api);
   const missingFields = FIELDS.filter(
     (f) =>
@@ -418,22 +485,44 @@ async function main() {
     if (!s.id) sprintIds[s.sprint.externalRef] = `new:${s.sprint.externalRef}`;
   const plan = itemPlan(doc, state.rows, ids(state, sprintIds));
   const n = (x) => x.length;
-  console.log(
+  const summary = {
+    project: state.project ? "あり" : "作る",
+    fields: n(missingFields),
+    sprintsCreate: n(sp.filter((s) => s.create)),
+    sprintsUpdate: n(
+      sp.filter((s) => !s.create && Object.keys(s.patch).length),
+    ),
+    pbisCreate: n(plan.create.filter((c) => c.issue.type === "story")),
+    pbisUpdate: n(plan.update.filter((c) => c.issue.type === "story")),
+    tasksCreate: n(plan.create.filter((c) => c.issue.type === "task")),
+    tasksUpdate: n(plan.update.filter((c) => c.issue.type === "task")),
+    same: plan.same,
+    notOnBoard: plan.notOnBoard,
+  };
+  log(
     [
-      `プロジェクト ${PROJECT.key}: ${state.project ? "あり" : "作る"}`,
-      `custom field: 作る ${n(missingFields)}`,
-      `Sprint: 作る ${n(sp.filter((s) => s.create))}・直す ${n(sp.filter((s) => !s.create && Object.keys(s.patch).length))}・そのまま ${n(sp.filter((s) => !s.create && !Object.keys(s.patch).length))}`,
-      `PBI: 作る ${n(plan.create.filter((c) => c.issue.type === "story"))}・直す ${n(plan.update.filter((c) => c.issue.type === "story"))}`,
-      `Task: 作る ${n(plan.create.filter((c) => c.issue.type === "task"))}・直す ${n(plan.update.filter((c) => c.issue.type === "task"))}`,
+      `プロジェクト ${PROJECT.key}: ${summary.project}`,
+      `custom field: 作る ${summary.fields}`,
+      `Sprint: 作る ${summary.sprintsCreate}・直す ${summary.sprintsUpdate}`,
+      `PBI: 作る ${summary.pbisCreate}・直す ${summary.pbisUpdate}`,
+      `Task: 作る ${summary.tasksCreate}・直す ${summary.tasksUpdate}`,
       `そのまま ${plan.same}`,
+      `今のボードに無い（消さない）: PBI ${plan.notOnBoard.pbis}・Task ${plan.notOnBoard.tasks}`,
     ].join("\n"),
   );
   if (plan.update.length)
-    console.log(
+    log(
       "直す項目:",
-      [...new Set(plan.update.flatMap((u) => Object.keys(u.patch)))].join("・"),
+      [
+        ...new Set(
+          plan.update.flatMap((u) => [
+            ...Object.keys(u.patch),
+            ...(u.clear ? ["消す値"] : []),
+          ]),
+        ),
+      ].join("・"),
     );
-  if (a.dryRun) return console.log("書いていません（--dry-run）。");
+  if (dryRun) return { summary, result: null };
 
   // 1. プロジェクトと custom field
   if (!state.project) {
@@ -467,6 +556,7 @@ async function main() {
   // 3. 項目。Story を先に作り、Task はその UUID を親にする。
   state = await readState(api);
   const refIds = {};
+  const clears = [];
   const write = async (type) => {
     const p = itemPlan(doc, state.rows, {
       ...ids(state, sprintIds),
@@ -488,12 +578,21 @@ async function main() {
           `作れなかった項目が ${failed.length} 件: ${failed.map((x) => x.error.code).join(",")}`,
         );
     }
-    for (const u of p.update.filter((c) => c.issue.type === type))
-      await api.patch(`/api/issues/${u.id}`, u.patch);
+    for (const u of p.update.filter((c) => c.issue.type === type)) {
+      if (Object.keys(u.patch).length)
+        await api.patch(`/api/issues/${u.id}`, u.patch);
+      if (u.clear) clears.push(u.clear);
+    }
   };
   await write("story");
   state = await readState(api);
   await write("task");
+  // 消す値は Laminar の /bot/scrum で（全部通るか何もしないか、200 件ずつ）。結果が分からなければ送り直さない。
+  for (let i = 0; i < clears.length; i += 200)
+    await api.post("/bot/scrum", {
+      requestId: `sync-clear-${Date.now()}-${i}`,
+      ops: clears.slice(i, i + 200),
+    });
 
   // 4. 読み直して照らし合わせ
   state = await readState(api);
@@ -508,8 +607,28 @@ async function main() {
     sprints,
     ids(state, Object.fromEntries(sprints.map((s) => [s.externalRef, s.id]))),
   );
-  const { formatTable } = await import("./scrum-export-projektor.mjs");
-  console.log(formatTable(result).replace("一致", "一致（元 → Laminar）"));
+  return { summary, result };
+}
+
+/** 照らし合わせの表（数字だけ）と、今のボードに無い件数。 */
+export function formatLaminar(result) {
+  return [
+    formatTable(result).replace("一致", "一致（元 → Laminar）"),
+    "",
+    "| 今のボードに無い（Laminar だけ・消さない） | PBI | Task |",
+    "|---|---|---|",
+    `| 件数 | ${result.notOnBoard.pbis} | ${result.notOnBoard.tasks} |`,
+  ].join("\n");
+}
+
+async function main() {
+  const a = args(process.argv.slice(2));
+  const doc = JSON.parse(await readFile(a.in, "utf8"));
+  const { result } = await importDoc(doc, laminarFromEnv(), {
+    dryRun: a.dryRun,
+  });
+  if (a.dryRun) return console.log("書いていません（--dry-run）。");
+  console.log(formatLaminar(result));
   if (!result.ok) {
     console.error("照らし合わせが合いません:", result.problems.join(" / "));
     process.exit(1);

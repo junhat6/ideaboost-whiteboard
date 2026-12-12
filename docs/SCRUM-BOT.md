@@ -77,7 +77,7 @@ SCRUM_BOT_SECRET="$(op read 'op://Automation/ideaboost SCRUM_BOT_SECRET/credenti
 
 ## Laminar への取り込み（2026-12-13）
 
-`scripts/scrum-import-laminar.mjs` が、上の書き出しの JSON を Laminar（今は https://scrum.junhat6.com ）の workspace `projektor` のプロジェクト `SCRUM`（学校のスクラム）へ書く。作業ボードは読みも書きもしない（JSON だけを読む）。
+`scripts/scrum-import-laminar.mjs` が、上の書き出しの JSON を Laminar（https://laminar.junhat6.com 、リポジトリ junhat6/laminar）の workspace `projektor` のプロジェクト `SCRUM`（学校のスクラム）へ書く。作業ボードは読みも書きもしない（JSON だけを読む）。
 
 ```sh
 LAMINAR_ACCESS_ID="$(op read 'op://Automation/ideaboost-scrum-bot-access/client_id')" \
@@ -88,11 +88,20 @@ LAMINAR_PK="$(op read 'op://Automation/ideaboost-scrum-bot-pk/credential')" \
 
 - 経路: REST（`/api/projects`・`/api/custom-fields`・`/api/sprints`・`/api/issues/bulk`（MCP の create_issues と同じ）・`PATCH /api/issues/:id`）。Access の service token と `pk_` を両方付ける（片方では Access の 302 かアプリの 401）。
 - 照合: custom field `ideaboost_ref`（プロジェクトに作る）で探し、無ければ作り、違う所だけ直す。Sprint は名前で照らす。2 回目は全部「そのまま」になる。同じ ref が 2 つあれば止まる。
-- Status は Laminar の `/bot/scrum`（`apps/api/src/school/scrum/service.ts`）と同じ対応: 未整理 → backlog、壁打ち中・着手可能 → todo、作業中 → in_progress、レビュー中 → in_review、完了 → done、見送り → dropped（category cancelled）。壁打ち中と着手可能の区別は Laminar では消える（JSON の extras.items に残る）。
-- 担当: Laminar の利用者は Access のメールから作られ、GitHub の login を持たない。メール・実名を書かずには結べないので、login をカスタム項目 `github_assignees`（カンマ区切り）に入れ、利用者への結び付けは後に回す。
-- custom field は Laminar が null・空を読み飛ばすので、元で消した SP・時間・担当は Laminar では消えない。
+- Status は Laminar の `/bot/scrum`（Laminar の docs/SCHOOL-SCRUM.md）と同じ対応: 未整理 → backlog、壁打ち中 → discussing（区分 todo）、着手可能 → todo、作業中 → in_progress、レビュー中 → in_review、完了 → done、見送り → dropped（区分 cancelled）。
+- 担当: login をカスタム項目 `github_assignees`（カンマ区切り）に入れる（Laminar の `/bot/scrum` と同じ置き場所）。Laminar の利用者への結び付けは Laminar の `school_people`（D1 にだけ置く）が受け持つ。
+- custom field は REST が null・空を読み飛ばすので、元で消した SP・時間・担当は Laminar の `POST /bot/scrum` の op（`points: null`・`estimate: null`・`assignees: []`）で消す。
+- 今のボードに無い（Laminar だけにある）項目は消さない・見送りにもしない。「今のボードに無い」件数として出すだけ。
 - extras（履歴・最初の重み・並び・予定）は Laminar に器ができるまで入れない。
 - 書けたあと読み直し、Sprint ごとの PBI の件数・SP・Task の件数・時間・完了と、項目ごとの値（作り直し・直しが残っていないか）を照らし、違えば終了コード 1。結果の分からない失敗は送り直さない（流し直せば照合キーで照らす）。
-- 手元の DNS（Tailscale）が新しいホストを引けないときは、スクリプトが 1.1.1.1 に聞き直す。
+- 手元の DNS（Tailscale）が新しいホストを引けないときは、スクリプトが 8.8.8.8・9.9.9.9・1.1.1.1 に順に聞き直す（1.1.1.1 は 3 割ほど「無い」と答えた、2026-12-13）。
 
 2026-12-13 に 1 回流し、Sprint 11〜14 の PBI 44 件・Task 79 件を作った。照らし合わせは全部一致（11: PBI 5・18 SP / 12: 16・52 SP / 13: 6・22 SP / 14: 17・36 SP・Task 79・208.5 h・完了 PBI 1・完了 Task 33）。流し直しの下見は全部「そのまま」（123 件）。
+
+## Laminar との同期（並べて動かす間、2026-12-13）
+
+今のボードが正本。`npm run scrum:sync-laminar` の 1 回で、今のボードから読むだけで書き出し（元と書き出しを照らす）→ Laminar へ取り込み → Laminar を読み直して照らす。`-- --dry-run` を付けると Laminar に書かない。表は数字だけで、題・人の名前は出さない。どこかで違えば終了コード 1。
+
+- 鍵は 1Password の Automation から `op read` で読む（`ideaboost SCRUM_BOT_SECRET`・`ideaboost-scrum-bot-access`・`ideaboost-scrum-bot-pk`）。`OP_SERVICE_ACCOUNT_TOKEN` が無ければ mini のキーチェーン（`op-service-account-token`）から渡すので、人の操作なしで動く。環境変数に鍵があればそれを使う。値は表示しない。
+- 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として表に出すだけ（照らし合わせは落とさない。消すかは人が決める）。
+- 2026-12-13 に mini で、環境変数を空にした（`env -i`）状態から 1 回流した: Task 12 件の Status を直し（壁打ち中 → discussing）、作るのは 0 件。読み直しの表は Sprint 11〜14 で一致、今のボードに無いのは 0 件。Laminar の Status の内訳は done 61・in_progress 24・todo 23・discussing 12・in_review 3（計 123）。
