@@ -242,8 +242,7 @@ function leftDuring(since, left, known = []) {
         kind: i.kind,
         number,
         url:
-          (number &&
-            known.find((x) => x?.number === number && x.url)?.url) ||
+          (number && known.find((x) => x?.number === number && x.url)?.url) ||
           "",
         to: i.kind === "moved" && typeof i.to === "string" ? i.to : "",
         transient: i.transient === true,

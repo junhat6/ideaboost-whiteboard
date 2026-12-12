@@ -168,9 +168,7 @@ test("記録から作った板とバーンダウンの観測は、今の画面�
   assert.equal(board.lanes[0].number, 20);
   // 取り込んだ項目も GitHub の Issue へつながない（元の Issue は移したときに not planned で閉じてあり、
   // 板から開くと見送りに見える）。番号は元の Issue 番号のまま。
-  assert.ok(
-    [...board.lanes, ...board.tasks].every((i: any) => i.url === null),
-  );
+  assert.ok([...board.lanes, ...board.tasks].every((i: any) => i.url === null));
   // 板の上で編集できる（画面は projectItemId が文字列のときだけ Status・親・並べ替えを出す）。
   assert.ok(
     [...board.lanes, ...board.tasks].every(
