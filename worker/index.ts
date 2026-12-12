@@ -515,6 +515,24 @@ export function createWorker(
             await scrumApp.fetch(request, {
               store: () => scrumBackend(ns),
               botSecret: env.SCRUM_BOT_SECRET,
+              // 反省・理由を読むだけ（board_review と同じ DO の GET。公開範囲は DO が確かめる）。書き込みは渡さない。
+              ...(env.HISTORY && env.ESTIMATE_HOURS_READ_ENABLED === "true"
+                ? {
+                    reviewNotes: (sprint: number) => {
+                      const url = new URL("/api/review-notes", request.url);
+                      url.searchParams.set("milestone", String(sprint));
+                      return env
+                        .HISTORY!.getByName(
+                          "engineer-first/idea-boost:observations-v1",
+                        )
+                        .fetch(
+                          new Request(url, {
+                            headers: { "x-verified-user-id": "scrum-bot" },
+                          }),
+                        );
+                    },
+                  }
+                : {}),
             }),
           );
         }

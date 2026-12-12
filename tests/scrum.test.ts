@@ -476,3 +476,101 @@ test("アイコンは名簿の人の WebP だけを控え、同じ絵は書か�
   assert.equal(((await del.json()) as any).changed, true);
   assert.equal(a.st.avatar("alice", 96), null);
 });
+
+test("bot の反省・理由の読み取りは合言葉で読むだけ、合言葉が無ければ存在せず、違えば読めない", async () => {
+  const a = createScrumApp();
+  const asked: number[] = [];
+  const notes = {
+    good: { text: "見本", revision: "r1" },
+    "reason:scrum-3": { text: "見本", revision: "r2" },
+  };
+  const env = (secret: string | undefined) => ({
+    store: () => store().s,
+    botSecret: secret,
+    reviewNotes: async (sprint: number) => {
+      asked.push(sprint);
+      return sprint === 99
+        ? Response.json({ error: "sprint_unavailable" }, { status: 404 })
+        : Response.json({ ok: true, milestone: sprint, fields: notes });
+    },
+  });
+  const auth = { headers: { authorization: `Bearer ${SECRET}` } };
+  const ok = await a.request(
+    "/bot/scrum/review-notes?sprint=14",
+    auth,
+    env(SECRET),
+  );
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { ok: true, sprint: 14, notes });
+  assert.equal(
+    (await a.request("/bot/scrum/review-notes?sprint=99", auth, env(SECRET)))
+      .status,
+    404,
+  );
+  // 合言葉が違う・無い（今の /bot/scrum と同じ拒み方）。DO には届かない。
+  const before = asked.length;
+  assert.equal(
+    (
+      await a.request(
+        "/bot/scrum/review-notes?sprint=14",
+        { headers: { authorization: "Bearer nope" } },
+        env(SECRET),
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await a.request("/bot/scrum/review-notes?sprint=14", {}, env(SECRET)))
+      .status,
+    401,
+  );
+  assert.equal(
+    (await a.request("/bot/scrum/review-notes?sprint=14", auth, env(undefined)))
+      .status,
+    404,
+  );
+  assert.equal(
+    (await a.request("/bot/scrum/review-notes?sprint=14", auth, env("short")))
+      .status,
+    404,
+  );
+  assert.equal(asked.length, before);
+  // 書き込みの道は無い。Sprint の指定が無い・余計な項目は 400。メンバーの口には置かない。
+  assert.equal(
+    (
+      await a.request(
+        "/bot/scrum/review-notes",
+        { method: "POST", ...auth },
+        env(SECRET),
+      )
+    ).status,
+    404,
+  );
+  assert.equal(
+    (await a.request("/bot/scrum/review-notes", auth, env(SECRET))).status,
+    400,
+  );
+  assert.equal(
+    (
+      await a.request(
+        "/bot/scrum/review-notes?sprint=14&x=1",
+        auth,
+        env(SECRET),
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await a.request(
+        "/api/scrum/review-notes?sprint=14",
+        {},
+        {
+          ...env(SECRET),
+          member: "member:x",
+        },
+      )
+    ).status,
+    404,
+  );
+});

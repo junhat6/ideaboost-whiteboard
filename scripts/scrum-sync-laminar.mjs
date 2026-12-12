@@ -12,6 +12,8 @@
  * 5. 履歴（events）と予定（plan）は、Laminar に器があるときだけ送り、今の Sprint の日ごとの残り h を照らす。
  * 6. スプリント最初の重み（baseline）: 今のボードにあって Laminar に無い Sprint は、2 の値を揃える書き込みと同じ回で
  *    baseline の op を送る。Sprint ごとに今のボードと Laminar の写しを照らし、PBI ごとの重みの件数・合計が 100 でない件数を出す。
+ * 7. レビュー用まとめの反省・残った理由を Laminar の school_review_notes へ写し、Sprint ごと・欄の種類ごとの件数を照らす
+ *    （Laminar にだけある欄は消さない・上書きしない）。今のボードに読み口が無ければ写さない。
  *
  * 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として出すだけ。
  * 表は数字だけ（題・人の名前は出さない）。どこかで違えば終了コード 1。
@@ -50,6 +52,8 @@ import {
   baselineCheck,
   weightsCheck,
   formatBaselines,
+  pushReviewNotes,
+  formatReview,
 } from "./laminar-school.mjs";
 
 const run = promisify(execFile);
@@ -96,6 +100,27 @@ export async function secrets(env, keys = Object.keys(SECRETS)) {
   return out;
 }
 
+/** 今のボードの /bot/scrum の下を読む。読み口が無い（404 not_found・503）なら null、Sprint が見えなければ空。 */
+function boardReader(base, key) {
+  return async (path) => {
+    const r = await fetch(`${base}${path}`, {
+      headers: { authorization: `Bearer ${key}` },
+    });
+    const body = await r.json().catch(() => null);
+    if (r.ok && body?.ok) return body;
+    if (r.status === 404 && body?.error === "sprint_not_found")
+      return { notes: {}, hidden: true };
+    if ((r.status === 404 && body?.error === "not_found") || r.status === 503)
+      return null;
+    throw new Error(
+      `今のボードを読めませんでした: ${path.split("?")[0]} ${r.status} ${body?.error ?? ""}`,
+    );
+  };
+}
+
+const sprintNumbers = (doc) =>
+  doc.sprints.map((s) => Number(s.externalRef.replace(/^sprint:/, "")));
+
 async function main() {
   const argv = process.argv.slice(2);
   const dryRun = argv.includes("--dry-run");
@@ -136,6 +161,14 @@ async function main() {
     );
     console.log("\n5. 履歴・予定");
     await pushExtras(api, doc, lam, { dryRun: true });
+    await pushReviewNotes(
+      api,
+      boardReader(base, env.SCRUM_BOT_SECRET),
+      doc,
+      lam,
+      sprintNumbers(doc),
+      { dryRun: true },
+    );
     console.log(
       `\n6. 最初の重み: 送る baseline ${blOps.length} 件${blOps.length ? `（Sprint ${blOps.map((o) => o.sprint).join("・")}）` : ""}`,
     );
@@ -218,7 +251,23 @@ async function main() {
   const w = weightsCheck(lam);
   console.log(formatBaselines(bl, w));
 
-  if (!check.ok || !flowOk || !bl.ok || !w.ok) {
+  console.log(
+    "\n7. レビュー用まとめの反省・残った理由（今のボード → Laminar、件数だけ）",
+  );
+  const review = await pushReviewNotes(
+    api,
+    boardReader(base, env.SCRUM_BOT_SECRET),
+    doc,
+    lam,
+    sprintNumbers(doc),
+  );
+  if (review.available) {
+    console.log(`送った欄 ${review.sent} 件`);
+    console.log(formatReview(review.rows));
+  }
+  const reviewOk = review.rows.every((r) => r.ok);
+
+  if (!check.ok || !flowOk || !bl.ok || !w.ok || !reviewOk) {
     console.error(
       "照らし合わせが合いません:",
       [
@@ -226,6 +275,7 @@ async function main() {
         !flowOk && "日ごとの残り h・見送り h・見積なし",
         !bl.ok && "スプリント最初の重み",
         !w.ok && "重みの合計",
+        !reviewOk && "反省・残った理由",
       ]
         .filter(Boolean)
         .join(" / "),

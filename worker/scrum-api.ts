@@ -61,6 +61,11 @@ export type ScrumBindings = {
   botSecret?: string;
   /** /api/scrum の検証済みの利用者（Worker の認証を通ったときだけ）。 */
   member?: string;
+  /**
+   * レビュー用まとめの理由・反省（#224）を Sprint ごとに読む（bot だけ、読むだけ）。観測 DO の GET /api/review-notes を
+   * そのまま呼ぶ（公開範囲の確かめも DO が行う）。無ければ /bot/scrum/review-notes は 503。
+   */
+  reviewNotes?: (sprint: number) => Promise<Response>;
 };
 type E = { Bindings: ScrumBindings };
 
@@ -301,6 +306,30 @@ export function createScrumApp() {
     if (!LOGIN_PATH.test(login) || !store.clearAvatar)
       return c.json({ ok: false, error: "invalid_request" }, 400);
     return c.json(await store.clearAvatar(login));
+  });
+  // レビュー用まとめの理由・反省を読む（2026-12-13、Laminar へ写すため）。読むだけで、書き込みの道は置かない。
+  // 合言葉の検査は上の bot.use と同じ（無ければ 404、違えば 401）。/api/scrum（メンバー）には置かない。
+  bot.get("/review-notes", async (c) => {
+    const sprint = sprintQuery(c, true);
+    if (!onlyKeys(c, ["sprint"]) || sprint === null || sprint === undefined)
+      return c.json({ ok: false, error: "invalid_query" }, 400);
+    if (!c.env.reviewNotes)
+      return c.json({ ok: false, error: "review_notes_unavailable" }, 503);
+    const r = await c.env.reviewNotes(sprint);
+    const body = (await r.json().catch(() => null)) as {
+      ok?: boolean;
+      fields?: unknown;
+    } | null;
+    if (r.status === 404)
+      return c.json({ ok: false, error: "sprint_not_found" }, 404);
+    if (
+      !r.ok ||
+      body?.ok !== true ||
+      !body.fields ||
+      typeof body.fields !== "object"
+    )
+      return c.json({ ok: false, error: "review_notes_unavailable" }, 503);
+    return c.json({ ok: true, sprint, notes: body.fields });
   });
   bot.route(
     "/",
