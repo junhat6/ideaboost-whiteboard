@@ -100,7 +100,7 @@ LAMINAR_PK="$(op read 'op://Automation/ideaboost-scrum-bot-pk/credential')" \
 
 ## Laminar との同期（並べて動かす間、2026-12-13）
 
-今のボードが正本。`npm run scrum:sync-laminar` の 1 回で、今のボードから読むだけで書き出し（元と書き出しを照らす）→ Laminar へ取り込み → Laminar を読み直して照らす。`-- --dry-run` を付けると Laminar に書かない。表は数字だけで、題・人の名前は出さない。どこかで違えば終了コード 1。
+今のボードが正本。`npm run scrum:sync-laminar` の 1 回で、今のボードから読むだけで書き出し（元と書き出しを照らす）→ Laminar へ取り込み → Laminar を読み直して照らす。`-- --dry-run` を付けると Laminar に書かない。表は数字だけで、題・人の名前は出さない。どこかで違えば終了コード 1。最後に PR の跡を Laminar へ押し込む（`scripts/laminar-prs.mjs`、単独では `npm run scrum:prs-laminar`）。5 つのリポジトリの PR を mini の gh（読めなければ GitHub App の 1 時間のトークン）で読み、Laminar の `POST /bot/scrum/prs` へ送る。Laminar の Cron が鍵なしで読めないリポジトリの分で、GitHub App の鍵は Worker に移さない。
 
 - 鍵は 1Password の Automation から `op read` で読む（`ideaboost SCRUM_BOT_SECRET`・`ideaboost-scrum-bot-access`・`ideaboost-scrum-bot-pk`）。`OP_SERVICE_ACCOUNT_TOKEN` が無ければ mini のキーチェーン（`op-service-account-token`）から渡すので、人の操作なしで動く。環境変数に鍵があればそれを使う。値は表示しない。
 - 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として表に出すだけ（照らし合わせは落とさない。消すかは人が決める）。

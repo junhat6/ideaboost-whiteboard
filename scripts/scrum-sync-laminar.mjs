@@ -14,6 +14,8 @@
  *    baseline の op を送る。Sprint ごとに今のボードと Laminar の写しを照らし、PBI ごとの重みの件数・合計が 100 でない件数を出す。
  * 7. レビュー用まとめの反省・残った理由を Laminar の school_review_notes へ写し、Sprint ごと・欄の種類ごとの件数を照らす
  *    （Laminar にだけある欄は消さない・上書きしない）。今のボードに読み口が無ければ写さない。
+ * 8. PR の跡: 5 つのリポジトリの PR を gh（読めなければ GitHub App の 1 時間のトークン）で読み、Laminar の
+ *    POST /bot/scrum/prs へ送る（laminar-prs.mjs。単独では npm run scrum:prs-laminar）。読めないリポジトリがあれば終了コード 1。
  *
  * 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として出すだけ。
  * 表は数字だけ（題・人の名前は出さない）。どこかで違えば終了コード 1。
@@ -55,6 +57,7 @@ import {
   pushReviewNotes,
   formatReview,
 } from "./laminar-school.mjs";
+import { pushPrs, formatPrs } from "./laminar-prs.mjs";
 
 const run = promisify(execFile);
 export const SECRETS = {
@@ -267,7 +270,12 @@ async function main() {
   }
   const reviewOk = review.rows.every((r) => r.ok);
 
-  if (!check.ok || !flowOk || !bl.ok || !w.ok || !reviewOk) {
+  console.log("\n8. PR の跡（GitHub → Laminar、件数だけ）");
+  const prs = await pushPrs(api);
+  console.log(formatPrs(prs));
+  const prsOk = prs.unreadable.length === 0;
+
+  if (!check.ok || !flowOk || !bl.ok || !w.ok || !reviewOk || !prsOk) {
     console.error(
       "照らし合わせが合いません:",
       [
@@ -276,6 +284,7 @@ async function main() {
         !bl.ok && "スプリント最初の重み",
         !w.ok && "重みの合計",
         !reviewOk && "反省・残った理由",
+        !prsOk && `PR を読めないリポジトリ（${prs.unreadable.join("・")}）`,
       ]
         .filter(Boolean)
         .join(" / "),
