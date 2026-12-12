@@ -8,6 +8,8 @@
  * 1. GET /bot/scrum（と履歴・最初の重み）を読み、Projektor の形に直し、元と書き出しの数字を照らす（scrum-export-projektor.mjs）。
  * 2. Laminar へ取り込む（scrum-import-laminar.mjs）。ideaboost_ref で照らし、無ければ作り、違う所だけ直す。
  * 3. Laminar を読み直し、Sprint ごとの PBI の件数・SP・Task の件数・時間・完了と、項目ごとの値を照らす。
+ * 4. ジャンルと並びを Laminar の /bot/scrum（pbi の genre・order の op）で書き、get_scrum と照らす（laminar-school.mjs）。
+ * 5. 履歴（events）と予定（plan）は、Laminar に器があるときだけ送り、今の Sprint の日ごとの残り h を照らす。
  *
  * 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として出すだけ。
  * 表は数字だけ（題・人の名前は出さない）。どこかで違えば終了コード 1。
@@ -30,6 +32,17 @@ import {
   laminarFromEnv,
   formatLaminar,
 } from "./scrum-import-laminar.mjs";
+import {
+  readLaminarScrum,
+  genreOrderPlan,
+  genreOrderCheck,
+  formatGenreOrder,
+  requestId,
+  pushExtras,
+  EXTRAS,
+  compareFlow,
+  formatFlow,
+} from "./laminar-school.mjs";
 
 const run = promisify(execFile);
 export const SECRETS = {
@@ -99,13 +112,67 @@ async function main() {
   console.log(
     `\n2. Laminar へ取り込む${dryRun ? "（--dry-run: 書かない）" : ""}`,
   );
-  const { result } = await importDoc(doc, laminarFromEnv(env), { dryRun });
-  if (dryRun) return console.log("書いていません（--dry-run）。");
+  const api = laminarFromEnv(env);
+  const { result } = await importDoc(doc, api, { dryRun });
+  if (dryRun) {
+    const lam = await readLaminarScrum(api);
+    const g = genreOrderPlan(doc, lam);
+    console.log(
+      `\n4. ジャンル・並び: 送る op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderSame ? "そのまま" : "並べ直す"}）`,
+    );
+    console.log("\n5. 履歴・予定");
+    await pushExtras(api, doc, lam, { dryRun: true });
+    return console.log("書いていません（--dry-run）。");
+  }
 
   console.log("\n3. Laminar を読み直して照らす（今のボード → Laminar）");
   console.log(formatLaminar(result));
   if (!result.ok) {
     console.error("照らし合わせが合いません:", result.problems.join(" / "));
+    process.exit(1);
+  }
+
+  console.log("\n4. ジャンルと並び（今のボード → Laminar の get_scrum）");
+  let lam = await readLaminarScrum(api);
+  const g = genreOrderPlan(doc, lam);
+  if (g.ops.length) {
+    await api.post("/bot/scrum", {
+      requestId: requestId("genre-order", g.ops),
+      ops: g.ops,
+    });
+    lam = await readLaminarScrum(api);
+  }
+  console.log(
+    `送った op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderSame ? "そのまま" : "並べ直し"}）`,
+  );
+  const check = genreOrderCheck(doc, lam);
+  console.log(formatGenreOrder(check));
+
+  console.log("\n5. 履歴と予定");
+  const { can } = await pushExtras(api, doc, lam);
+  let flowOk = true;
+  if (can.events) {
+    const current = doc.sprints.find((s) => s.status === "active");
+    if (current) {
+      const n = current.externalRef.replace(/^sprint:/, "");
+      const board = await fetch(`${base}/flow?sprint=${n}`, {
+        headers: { authorization: `Bearer ${env.SCRUM_BOT_SECRET}` },
+      }).then((r) => r.json());
+      const laminar = await api.get(EXTRAS.flowPath(n));
+      const flow = compareFlow(board.points, laminar.points ?? []);
+      console.log(`Sprint ${n} の日ごとの残り h（今のボード → Laminar）`);
+      console.log(formatFlow(flow));
+      flowOk = flow.ok;
+    }
+  }
+
+  if (!check.ok || !flowOk) {
+    console.error(
+      "照らし合わせが合いません:",
+      [!check.ok && "ジャンル・並び", !flowOk && "日ごとの残り h"]
+        .filter(Boolean)
+        .join(" / "),
+    );
     process.exit(1);
   }
   console.log("一致しました。");
