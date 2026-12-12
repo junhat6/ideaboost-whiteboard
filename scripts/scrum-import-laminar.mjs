@@ -364,7 +364,7 @@ export function client({ base, workspace, accessId, accessSecret, pk }) {
   };
 }
 
-async function listIssues(api, projectId) {
+export async function listIssues(api, projectId) {
   const rows = [];
   let cursor = null;
   for (let page = 0; page < 200; page++) {

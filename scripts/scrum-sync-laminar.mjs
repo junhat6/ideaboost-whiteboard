@@ -62,9 +62,9 @@ export const SECRETS = {
 };
 
 /** 足りない鍵を op read で読む。値はこのプロセスの中だけに置き、表示しない。 */
-async function secrets(env) {
+export async function secrets(env, keys = Object.keys(SECRETS)) {
   const out = { ...env };
-  const missing = Object.keys(SECRETS).filter((k) => !out[k]);
+  const missing = keys.filter((k) => !out[k]);
   if (!missing.length) return out;
   const opEnv = { ...process.env };
   if (!opEnv.OP_SERVICE_ACCOUNT_TOKEN) {

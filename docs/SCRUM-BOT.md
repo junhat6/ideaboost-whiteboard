@@ -128,4 +128,6 @@ Laminar に履歴と予定の器と op が入った（junhat6/laminar#13）。�
 - 同期の 2 番目で、今のボードに `baseline` があり Laminar にまだ写しが無い Sprint に、`{"op":"baseline","sprint":N}` を送る。値を今のボードに揃える書き込み（消す値の op）と同じ 1 回に入れる。Laminar は開始日の次の日から、送らなくても最初の書き込みの前に写すので、揃える前の値で写らないようにするため。Laminar の写しは置き換えないので、2 回目からは送らない。
 - 6 番目で、Sprint ごとに今のボードと Laminar の写し（PBI の件数・SP、Task の件数・h、ref ごとの SP・見積）と写した日を照らす。今のボードにまだ無く Laminar が自動で写した Sprint は「Laminar だけ（自動）」と数えるだけ。あわせて Laminar の重みのある PBI と、合計が 100 でない PBI の件数を出す（0 でなければ終了コード 1）。
 - 同じ日に写るのは、今のボードで baseline を取った後に同期が流れたとき。朝 7:00 の同期の後に取ると、Laminar の写しは次の朝の値になる（その間に SP・見積が変われば照らし合わせが × になり、写しは置き換えないので人が直す）。
-- 担当の結び付け（Laminar の `school_people`、GitHub の login → Laminar の利用者）を入れる口は、Laminar の main（95413b8）には無い（表を読むだけで、`/bot/scrum` の op も REST も無い）。入れるには Laminar に口を足すか、D1 へ直接入れる。
+- 担当の結び付け（Laminar の `school_people`、GitHub の login → Laminar の利用者）は、1 回だけの手順 `node scripts/scrum-people-laminar.mjs <members.txt のパス> [--dry-run]` で入れる（Laminar の `person` op、junhat6/laminar#23。毎朝の同期には入れない）。members.txt は git の外の対応表（1 行に login とメール）。Laminar の利用者にメールの当たる人は userId で、居ない人は行の最初のメールで送り、出すのは件数だけ。同じ login は置き換わるので流し直してよい。
+- linked でない人は、その人が初めて Laminar にログインした後の次の `/bot/scrum` の読み書きで結ばれ、担当が付く（ログインに使うメールが行の最初のメールと違うときは、行の並びを直して流し直す）。
+- 2026-12-13 に入れた: 6 人（利用者で 1・メールで待つ 5）、結ばれたのは 1 人。同期の後、Laminar の担当が付いた issue は 123 件中 54 件。
