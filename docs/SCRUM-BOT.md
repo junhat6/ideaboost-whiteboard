@@ -105,3 +105,11 @@ LAMINAR_PK="$(op read 'op://Automation/ideaboost-scrum-bot-pk/credential')" \
 - 鍵は 1Password の Automation から `op read` で読む（`ideaboost SCRUM_BOT_SECRET`・`ideaboost-scrum-bot-access`・`ideaboost-scrum-bot-pk`）。`OP_SERVICE_ACCOUNT_TOKEN` が無ければ mini のキーチェーン（`op-service-account-token`）から渡すので、人の操作なしで動く。環境変数に鍵があればそれを使う。値は表示しない。
 - 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として表に出すだけ（照らし合わせは落とさない。消すかは人が決める）。
 - 2026-12-13 に mini で、環境変数を空にした（`env -i`）状態から 1 回流した: Task 12 件の Status を直し（壁打ち中 → discussing）、作るのは 0 件。読み直しの表は Sprint 11〜14 で一致、今のボードに無いのは 0 件。Laminar の Status の内訳は done 61・in_progress 24・todo 23・discussing 12・in_review 3（計 123）。
+
+### ジャンル・並び・履歴・予定（2026-12-13）
+
+Projektor の issue に器の無いものは、Laminar の `/bot/scrum`（`school_items` などの表）へ op で書く（`scripts/laminar-school.mjs`、同期の 4・5 番目）。
+
+- ジャンル: `{"op":"pbi","ref":…,"genre":…}`（違う PBI だけ）。並び: 今のボードの全体で 1 本の順を `{"op":"order","sprint":<Laminar にある最後の Sprint>,"pbis":[…]}` 1 つで送る（Laminar の order は名指した PBI に 1..n の rank を付け、PBI の Sprint は確かめない）。読み直した get_scrum で、ジャンルごとの PBI の件数・項目ごとのジャンルの違い・並びの一致を表にし、違えば終了コード 1。
+- 履歴（events）と予定（plan）: Laminar の器と op の形は作っている途中。`EXTRAS`（器があるかの確かめ・op への直し方・日ごとの残りの読み口）だけを差し替えれば流せる作り。器が無い間は送らず、JSON に残す。器があれば 200 件ずつ送り、今の Sprint の日ごとの残り h（日の終わりの点、JST）を今のボードの `/bot/scrum/flow` と照らす。
+- 2026-12-13 に 1 回流した: ジャンル 17 件を書き、ハッカソン 3・アプリ 5・発信 8・その他 1・なし 27 が一致、並びも一致（Laminar は rank が無ければ番号の順で、今のボードの順と同じだった）。履歴 294 件・予定 9 件は Laminar に器が無いので送っていない。
