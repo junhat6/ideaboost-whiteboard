@@ -42,7 +42,7 @@ Status は `未整理・壁打ち中・着手可能・作業中・レビュー�
 
 次の Sprint（15 から）は Issue・Project を使わない。bot が `{"op":"sprint","number":15,…}` と PBI・Task を書き（Sprint 14 から持ち越すものは `{"op":"pbi","ref":"github:<番号>","sprint":15}` で Sprint だけ移す）、開始日に `{"op":"baseline","sprint":15}` で最初の重みを残す。
 
-`board` の間、GitHub の Issue・Project は読みも書きもしない。板の上の編集（題・本文・担当・Status・Close / 再開・SP・見積もり・親・Sprint、＋タスク、PBI 作成、PBI の並べ替え）は記録へ書く（画面の操作は前と同じ）。Issue 番号の残りの経路（詳細のコメント・リアクション・紐づく PR、付箋からの Issue 作成）は閉じる（書き込みは 409 `scrum_board_read_only`、読み取りは 404 `scrum_board_no_issue`）。PR・コミットの跡（Issue なしの PR、デイリーの活動）は今までどおり読む。記録だけの PBI・Task の番号は短い番号（その時点の最大の番号 + 1）で、取り込んだものは元の Issue 番号のまま。
+`board` の間、GitHub の Issue・Project は読みも書きもしない。板の上の編集（題・本文・担当・Status・Close / 再開・SP・見積もり・親・Sprint、＋タスク、PBI 作成、PBI の並べ替え）は記録へ書く（画面の操作は前と同じ）。Issue 番号の残りの経路（詳細のコメント・リアクション・紐づく PR、付箋からの Issue 作成）は閉じる（書き込みは 409 `scrum_board_read_only`、読み取りは 404 `scrum_board_no_issue`）。PR・コミットの跡（Issue なしの PR、デイリーの活動）は今までどおり読む。記録だけの PBI・Task の番号は短い番号（その時点の最大の番号 + 1）で、取り込んだものは元の Issue 番号のまま。取り込んだものも GitHub の Issue へはリンクしない（元の Issue は移したときに「見送りではない」と書いて not planned で閉じたので、板から開くと見送りに見えた。2026-12-12）。
 
 2026-12-09 に本番の記録へ Sprint 14 を取り込み、GitHub と一致した: PBI 16 件・34 SP（未設定 0）、Task 46 件・見積もり 129.5 h（未設定 1 件）、閉じた Task 8 件。取り込み直しの変更は 0 件。
 

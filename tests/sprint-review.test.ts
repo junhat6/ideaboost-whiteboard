@@ -601,6 +601,8 @@ test("scope removed during the sprint lists tasks that left after the first-day 
       ["out", null],
     ],
   );
+  // 番号から GitHub の Issue の URL を作らない（記録が正本の間、元の Issue は not planned で閉じてある）。
+  assert.ok(m.left?.items.every((i) => i.url === ""));
   assert.match(
     reviewMarkdown(m),
     /- 途中で抜けた作業（初日 10\/28 の記録で Sprint にあったタスク）: 3件（別の Sprint へ 1件・見送り・取消 1件・Sprint 外 1件）: #13→Sprint 11 #12\n/,

@@ -429,12 +429,8 @@ test("review summary adds tasks missing from the first-day record and ignores an
   await expect(left).toContainText(
     "途中で抜けた作業 3件（別の Sprint へ 1件・見送り・取消 1件・Sprint 外 1件・うち初日より後に入れた 1件） #301→Sprint 11 #302（後）",
   );
-  await expect(
-    left.getByRole("link", { name: "#301", exact: true }),
-  ).toHaveAttribute(
-    "href",
-    "https://github.com/engineer-first/idea-boost/issues/301",
-  );
+  // 板に無い番号から GitHub の Issue の URL を作らない（記録が正本の間、元の Issue は not planned で閉じてある）。
+  await expect(left.getByRole("link")).toHaveCount(0);
   // 反省の先頭に、記録から Sprint 中の停滞を並べる。
   const stalls = dialog.locator("#review-stalls");
   await expect(stalls).toContainText("Sprint 中の停滞（1件）");
