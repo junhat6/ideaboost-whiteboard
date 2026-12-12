@@ -17,6 +17,7 @@
     "design:lint": "designmd lint DESIGN.md",
     "deploy": "wrangler deploy --env=\"\"",
     "release": "node scripts/release.mjs",
+    "scrum:sync-laminar": "node scripts/scrum-sync-laminar.mjs",
     "worktree:setup": "node scripts/worktree/setup.mjs",
     "worktree:archive": "node scripts/worktree/archive.mjs",
     "worktree:ports": "node -e \"import('./scripts/worktree/ports.mjs').then(m => console.log(m.localPorts()))\"",

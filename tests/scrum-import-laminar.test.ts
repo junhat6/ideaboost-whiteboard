@@ -62,6 +62,7 @@ const doc = {
 };
 const statuses = [
   "backlog",
+  "discussing",
   "todo",
   "in_progress",
   "in_review",
@@ -139,8 +140,8 @@ test("初回は全部作り、Story を先に作れば Task の親が引け、2 
   const story = rows[0];
   assert.equal(
     story.status_key,
-    "todo",
-    "壁打ち中は todo（Laminar の /bot/scrum と同じ）",
+    "discussing",
+    "壁打ち中は discussing（Laminar の /bot/scrum と同じ。着手可能の todo と分ける）",
   );
   assert.deepEqual(
     Object.fromEntries(
@@ -155,7 +156,7 @@ test("初回は全部作り、Story を先に作れば Task の親が引け、2 
   assert.equal(rows[2].status_key, "dropped");
 });
 
-test("違う所だけを直し、元で消した custom field は送らない", () => {
+test("違う所だけを直し、元で消した custom field は /bot/scrum の op で消す", () => {
   const rows = importAll();
   const changed = structuredClone(doc);
   changed.issues[0].title = "見本（直した）";
@@ -163,6 +164,36 @@ test("違う所だけを直し、元で消した custom field は送らない", 
   const plan = itemPlan(changed, rows, ids);
   assert.equal(plan.update.length, 1);
   assert.deepEqual(plan.update[0].patch, { title: "見本（直した）" });
+  // REST は null を読み飛ばすので、消す向きは Laminar の /bot/scrum の op にする。
+  assert.deepEqual(plan.update[0].clear, {
+    op: "pbi",
+    ref: "github:1",
+    points: null,
+  });
+  const noAssignee = structuredClone(doc);
+  noAssignee.issues[0].assignees = [];
+  assert.deepEqual(itemPlan(noAssignee, rows, ids).update[0].clear, {
+    op: "pbi",
+    ref: "github:1",
+    assignees: [],
+  });
+});
+
+test("今のボードに無い項目は消さず、数えるだけで照らし合わせを落とさない", () => {
+  const rows = importAll();
+  const gone = structuredClone(doc);
+  gone.issues = gone.issues.filter((i) => i.externalRef !== "task-2");
+  const plan = itemPlan(gone, rows, ids);
+  assert.deepEqual(plan.notOnBoard, { pbis: 0, tasks: 1 });
+  assert.equal(plan.update.length + plan.create.length, 0);
+  const r = reconcileLaminar(
+    gone,
+    rows,
+    [{ id: "sp-1", externalRef: "sprint:1" }],
+    ids,
+  );
+  assert.equal(r.ok, true, r.problems.join());
+  assert.equal(r.notOnBoard.tasks, 1);
 });
 
 test("同じ ideaboost_ref が 2 つあれば止まる", () => {

@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+/**
+ * 並べて動かす間の同期（docs/SCRUM-BOT.md の「Laminar との同期」）。今のボードが正本。
+ *
+ *   npm run scrum:sync-laminar               今のボードから読むだけで書き出す → Laminar へ取り込む → 読み直して照らす
+ *   npm run scrum:sync-laminar -- --dry-run  Laminar に書かず、作る・直す件数だけ出す
+ *
+ * 1. GET /bot/scrum（と履歴・最初の重み）を読み、Projektor の形に直し、元と書き出しの数字を照らす（scrum-export-projektor.mjs）。
+ * 2. Laminar へ取り込む（scrum-import-laminar.mjs）。ideaboost_ref で照らし、無ければ作り、違う所だけ直す。
+ * 3. Laminar を読み直し、Sprint ごとの PBI の件数・SP・Task の件数・時間・完了と、項目ごとの値を照らす。
+ *
+ * 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として出すだけ。
+ * 表は数字だけ（題・人の名前は出さない）。どこかで違えば終了コード 1。
+ *
+ * 鍵は 1Password の Automation 保管庫から op read で読む（値は出さない）。人の操作なしで動くよう、
+ * OP_SERVICE_ACCOUNT_TOKEN が無ければ mini のキーチェーン（op-service-account-token）から渡す。
+ * 環境変数 SCRUM_BOT_SECRET・LAMINAR_ACCESS_ID・LAMINAR_ACCESS_SECRET・LAMINAR_PK があればそれを使う。
+ */
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  DEFAULT_URL,
+  readAll,
+  toProjektor,
+  reconcile,
+  formatTable,
+} from "./scrum-export-projektor.mjs";
+import {
+  importDoc,
+  laminarFromEnv,
+  formatLaminar,
+} from "./scrum-import-laminar.mjs";
+
+const run = promisify(execFile);
+export const SECRETS = {
+  SCRUM_BOT_SECRET: "op://Automation/ideaboost SCRUM_BOT_SECRET/credential",
+  LAMINAR_ACCESS_ID: "op://Automation/ideaboost-scrum-bot-access/client_id",
+  LAMINAR_ACCESS_SECRET:
+    "op://Automation/ideaboost-scrum-bot-access/credential",
+  LAMINAR_PK: "op://Automation/ideaboost-scrum-bot-pk/credential",
+};
+
+/** 足りない鍵を op read で読む。値はこのプロセスの中だけに置き、表示しない。 */
+async function secrets(env) {
+  const out = { ...env };
+  const missing = Object.keys(SECRETS).filter((k) => !out[k]);
+  if (!missing.length) return out;
+  const opEnv = { ...process.env };
+  if (!opEnv.OP_SERVICE_ACCOUNT_TOKEN) {
+    try {
+      const { stdout } = await run("/usr/bin/security", [
+        "find-generic-password",
+        "-s",
+        "op-service-account-token",
+        "-w",
+      ]);
+      opEnv.OP_SERVICE_ACCOUNT_TOKEN = stdout.trim();
+    } catch {
+      // キーチェーンに無い（mini 以外）: op のデスクトップ連携に任せる。
+    }
+  }
+  for (const k of missing) {
+    try {
+      const { stdout } = await run("op", ["read", SECRETS[k]], {
+        env: opEnv,
+        timeout: 60_000,
+      });
+      out[k] = stdout.trim();
+    } catch {
+      throw new Error(
+        `鍵 ${k} を 1Password から読めませんでした（${SECRETS[k].replace(/\/[^/]+$/, "")}）`,
+      );
+    }
+  }
+  return out;
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const dryRun = argv.includes("--dry-run");
+  const unknown = argv.filter((a) => a !== "--dry-run");
+  if (unknown.length) throw new Error(`知らない引数: ${unknown.join(" ")}`);
+  const env = await secrets(process.env);
+
+  console.log("1. 今のボードを読む（読むだけ）");
+  const base = (env.SCRUM_BOT_URL || DEFAULT_URL).replace(/\/$/, "");
+  const data = await readAll(base, env.SCRUM_BOT_SECRET);
+  const doc = toProjektor(data);
+  const exported = reconcile(data.snapshot, doc);
+  console.log(formatTable(exported));
+  if (!exported.ok) {
+    console.error(
+      "書き出しが今のボードと合いません:",
+      exported.problems.join(" / "),
+    );
+    process.exit(1);
+  }
+
+  console.log(
+    `\n2. Laminar へ取り込む${dryRun ? "（--dry-run: 書かない）" : ""}`,
+  );
+  const { result } = await importDoc(doc, laminarFromEnv(env), { dryRun });
+  if (dryRun) return console.log("書いていません（--dry-run）。");
+
+  console.log("\n3. Laminar を読み直して照らす（今のボード → Laminar）");
+  console.log(formatLaminar(result));
+  if (!result.ok) {
+    console.error("照らし合わせが合いません:", result.problems.join(" / "));
+    process.exit(1);
+  }
+  console.log("一致しました。");
+}
+
+if (import.meta.url === `file://${process.argv[1]}`)
+  main().catch((e) => {
+    console.error(e.message);
+    process.exit(1);
+  });
