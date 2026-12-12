@@ -92,7 +92,7 @@ LAMINAR_PK="$(op read 'op://Automation/ideaboost-scrum-bot-pk/credential')" \
 - 担当: login をカスタム項目 `github_assignees`（カンマ区切り）に入れる（Laminar の `/bot/scrum` と同じ置き場所）。Laminar の利用者への結び付けは Laminar の `school_people`（D1 にだけ置く）が受け持つ。
 - custom field は REST が null・空を読み飛ばすので、元で消した SP・時間・担当は Laminar の `POST /bot/scrum` の op（`points: null`・`estimate: null`・`assignees: []`）で消す。
 - 今のボードに無い（Laminar だけにある）項目は消さない・見送りにもしない。「今のボードに無い」件数として出すだけ。
-- extras（履歴・最初の重み・並び・予定）は Laminar に器ができるまで入れない。
+- extras（履歴・最初の重み・並び・予定）は取り込みでは入れず、同期（下の「Laminar との同期」）が Laminar の `/bot/scrum` の op で送る。
 - 書けたあと読み直し、Sprint ごとの PBI の件数・SP・Task の件数・時間・完了と、項目ごとの値（作り直し・直しが残っていないか）を照らし、違えば終了コード 1。結果の分からない失敗は送り直さない（流し直せば照合キーで照らす）。
 - 手元の DNS（Tailscale）が新しいホストを引けないときは、スクリプトが 8.8.8.8・9.9.9.9・1.1.1.1 に順に聞き直す（1.1.1.1 は 3 割ほど「無い」と答えた、2026-12-13）。
 
@@ -121,3 +121,11 @@ Laminar に履歴と予定の器と op が入った（junhat6/laminar#13）。�
 - 履歴の item と、親を指す値（`create` の `new.pbi`・field `pbi` の `new`）は今のボードの記録の id なので、照合キー（ref）に直して送る（数のままだと Laminar は今の親を使う）。
 - 照らすのは今の Sprint の日ごとの 残り h・見送りの h・見積なしの未完了の件数（JST の日の終わりの点。最後の「今」の点は比べない）。今のボードの `/bot/scrum/flow` は 残り・全体・見積なし しか返さないので、見送りの h（`worker/burndown.ts` の deferredHours）と見積なしの未完了（openUnestimated）は同期が履歴を再生して数える。再生が `/flow` の 3 つと合わなければ、同期の側の誤りとして失敗にする。
 - 2026-12-13 に本番へ流した: 予定 9 件・履歴 294 件を送り、Sprint 14 の 12/09〜12/12 は 残り 89.5・89.5・117.5・117.5 h、見送り 0 h、見積なし 1 件で全部一致。2 回目も一致し、Laminar の履歴の行（1,965）・予定（9）・PBI（44）・Task（79）は増えなかった。
+
+### スプリント最初の重み・PBI ごとの重み・担当の結び付け（2026-12-13）
+
+- 今のボードの「重み」は、Sprint の最初の PBI の SP と Task の見積の写し（`baseline`、ADR 032）。人ごとの割合（貢献度）の器は今のボードの `/bot/scrum` に無い（PBI・Task に `weights` が無い）。だから同期は人ごとの割合を送らず、Laminar で付いた割合（`pbi` の `weights`）にも触らない。
+- 同期の 2 番目で、今のボードに `baseline` があり Laminar にまだ写しが無い Sprint に、`{"op":"baseline","sprint":N}` を送る。値を今のボードに揃える書き込み（消す値の op）と同じ 1 回に入れる。Laminar は開始日の次の日から、送らなくても最初の書き込みの前に写すので、揃える前の値で写らないようにするため。Laminar の写しは置き換えないので、2 回目からは送らない。
+- 6 番目で、Sprint ごとに今のボードと Laminar の写し（PBI の件数・SP、Task の件数・h、ref ごとの SP・見積）と写した日を照らす。今のボードにまだ無く Laminar が自動で写した Sprint は「Laminar だけ（自動）」と数えるだけ。あわせて Laminar の重みのある PBI と、合計が 100 でない PBI の件数を出す（0 でなければ終了コード 1）。
+- 同じ日に写るのは、今のボードで baseline を取った後に同期が流れたとき。朝 7:00 の同期の後に取ると、Laminar の写しは次の朝の値になる（その間に SP・見積が変われば照らし合わせが × になり、写しは置き換えないので人が直す）。
+- 担当の結び付け（Laminar の `school_people`、GitHub の login → Laminar の利用者）を入れる口は、Laminar の main（95413b8）には無い（表を読むだけで、`/bot/scrum` の op も REST も無い）。入れるには Laminar に口を足すか、D1 へ直接入れる。
