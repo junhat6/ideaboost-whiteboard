@@ -146,19 +146,37 @@ export const EXTRAS = {
             end: p.end,
           },
     ),
-  /** item は今のボードの記録の id。照合キー（ref）に直して送る。seq で照らし、同じ seq は上書きする想定。 */
-  eventOps: (events, itemIds) =>
-    events.map((e) => ({
-      op: "event",
-      seq: e.seq,
-      at: e.at,
-      actor: e.actor,
-      ref: e.item === null ? null : (itemIds[String(e.item)] ?? null),
-      sprint: e.sprint,
-      field: e.field,
-      old: e.old,
-      new: e.new,
-    })),
+  /**
+   * 今のボードの履歴 1 行を Laminar の op event に（junhat6/laminar#13 の形。at はミリ秒、同じ seq は 1 回だけ残る）。
+   * item と、親を指す値（create の new.pbi・field pbi の new）は今のボードの記録の id なので、照合キー（ref）に直す。
+   * 数のまま送ると Laminar は今の親を使う。Laminar に無い ref と、バーンダウンに使わない field は Laminar が読み飛ばす。
+   */
+  eventOps: (events, itemIds) => {
+    const refOf = (id) =>
+      id === null || id === undefined ? null : (itemIds[String(id)] ?? null);
+    return events.map((e) => {
+      let value = e.new;
+      if (
+        e.field === "create" &&
+        value &&
+        typeof value === "object" &&
+        "pbi" in value
+      )
+        value = { ...value, pbi: refOf(value.pbi) };
+      if (e.field === "pbi") value = refOf(value);
+      return {
+        op: "event",
+        seq: e.seq,
+        at: e.at,
+        actor: e.actor,
+        ref: refOf(e.item),
+        sprint: e.sprint,
+        field: e.field,
+        old: e.old,
+        new: value,
+      };
+    });
+  },
   flowPath: (sprint) => `/bot/scrum/flow?sprint=${sprint}`,
 };
 
@@ -205,38 +223,138 @@ export async function pushExtras(
 
 /** JST の日付。 */
 const day = (ms) => new Date(ms + 9 * 3600_000).toISOString().slice(0, 10);
+const round = (n) => Math.round(n * 100) / 100;
 
 /**
- * 日ごとの残り h を比べる。どちらも「日の終わりの点」と最後の「今」の点を持つ形（今のボードの /bot/scrum/flow の points）。
- * 今の点は読む時刻がずれるので比べず、日の終わりの点だけを日付で照らす。
+ * 今のボードの履歴を時刻まで再生する（worker/scrum-store.ts の replay と同じ決め方）。
+ * 返り値は記録の id → その時点の項目。
  */
-export function compareFlow(boardPoints, laminarPoints) {
+export function replayBoard(events, at) {
+  const FIELDS = [
+    "pbi",
+    "sprint",
+    "estimate",
+    "points",
+    "status",
+    "state",
+    "reason",
+    "title",
+  ];
+  const items = new Map();
+  for (const e of events) {
+    if (e.at > at) break;
+    if (e.item === null) continue;
+    if (e.field === "create") {
+      items.set(e.item, { ...e.new });
+      continue;
+    }
+    const i = items.get(e.item);
+    if (i && FIELDS.includes(e.field)) i[e.field] = e.new;
+  }
+  return items;
+}
+
+/**
+ * 今のボードの日ごとの数字を、履歴の再生から数える。残り・全体・見積なし（worker/scrum-store.ts の sprintFlow）と、
+ * 見送りの h・見積なしの未完了（worker/burndown.ts の deferredHours・openUnestimated）。
+ * 今のボードの /bot/scrum/flow は前の 3 つしか返さないので、後の 2 つをここで数え、前の 3 つで再生が正しいか確かめる。
+ */
+export function boardFlow(events, sprint, checkpoints) {
+  const dropped = (i) =>
+    i.status === "見送り" ||
+    (i.state === "closed" && i.reason === "not_planned");
+  const complete = (i) =>
+    !dropped(i) &&
+    (i.status === "完了" || (i.state === "closed" && i.reason === "completed"));
+  return checkpoints.map((at) => {
+    const items = replayBoard(events, at);
+    let total = 0,
+      remaining = 0,
+      unestimated = 0,
+      deferred = 0,
+      openUnestimated = 0;
+    for (const i of items.values()) {
+      if (i.kind !== "task") continue;
+      const s = i.sprint ?? items.get(i.pbi ?? -1)?.sprint ?? null;
+      if (s !== sprint) continue;
+      if (i.estimate === null && (dropped(i) || !complete(i)))
+        openUnestimated++;
+      if (dropped(i)) {
+        if (i.estimate !== null && i.estimate > 0) deferred += i.estimate;
+        continue;
+      }
+      if (i.estimate === null) unestimated++;
+      total += i.estimate ?? 0;
+      if (!complete(i)) remaining += i.estimate ?? 0;
+    }
+    return {
+      at,
+      totalHours: round(total),
+      remainingHours: round(remaining),
+      unestimated,
+      deferredHours: round(deferred),
+      openUnestimated,
+    };
+  });
+}
+
+export const FLOW_FIELDS = [
+  "remainingHours",
+  "deferredHours",
+  "openUnestimated",
+];
+
+/**
+ * 日ごとの数字を比べる。どちらも「日の終わりの点」と最後の「今」の点を持つ形（/bot/scrum/flow の points）。
+ * 今の点は読む時刻がずれるので比べず、日の終わりの点だけを JST の日付で照らす。Laminar の null の点は「無い」。
+ */
+export function compareFlow(boardPoints, laminarPoints, fields = FLOW_FIELDS) {
   const byDay = (pts) => {
     const m = new Map();
-    for (const p of pts.slice(0, -1)) m.set(day(p.at - 1), p.remainingHours);
+    for (const p of pts.slice(0, -1)) if (p) m.set(day(p.at - 1), p);
     return m;
   };
   const a = byDay(boardPoints),
     b = byDay(laminarPoints);
   const days = [...new Set([...a.keys(), ...b.keys()])].sort();
-  const rows = days.map((d) => ({
-    day: d,
-    board: a.get(d) ?? null,
-    laminar: b.get(d) ?? null,
-  }));
-  return {
-    rows,
-    ok: rows.length > 0 && rows.every((r) => r.board === r.laminar),
-  };
+  const rows = days.map((d) => {
+    const x = a.get(d) ?? null,
+      y = b.get(d) ?? null;
+    const values = Object.fromEntries(
+      fields.map((f) => [
+        f,
+        { board: x?.[f] ?? null, laminar: y?.[f] ?? null },
+      ]),
+    );
+    return {
+      day: d,
+      values,
+      ok: fields.every(
+        (f) =>
+          values[f].board !== null && values[f].board === values[f].laminar,
+      ),
+    };
+  });
+  return { rows, fields, ok: rows.length > 0 && rows.every((r) => r.ok) };
 }
 
-export function formatFlow({ rows }) {
+const LABEL = {
+  remainingHours: "残り h",
+  deferredHours: "見送り h",
+  openUnestimated: "見積なし（未完了）件",
+  totalHours: "全体 h",
+};
+export function formatFlow({ rows, fields }) {
+  const cell = (v) =>
+    v.board === v.laminar
+      ? String(v.board ?? "—")
+      : `${v.board ?? "—"} → ${v.laminar ?? "—"}`;
   return [
-    "| 日（JST） | 今のボードの残り h | Laminar の残り h | 一致 |",
-    "|---|---|---|---|",
+    `| 日（JST） | ${fields.map((f) => LABEL[f] ?? f).join(" | ")} | 一致 |`,
+    `|---|${fields.map(() => "---").join("|")}|---|`,
     ...rows.map(
       (r) =>
-        `| ${r.day} | ${r.board ?? "—"} | ${r.laminar ?? "—"} | ${r.board === r.laminar ? "○" : "×"} |`,
+        `| ${r.day} | ${fields.map((f) => cell(r.values[f])).join(" | ")} | ${r.ok ? "○" : "×"} |`,
     ),
   ].join("\n");
 }
