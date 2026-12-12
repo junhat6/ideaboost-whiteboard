@@ -469,3 +469,137 @@ export function formatBaselines({ rows }, w) {
     `| 合計が 100 でない PBI | 器なし | ${w.notHundred} |`,
   ].join("\n");
 }
+
+/*
+ * レビュー用まとめの反省・残った理由（今のボードの review-notes → Laminar の school_review_notes、junhat6/laminar#30）。
+ *
+ * - 今のボード: GET /bot/scrum/review-notes?sprint=N → {notes: {[field]: {text, revision}}}。field は good・change・
+ *   reason:<画面の Task の id>。記録が正本の Sprint では Task の id は `scrum-<記録の id>` なので、extras.itemIds で ref に直す。
+ *   GitHub が正本だった頃の理由（GitHub の項目の id）は ref に直せないので、写さずに数える。
+ * - Laminar: GET /api/school/review/notes?sprint=N、POST /api/school/review/notes {ops:[{op:"note", sprint, field, text}]}。
+ *   revision を付けないと上書き。今のボードにある欄で、文が違うものだけを送る。Laminar にだけある欄（人が書いたもの）は
+ *   送らない（消さない・上書きしない）。空の文は送らない（空は Laminar で欄を消す意味になるため）。
+ */
+export const REVIEW_PATHS = {
+  board: (n) => `/review-notes?sprint=${n}`,
+  laminar: (n) => `/api/school/review/notes?sprint=${n}`,
+  write: "/api/school/review/notes",
+};
+const REVIEW_KINDS = ["good", "change", "reason"];
+const kindOf = (field) => (field.startsWith("reason:") ? "reason" : field);
+
+/** 今のボードの 1 Sprint の欄を Laminar の欄の名前に直す。直せない理由は unmapped に数える。 */
+export function mapReviewFields(notes, itemIds, laminarTaskRefs) {
+  const out = {};
+  let unmapped = 0;
+  for (const [field, note] of Object.entries(notes ?? {})) {
+    const text = note?.text ?? "";
+    if (!text) continue;
+    if (field === "good" || field === "change") out[field] = text;
+    else if (field.startsWith("reason:")) {
+      const m = field.slice(7).match(/^scrum-(\d+)$/);
+      const ref = m ? itemIds[m[1]] : undefined;
+      if (ref && laminarTaskRefs.has(ref)) out[`reason:${ref}`] = text;
+      else unmapped++;
+    }
+  }
+  return { fields: out, unmapped };
+}
+
+/** 送る op（今のボードにあって Laminar と文が違う欄だけ）。 */
+export function reviewNoteOps(sprint, mapped, laminarNotes) {
+  return Object.entries(mapped)
+    .filter(([field, text]) => (laminarNotes?.[field]?.text ?? "") !== text)
+    .map(([field, text]) => ({ op: "note", sprint, field, text }));
+}
+
+/** 欄の種類ごとの件数（中身は数えない）。 */
+const countKinds = (fields) => {
+  const c = Object.fromEntries(REVIEW_KINDS.map((k) => [k, 0]));
+  for (const f of Object.keys(fields)) c[kindOf(f)]++;
+  return c;
+};
+
+/** Sprint ごとに、今のボード（写せる欄）と Laminar の欄の件数・違う欄の数・直せない理由・Laminar だけの欄を照らす。 */
+export function reviewCheck(sprint, mapped, unmapped, laminarNotes) {
+  const lam = Object.fromEntries(
+    Object.entries(laminarNotes ?? {}).filter(([, n]) => n?.text),
+  );
+  const diff = Object.entries(mapped).filter(
+    ([f, t]) => lam[f]?.text !== t,
+  ).length;
+  const laminarOnly = Object.keys(lam).filter((f) => !(f in mapped)).length;
+  return {
+    sprint,
+    board: countKinds(mapped),
+    laminar: countKinds(lam),
+    unmapped,
+    laminarOnly,
+    diff,
+    ok: diff === 0,
+  };
+}
+
+export function formatReview(rows) {
+  const k = (c) => REVIEW_KINDS.map((x) => c[x]).join("/");
+  return [
+    "| Sprint | 今のボード（good/change/理由） | Laminar（good/change/理由） | 直せない理由 | Laminar だけ（残す） | 違う欄 | 一致 |",
+    "|---|---|---|---|---|---|---|",
+    ...rows.map(
+      (r) =>
+        `| ${r.sprint} | ${k(r.board)} | ${k(r.laminar)} | ${r.unmapped} | ${r.laminarOnly} | ${r.diff} | ${r.hidden ? "今のボードで読めない" : r.ok ? "○" : "×"} |`,
+    ),
+  ].join("\n");
+}
+
+/**
+ * 今のボードの反省を Laminar へ写して照らす。boardGet(path) は今のボードの /bot/scrum の下を読む関数。
+ * 今のボードに読み口が無ければ（404 not_found・503）写さずに知らせる。dryRun なら送らない。
+ */
+export async function pushReviewNotes(
+  api,
+  boardGet,
+  doc,
+  lam,
+  sprints,
+  { dryRun = false, log = console.log } = {},
+) {
+  const taskRefs = new Set(lam.tasks.map((t) => t.ref).filter(Boolean));
+  const plans = [];
+  for (const n of sprints) {
+    const b = await boardGet(REVIEW_PATHS.board(n));
+    if (b === null) {
+      log(`反省: 今のボードに読み口が無いので写さない（Sprint ${n}）`);
+      return { rows: [], available: false, sent: 0 };
+    }
+    const { fields, unmapped } = mapReviewFields(
+      b.notes ?? {},
+      doc.extras.itemIds,
+      taskRefs,
+    );
+    const l = await api.get(REVIEW_PATHS.laminar(n));
+    plans.push({
+      n,
+      fields,
+      unmapped,
+      hidden: Boolean(b.hidden),
+      ops: reviewNoteOps(n, fields, l.notes),
+    });
+  }
+  const ops = plans.flatMap((p) => p.ops);
+  if (dryRun) {
+    log(`反省: 送る欄 ${ops.length} 件（--dry-run: 送らない）`);
+    return { rows: [], available: true, sent: 0 };
+  }
+  for (let i = 0; i < ops.length; i += 200)
+    await api.post(REVIEW_PATHS.write, { ops: ops.slice(i, i + 200) });
+  const rows = [];
+  for (const p of plans) {
+    const l = await api.get(REVIEW_PATHS.laminar(p.n));
+    rows.push({
+      ...reviewCheck(p.n, p.fields, p.unmapped, l.notes),
+      hidden: p.hidden,
+    });
+  }
+  return { rows, available: true, sent: ops.length };
+}

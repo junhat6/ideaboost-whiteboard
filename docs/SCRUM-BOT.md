@@ -134,3 +134,11 @@ Laminar に履歴と予定の器と op が入った（junhat6/laminar#13）。�
 - Sprint の最初に決めた人ごとの割合（シートにある）は、1 回だけの手順 `node scripts/scrum-weights-laminar.mjs --sheet <id> --tab <タブ> --sprint <N> --columns <列と login の対応のファイル> --decided <決めた日> [--dry-run]` で Laminar の `pbi` の `weights` に入れる。シートは gog（読むだけ）でその場で読み、名前の列は git の外の対応（「列：名前=login・…」）で login に直す。Issue 番号か題で ref に当て、当てられない行・合計が 100 でない行は入れず、Laminar にもう別の重みがある PBI は上書きしない。出すのは件数だけ。
 - Laminar の `pbi` の op に出どころ（source・note）の欄は無いので、決めた日は requestId（`sheet-weights-<決めた日>-…`）にだけ残る。最初に付けた重みは Laminar の `school_weights.first` に残り（上書きしない）、Sprint の写しに重みが無い PBI は `first` が開始の値になる。
 - 2026-12-13 に Sprint 14 を入れた（12/9 に決めた「12-9 立て直し」のタブ）: 16 行を全部当てて送り、合計が 100 でない行・当てられない行は 0。Laminar の Sprint 14 の PBI で行が無いのは 1 件（後から足した PBI）。Sprint 14 の写し（12/13 に自動で写った、重みなし）は変わらず、開始の値に重みのある PBI は 16 件。
+
+### レビュー用まとめの反省・残った理由（2026-12-13）
+
+- 今のボードに、bot が読むだけの `GET /bot/scrum/review-notes?sprint=N` を足した（合言葉の検査は `/bot/scrum` と同じ。無ければ 404、違えば 401。書き込みの道は無く、`/api/scrum` には置かない）。中身は画面のレビュー用まとめと同じ観測 DO の `GET /api/review-notes` で、公開範囲も DO が確かめる（見えない Sprint は 404 `sprint_not_found`）。返す形は `{ok, sprint, notes: {[field]: {text, revision}}}`。
+- 同期の 7 番目で、Sprint ごとに Laminar の `school_review_notes`（`POST /api/school/review/notes`、junhat6/laminar#30）へ写す。good・change はそのまま、`reason:scrum-<記録の id>` は `reason:<ideaboost_ref>` に直す（Laminar にその Task があるときだけ）。GitHub が正本だった頃の理由（GitHub の項目の id）は直せないので、写さずに件数を出す。
+- 今のボードにあって文が違う欄だけを、revision なし（上書き）で送る。Laminar にだけある欄（人が Laminar で書いたもの）は送らないので、消えも上書きもされない。空の欄は送らない（Laminar では空が「消す」意味のため）。今のボードで消した欄は Laminar に残る。
+- 表は Sprint ごとの good/change/理由の件数・直せない理由・Laminar だけの欄・違う欄（中身の文は出さない）。違う欄があれば終了コード 1。今のボードに読み口が無い間（出す前）は写さずに進む。
+- PBI の本文（デモゴールなどの見出し）は、取り込みの REST の `body` で毎回照らして写している（2026-12-13: 見出しのある PBI は今のボード 9・Laminar 9）。

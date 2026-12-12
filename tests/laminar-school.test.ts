@@ -11,6 +11,8 @@ import {
   baselineOps,
   baselineCheck,
   weightsCheck,
+  pushReviewNotes,
+  formatReview,
 } from "../scripts/laminar-school.mjs";
 import { botRequests } from "../scripts/scrum-import-laminar.mjs";
 
@@ -372,4 +374,76 @@ test("重みは付いている PBI と、合計が 100 でない PBI を数え�
     ],
   });
   assert.deepEqual(w, { pbis: 4, weighted: 3, notHundred: 1, ok: false });
+});
+
+test("反省は欄を ref に直して違う欄だけ送り、Laminar だけの欄は残し、2 回目は何も送らない", async () => {
+  const board: Record<number, Record<string, { text: string }>> = {
+    14: {
+      good: { text: "よかったこと" },
+      change: { text: "" }, // 空は送らない
+      "reason:scrum-7": { text: "残った理由" },
+      "reason:scrum-8": { text: "Laminar に無い Task" },
+      "reason:I_kwGitHub": { text: "GitHub の頃の理由" },
+    },
+    13: {},
+  };
+  // 作り物の Laminar: 欄の保存と、人が書いた欄（Laminar だけ）。
+  const store: Record<number, Record<string, { text: string }>> = {
+    14: { change: { text: "人が Laminar で書いた" } },
+    13: {},
+  };
+  const posts: unknown[] = [];
+  const api = {
+    get: async (p: string) => ({
+      notes: store[Number(p.split("sprint=")[1])],
+    }),
+    post: async (_p: string, body: { ops: Row[] }) => {
+      posts.push(body);
+      for (const o of body.ops)
+        store[o.sprint as number][o.field as string] = {
+          text: o.text as string,
+        };
+    },
+  };
+  const boardGet = async (p: string) => ({
+    ok: true,
+    notes: board[Number(p.split("sprint=")[1])],
+  });
+  const d = { extras: { itemIds: { "7": "ideaboost:7", "8": "ideaboost:8" } } };
+  const l = { tasks: [{ ref: "ideaboost:7" }] };
+  const quiet = { log: () => {} };
+
+  const first = await pushReviewNotes(api, boardGet, d, l, [13, 14], quiet);
+  assert.equal(first.sent, 2);
+  assert.deepEqual(store[14], {
+    change: { text: "人が Laminar で書いた" },
+    good: { text: "よかったこと" },
+    "reason:ideaboost:7": { text: "残った理由" },
+  });
+  const r14 = first.rows.find((r: Row) => r.sprint === 14);
+  assert.deepEqual(
+    { ...r14, board: r14.board, laminar: r14.laminar },
+    {
+      sprint: 14,
+      board: { good: 1, change: 0, reason: 1 },
+      laminar: { good: 1, change: 1, reason: 1 },
+      unmapped: 2,
+      laminarOnly: 1,
+      diff: 0,
+      ok: true,
+      hidden: false,
+    },
+  );
+  assert.doesNotMatch(
+    formatReview(first.rows),
+    /よかった|理由の文|Laminar で書いた/,
+  );
+
+  const second = await pushReviewNotes(api, boardGet, d, l, [13, 14], quiet);
+  assert.equal(second.sent, 0);
+  assert.equal(posts.length, 1);
+
+  // 今のボードに読み口が無ければ（出す前）写さない。
+  const none = await pushReviewNotes(api, async () => null, d, l, [14], quiet);
+  assert.deepEqual(none, { rows: [], available: false, sent: 0 });
 });
