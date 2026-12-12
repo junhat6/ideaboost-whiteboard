@@ -131,3 +131,6 @@ Laminar に履歴と予定の器と op が入った（junhat6/laminar#13）。�
 - 担当の結び付け（Laminar の `school_people`、GitHub の login → Laminar の利用者）は、1 回だけの手順 `node scripts/scrum-people-laminar.mjs <members.txt のパス> [--dry-run]` で入れる（Laminar の `person` op、junhat6/laminar#23。毎朝の同期には入れない）。members.txt は git の外の対応表（1 行に login とメール）。Laminar の利用者にメールの当たる人は userId で、居ない人は行の最初のメールで送り、出すのは件数だけ。同じ login は置き換わるので流し直してよい。
 - linked でない人は、その人が初めて Laminar にログインした後の次の `/bot/scrum` の読み書きで結ばれ、担当が付く（ログインに使うメールが行の最初のメールと違うときは、行の並びを直して流し直す）。
 - 2026-12-13 に入れた: 6 人（利用者で 1・メールで待つ 5）、結ばれたのは 1 人。同期の後、Laminar の担当が付いた issue は 123 件中 54 件。
+- Sprint の最初に決めた人ごとの割合（シートにある）は、1 回だけの手順 `node scripts/scrum-weights-laminar.mjs --sheet <id> --tab <タブ> --sprint <N> --columns <列と login の対応のファイル> --decided <決めた日> [--dry-run]` で Laminar の `pbi` の `weights` に入れる。シートは gog（読むだけ）でその場で読み、名前の列は git の外の対応（「列：名前=login・…」）で login に直す。Issue 番号か題で ref に当て、当てられない行・合計が 100 でない行は入れず、Laminar にもう別の重みがある PBI は上書きしない。出すのは件数だけ。
+- Laminar の `pbi` の op に出どころ（source・note）の欄は無いので、決めた日は requestId（`sheet-weights-<決めた日>-…`）にだけ残る。最初に付けた重みは Laminar の `school_weights.first` に残り（上書きしない）、Sprint の写しに重みが無い PBI は `first` が開始の値になる。
+- 2026-12-13 に Sprint 14 を入れた（12/9 に決めた「12-9 立て直し」のタブ）: 16 行を全部当てて送り、合計が 100 でない行・当てられない行は 0。Laminar の Sprint 14 の PBI で行が無いのは 1 件（後から足した PBI）。Sprint 14 の写し（12/13 に自動で写った、重みなし）は変わらず、開始の値に重みのある PBI は 16 件。
