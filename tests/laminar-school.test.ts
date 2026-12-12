@@ -5,6 +5,9 @@ import {
   genreOrderCheck,
   pushExtras,
   compareFlow,
+  formatFlow,
+  boardFlow,
+  EXTRAS,
 } from "../scripts/laminar-school.mjs";
 
 // Laminar の get_scrum のジャンル・並びを今のボードに合わせる契約と、履歴・予定は器があるときだけ送る契約、
@@ -100,16 +103,152 @@ test("履歴・予定は Laminar に器が無ければ送らず、あれば ref 
   assert.match(String(posts[0].requestId), /^[A-Za-z0-9_.:-]{12,80}$/);
 });
 
-test("日ごとの残り h は日の終わりの点を JST の日付で照らし、最後の「今」の点は比べない", () => {
-  const end = (d: string) => Date.parse(`${d}T00:00:00+09:00`) + 86400_000;
+test("履歴は item と親（create の new.pbi・field pbi の new）を ref に直して送る", () => {
+  const ops = EXTRAS.eventOps(
+    [
+      {
+        seq: 1,
+        at: 5,
+        actor: "bot",
+        item: 2,
+        sprint: null,
+        field: "create",
+        old: null,
+        new: { kind: "task", pbi: 1, estimate: 2 },
+      },
+      {
+        seq: 2,
+        at: 6,
+        actor: "bot",
+        item: 2,
+        sprint: null,
+        field: "pbi",
+        old: 1,
+        new: 3,
+      },
+      {
+        seq: 3,
+        at: 7,
+        actor: "bot",
+        item: null,
+        sprint: 14,
+        field: "baseline",
+        old: null,
+        new: { pbis: 1 },
+      },
+    ],
+    { "1": "github:1", "2": "task-x", "3": "github:3" },
+  );
+  assert.deepEqual(ops[0], {
+    op: "event",
+    seq: 1,
+    at: 5,
+    actor: "bot",
+    ref: "task-x",
+    sprint: null,
+    field: "create",
+    old: null,
+    new: { kind: "task", pbi: "github:1", estimate: 2 },
+  });
+  assert.equal(ops[1].new, "github:3");
+  assert.equal(ops[2].ref, null);
+});
+
+// 作り物の履歴: Sprint 14 の PBI 1 つに Task 3 つ（見積 4h・見積なし・見積 2h）。2 日目に 2h を見送り、4h を完了。
+const end = (d: string) => Date.parse(`${d}T00:00:00+09:00`) + 86400_000;
+const t0 = Date.parse("2026-12-09T10:00:00+09:00");
+const t1 = Date.parse("2026-12-10T10:00:00+09:00");
+const ev = (
+  seq: number,
+  at: number,
+  item: number,
+  field: string,
+  value: unknown,
+) => ({
+  seq,
+  at,
+  actor: "bot",
+  item,
+  sprint: null,
+  field,
+  old: null,
+  new: value,
+});
+const history = [
+  ev(1, t0, 1, "create", {
+    kind: "pbi",
+    pbi: null,
+    sprint: 14,
+    estimate: null,
+    points: 3,
+    status: null,
+    state: "open",
+    reason: null,
+    title: "x",
+  }),
+  ev(2, t0, 2, "create", {
+    kind: "task",
+    pbi: 1,
+    sprint: null,
+    estimate: 4,
+    points: null,
+    status: null,
+    state: "open",
+    reason: null,
+    title: "x",
+  }),
+  ev(3, t0, 3, "create", {
+    kind: "task",
+    pbi: 1,
+    sprint: null,
+    estimate: null,
+    points: null,
+    status: null,
+    state: "open",
+    reason: null,
+    title: "x",
+  }),
+  ev(4, t0, 4, "create", {
+    kind: "task",
+    pbi: 1,
+    sprint: null,
+    estimate: 2,
+    points: null,
+    status: null,
+    state: "open",
+    reason: null,
+    title: "x",
+  }),
+  ev(5, t1, 4, "status", "見送り"),
+  ev(6, t1, 2, "state", "closed"),
+  ev(7, t1, 2, "reason", "completed"),
+];
+
+test("今のボードの履歴の再生は、残り・見送りの h・見積なしの未完了を日ごとに数える", () => {
+  const pts = boardFlow(history, 14, [end("2026-12-09"), end("2026-12-10")]);
+  assert.deepEqual(
+    pts.map((p: Row) => [
+      p.remainingHours,
+      p.totalHours,
+      p.unestimated,
+      p.deferredHours,
+      p.openUnestimated,
+    ]),
+    [
+      [6, 6, 1, 0, 1],
+      [0, 4, 1, 2, 1],
+    ],
+  );
+});
+
+test("日ごとの数字は日の終わりの点を JST の日付で照らし、「今」の点と Laminar の null の日は一致にしない", () => {
   const board = [
-    { at: end("2026-12-09"), remainingHours: 100 },
-    { at: end("2026-12-10"), remainingHours: 90 },
-    { at: Date.now(), remainingHours: 80 },
+    ...boardFlow(history, 14, [end("2026-12-09"), end("2026-12-10")]),
+    { at: Date.now(), remainingHours: 0, deferredHours: 2, openUnestimated: 1 },
   ];
   const same = compareFlow(board, [
     ...board.slice(0, 2),
-    { at: Date.now() + 5, remainingHours: 79 },
+    { ...board[2], at: Date.now() + 5, remainingHours: 9 },
   ]);
   assert.equal(same.ok, true);
   assert.deepEqual(
@@ -118,8 +257,10 @@ test("日ごとの残り h は日の終わりの点を JST の日付で照らし
   );
   const off = compareFlow(board, [
     board[0],
-    { ...board[1], remainingHours: 0 },
+    { ...board[1], deferredHours: 0 },
     board[2],
   ]);
   assert.equal(off.ok, false);
+  assert.match(formatFlow(off), /2 → 0/);
+  assert.equal(compareFlow(board, [null, board[1], board[2]]).ok, false);
 });

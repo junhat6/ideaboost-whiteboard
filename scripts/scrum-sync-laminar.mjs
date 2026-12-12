@@ -42,6 +42,7 @@ import {
   EXTRAS,
   compareFlow,
   formatFlow,
+  boardFlow,
 } from "./laminar-school.mjs";
 
 const run = promisify(execFile);
@@ -154,22 +155,49 @@ async function main() {
   if (can.events) {
     const current = doc.sprints.find((s) => s.status === "active");
     if (current) {
-      const n = current.externalRef.replace(/^sprint:/, "");
+      const n = Number(current.externalRef.replace(/^sprint:/, ""));
       const board = await fetch(`${base}/flow?sprint=${n}`, {
         headers: { authorization: `Bearer ${env.SCRUM_BOT_SECRET}` },
       }).then((r) => r.json());
+      // 今のボードの /flow は残り・全体・見積なししか返さない。同じ時点を履歴から再生して見送りの h・見積なしの未完了を
+      // 数え、再生が /flow の 3 つと合うこと（同期の側の再生が正しいこと）を先に確かめる。
+      const replayed = boardFlow(
+        doc.extras.events,
+        n,
+        board.points.map((p) => p.at),
+      );
+      const self = compareFlow(board.points, replayed, [
+        "remainingHours",
+        "totalHours",
+        "unestimated",
+      ]);
+      const truth = board.points.map((p, i) => ({
+        ...p,
+        deferredHours: replayed[i].deferredHours,
+        openUnestimated: replayed[i].openUnestimated,
+      }));
       const laminar = await api.get(EXTRAS.flowPath(n));
-      const flow = compareFlow(board.points, laminar.points ?? []);
-      console.log(`Sprint ${n} の日ごとの残り h（今のボード → Laminar）`);
+      const flow = compareFlow(truth, laminar.points ?? []);
+      console.log(
+        `Sprint ${n} の日ごとの数字（今のボード → Laminar、違えば「今のボード → Laminar」）`,
+      );
       console.log(formatFlow(flow));
-      flowOk = flow.ok;
+      if (!self.ok)
+        console.error(
+          "同期の側の再生が今のボードの /flow と合いません（見送りの h・見積なしの件数は当てにならない）:\n" +
+            formatFlow(self),
+        );
+      flowOk = flow.ok && self.ok;
     }
   }
 
   if (!check.ok || !flowOk) {
     console.error(
       "照らし合わせが合いません:",
-      [!check.ok && "ジャンル・並び", !flowOk && "日ごとの残り h"]
+      [
+        !check.ok && "ジャンル・並び",
+        !flowOk && "日ごとの残り h・見送り h・見積なし",
+      ]
         .filter(Boolean)
         .join(" / "),
     );
