@@ -55,3 +55,22 @@ Status は `未整理・壁打ち中・着手可能・作業中・レビュー�
 - 手で動かす: `launchctl kickstart -k gui/$(id -u)/com.junhat6.ideaboost-discord-avatars`。
 - Discord の CDN は `size=192` を 400 で断る（2 の累乗などしか受けない）。192px の枠には CDN の 256px を入れる（2026-12-10、初回の同期が 6 人とも `cdn 400` で落ちた）。
 - 対象は `member` に `discord` を入れた人だけ。入れたその日のうちに見たいときは手で動かす。
+
+## Laminar（Projektor の fork）への書き出し（2026-12-12）
+
+記録を Laminar（TAJD/projektor の fork、junhat6/laminar）へ載せ替えるため、`scripts/scrum-export-projektor.mjs` が `GET /bot/scrum`（本文あり）・`/history`（全件）・`/baseline`（最初の重みのある Sprint）を読み、Projektor の形の JSON にする。GET だけで、記録にも Laminar にも書かない（取り込みは Laminar 側の仕事）。
+
+```sh
+SCRUM_BOT_SECRET="$(op read 'op://Automation/ideaboost SCRUM_BOT_SECRET/credential')" \
+  node scripts/scrum-export-projektor.mjs --out "$(mktemp -d)/scrum-projektor.json"
+```
+
+書き出した JSON は題・本文・担当を含むので、リポジトリに入れず `mktemp -d` に置く（ファイルは 600）。
+
+- 対応: Sprint → Sprint（名前・目標・開始日とレビュー日を JST の Unix 秒・状態は今日と日付から planned / active / completed）、PBI → type `story`、Task → type `task`（`parentId` は親 PBI の照合キー、Sprint は自分か親）、SP → custom field `story_points`、見積もり → `estimate_hours`、担当 → GitHub の login のまま、ジャンル → ラベル。
+- Status は 7 つの task status（key・名前・category）で書き出す。見送りは category `cancelled` の「見送り」。Projektor は開閉を持たないので、閉じたものは済み（completed）なら「完了」、予定外（not_planned）なら「見送り」にする（バーンダウンと同じ決め方）。元の Status と開閉は `extras.items` に残す。
+- 照合キー: Projektor の issue に外部 ID の列が無いので、custom field `ideaboost_ref` に bot の ref（無ければ `ideaboost:<番号>`）を入れる。Laminar の取り込みはこれで既存を探して直し、何度流しても二重にしない。`sprintId`・`parentId` は JSON の中の照合キー（`sprint:<番号>`・項目の照合キー）で、取り込みで UUID に直す。
+- 器が無いので `extras` に残すもの: 履歴（events）、スプリント最初の重み（baselines）、PBI の並び（rank）、予定（plan）、元の Status・開閉・番号・時刻、記録の id → 照合キー、Projektor の上限（目標 2000 字・本文 50000 字）を超えて切った値の全文。
+- 書き出さないもの: メンバーの呼び名・Discord の ID・アイコン（実名に当たりうるため）。
+- 照らし合わせ: Sprint ごとの PBI の件数・SP・Task の件数・見積もり時間（見送りも含めた合計）・完了の件数（PBI・Task）を、元の記録と書き出した形から別々に数えて表にする（数字だけ）。1 つでも違う・親につながらない Task・重なる照合キーがあれば終了コード 1。読んでいる間に記録が変わったら止まる（流し直す）。
+- 形を合わせた Projektor: 057bccf（2026-12-12）の `apps/api/src/schemas`（sprints・issues・task-statuses・custom-fields）と MCP の `create_issues`（50 件ずつ）・`move_issues_to_sprint`。
