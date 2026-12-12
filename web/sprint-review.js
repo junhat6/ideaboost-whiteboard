@@ -186,7 +186,7 @@ export function reviewModel({
   const unknownSp = planned.filter((p) => p.spUnknown).length;
   return {
     added: addedDuring(since, lanes, tasks, entered),
-    left: leftDuring(since, left),
+    left: leftDuring(since, left, [...lanes, ...tasks]),
     stalls: stallsDuring(since, stalls, lanes, tasks),
     dailies: dailiesDuring(since, dailies),
     sprint: sprint || "",
@@ -220,10 +220,11 @@ export function reviewModel({
   };
 }
 
-const ISSUE_URL = "https://github.com/engineer-first/idea-boost/issues/";
 const LEFT_KINDS = ["moved", "cancelled", "out"];
 // 途中で抜けたタスク。記録が使える現在 Sprint のときだけ返し、別の Sprint へ・見送り/取消・Sprint 外の順に並べる。
-function leftDuring(since, left) {
+// リンクは板の項目が持つ URL だけ（番号から GitHub の Issue の URL を作らない。記録が正本の間は URL が無く、
+// 番号から作ると移したときに not planned で閉じた元の Issue や、番号の重なる別の Issue へつながる）。
+function leftDuring(since, left, known = []) {
   if (
     typeof since !== "string" ||
     !left ||
@@ -240,7 +241,10 @@ function leftDuring(since, left) {
       return {
         kind: i.kind,
         number,
-        url: number ? `${ISSUE_URL}${number}` : "",
+        url:
+          (number &&
+            known.find((x) => x?.number === number && x.url)?.url) ||
+          "",
         to: i.kind === "moved" && typeof i.to === "string" ? i.to : "",
         transient: i.transient === true,
       };

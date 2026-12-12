@@ -166,9 +166,10 @@ test("記録から作った板とバーンダウンの観測は、今の画面�
   assert.equal(board.tasks.length, expected.tasks);
   assert.deepEqual(board.storyPoints.values, { 10: 3, 20: 5 });
   assert.equal(board.lanes[0].number, 20);
-  assert.equal(
-    board.lanes[0].url,
-    "https://github.com/engineer-first/idea-boost/issues/20",
+  // 取り込んだ項目も GitHub の Issue へつながない（元の Issue は移したときに not planned で閉じてあり、
+  // 板から開くと見送りに見える）。番号は元の Issue 番号のまま。
+  assert.ok(
+    [...board.lanes, ...board.tasks].every((i: any) => i.url === null),
   );
   // 板の上で編集できる（画面は projectItemId が文字列のときだけ Status・親・並べ替えを出す）。
   assert.ok(
