@@ -14,6 +14,8 @@
  *    baseline の op を送る。Sprint ごとに今のボードと Laminar の写しを照らし、PBI ごとの重みの件数・合計が 100 でない件数を出す。
  * 7. レビュー用まとめの反省・残った理由を Laminar の school_review_notes へ写し、Sprint ごと・欄の種類ごとの件数を照らす
  *    （Laminar にだけある欄は消さない・上書きしない）。今のボードに読み口が無ければ写さない。
+ * 繰り越し: Laminar は終わった Sprint の開いた PBI・Task を自分で次の Sprint へ移す（laminar-carry.mjs）。2 の前に Laminar へ
+ *    carry の op を送って Laminar の側で移し、送る形にも同じ決まりを当ててから取り込み・照らす（5 の基準の再生にも足す）。
  * 8. PR の跡: 5 つのリポジトリの PR を gh（読めなければ GitHub App の 1 時間のトークン）で読み、Laminar の
  *    POST /bot/scrum/prs へ送る（laminar-prs.mjs。単独では npm run scrum:prs-laminar）。読めないリポジトリがあれば終了コード 1。
  *
@@ -58,6 +60,7 @@ import {
   formatReview,
 } from "./laminar-school.mjs";
 import { pushPrs, formatPrs } from "./laminar-prs.mjs";
+import { carryDoc, carryEvents, withEvents } from "./laminar-carry.mjs";
 
 const run = promisify(execFile);
 export const SECRETS = {
@@ -121,6 +124,24 @@ function boardReader(base, key) {
   };
 }
 
+/**
+ * Laminar に自分の繰り越しをさせる（/bot/scrum の carry の op）。carry の op を知らない Laminar（入れる前）は 400 で
+ * 断るので、そのときは何もせず進む（送る形に当てた決まりだけで照らす）。
+ */
+async function carryOnLaminar(api) {
+  try {
+    await api.post("/bot/scrum", {
+      requestId: requestId("carry", [{ op: "carry" }]),
+      ops: [{ op: "carry" }],
+    });
+  } catch (e) {
+    if (e.status !== 400) throw e;
+    console.log(
+      "Laminar はまだ carry の op を持っていません（繰り越しは送る形だけで当てる）",
+    );
+  }
+}
+
 const sprintNumbers = (doc) =>
   doc.sprints.map((s) => Number(s.externalRef.replace(/^sprint:/, "")));
 
@@ -134,8 +155,8 @@ async function main() {
   console.log("1. 今のボードを読む（読むだけ）");
   const base = (env.SCRUM_BOT_URL || DEFAULT_URL).replace(/\/$/, "");
   const data = await readAll(base, env.SCRUM_BOT_SECRET);
-  const doc = toProjektor(data);
-  const exported = reconcile(data.snapshot, doc);
+  const exportedDoc = toProjektor(data);
+  const exported = reconcile(data.snapshot, exportedDoc);
   console.log(formatTable(exported));
   if (!exported.ok) {
     console.error(
@@ -144,11 +165,18 @@ async function main() {
     );
     process.exit(1);
   }
+  // Laminar の自動の繰り越しと同じ決まりを、送る形に当てる（今のボードは読むだけ）。
+  const { doc, moved } = carryDoc(exportedDoc);
+  const sprintsMoved = [...new Set(moved.map((m) => m.from))];
+  console.log(
+    `繰り越し（Laminar と同じ決まり）: ${moved.length ? `Sprint ${sprintsMoved.join("・")} から ${moved[0].to} へ PBI ${moved.filter((m) => m.type === "story").length} 件・Task ${moved.filter((m) => m.type === "task").length} 件` : "なし"}`,
+  );
 
   console.log(
     `\n2. Laminar へ取り込む${dryRun ? "（--dry-run: 書かない）" : ""}`,
   );
   const api = laminarFromEnv(env);
+  if (!dryRun) await carryOnLaminar(api);
   // 今のボードに baseline のある Sprint のうち、Laminar にまだ写しが無いもの（Laminar の写しは置き換えない）。
   const before = await readLaminarBaselines(
     api,
@@ -213,21 +241,27 @@ async function main() {
       }).then((r) => r.json());
       // 今のボードの /flow は残り・全体・見積なししか返さない。同じ時点を履歴から再生して見送りの h・見積なしの未完了を
       // 数え、再生が /flow の 3 つと合うこと（同期の側の再生が正しいこと）を先に確かめる。
-      const replayed = boardFlow(
-        doc.extras.events,
-        n,
-        board.points.map((p) => p.at),
-      );
+      const ats = board.points.map((p) => p.at);
+      const replayed = boardFlow(doc.extras.events, n, ats);
       const self = compareFlow(board.points, replayed, [
         "remainingHours",
         "totalHours",
         "unestimated",
       ]);
-      const truth = board.points.map((p, i) => ({
-        ...p,
-        deferredHours: replayed[i].deferredHours,
-        openUnestimated: replayed[i].openUnestimated,
-      }));
+      // 繰り越した項目があれば、今のボードの /flow には入っていないので、その分を足した再生を基準にする。
+      const carried = carryEvents(doc, moved);
+      const withCarry = carried.length
+        ? boardFlow(withEvents(doc.extras.events, carried), n, ats)
+        : null;
+      const truth = board.points.map((p, i) =>
+        withCarry
+          ? { ...p, ...withCarry[i] }
+          : {
+              ...p,
+              deferredHours: replayed[i].deferredHours,
+              openUnestimated: replayed[i].openUnestimated,
+            },
+      );
       const laminar = await api.get(EXTRAS.flowPath(n));
       const flow = compareFlow(truth, laminar.points ?? []);
       console.log(
