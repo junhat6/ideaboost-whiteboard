@@ -74,7 +74,14 @@ export function desired(issue, { sprintIds, statusIds, typeIds, refIds }) {
     typeId: typeIds[issue.type],
     sprintId,
     parentRef: issue.parentId,
-    parentId: issue.parentId ? (refIds[issue.parentId] ?? null) : null,
+    // PBI（Story）の親は Laminar が持つ（ジャンルの Epic、junhat6/laminar の genre-epics）。今のボードに PBI の親は
+    // 無いので、同期は PBI の親を作らず・直さず・照らさない（undefined）。Task の親（PBI）はこれまでどおり。
+    parentId:
+      issue.type === "story"
+        ? undefined
+        : issue.parentId
+          ? (refIds[issue.parentId] ?? null)
+          : null,
     labels: issue.labels,
     customFields: {
       [REF_FIELD]: issue.externalRef,
@@ -95,7 +102,8 @@ export function patchOf(row, want) {
   if (row.status_key !== want.statusKey) p.statusId = want.statusId;
   if ((row.type_id ?? null) !== want.typeId) p.typeId = want.typeId;
   if ((row.sprint_id ?? null) !== want.sprintId) p.sprintId = want.sprintId;
-  if ((row.parent_id ?? null) !== want.parentId) p.parentId = want.parentId;
+  if (want.parentId !== undefined && (row.parent_id ?? null) !== want.parentId)
+    p.parentId = want.parentId;
   if (!same([...asList(row.labels)].sort(), [...want.labels].sort()))
     p.labels = want.labels;
   const have = fieldMap(row.customFields);
