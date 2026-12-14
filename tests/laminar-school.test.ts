@@ -6,6 +6,7 @@ import {
   formatGenreOrder,
   pushExtras,
   compareFlow,
+  laminarFlowCheck,
   formatFlow,
   boardFlow,
   EXTRAS,
@@ -577,4 +578,20 @@ test("反省は欄を ref に直して違う欄だけ送り、Laminar だけの�
   // 今のボードに読み口が無ければ（出す前）写さない。
   const none = await pushReviewNotes(api, async () => null, d, l, [14], quiet);
   assert.deepEqual(none, { rows: [], available: false, sent: 0 });
+});
+
+test("Laminar で跡から直した Sprint（corrected）は日ごとの数字を照らさず、それ以外は今までどおり照らす", () => {
+  const board = [
+    ...boardFlow(history, 14, [end("2026-12-09"), end("2026-12-10")]),
+    { at: Date.now(), remainingHours: 0, deferredHours: 2, openUnestimated: 1 },
+  ];
+  const differs = [{ ...board[0], remainingHours: 99 }, board[1], board[2]];
+  const skipped = laminarFlowCheck(board, { corrected: true, points: differs });
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.corrected, true);
+  assert.equal(
+    laminarFlowCheck(board, { corrected: false, points: differs }).ok,
+    false,
+  );
+  assert.equal(laminarFlowCheck(board, { points: board }).ok, true);
 });

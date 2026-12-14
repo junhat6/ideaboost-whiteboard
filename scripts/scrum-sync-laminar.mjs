@@ -55,6 +55,7 @@ import {
   pushExtras,
   EXTRAS,
   compareFlow,
+  laminarFlowCheck,
   formatFlow,
   boardFlow,
   baselineOps,
@@ -311,11 +312,17 @@ async function main() {
             },
       );
       const laminar = await api.get(EXTRAS.flowPath(n));
-      const flow = compareFlow(truth, laminar.points ?? []);
-      console.log(
-        `Sprint ${n} の日ごとの数字（今のボード → Laminar、違えば「今のボード → Laminar」）`,
-      );
-      console.log(formatFlow(flow));
+      const flow = laminarFlowCheck(truth, laminar);
+      if (flow.corrected)
+        console.log(
+          `Sprint ${n} の日ごとの数字: Laminar で跡から直した履歴なので、今のボードとは照らさない`,
+        );
+      else {
+        console.log(
+          `Sprint ${n} の日ごとの数字（今のボード → Laminar、違えば「今のボード → Laminar」）`,
+        );
+        console.log(formatFlow(flow));
+      }
       if (!self.ok)
         console.error(
           "同期の側の再生が今のボードの /flow と合いません（見送りの h・見積なしの件数は当てにならない）:\n" +
