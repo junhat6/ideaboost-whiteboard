@@ -219,7 +219,7 @@ async function main() {
     const lam = await readLaminarScrum(api);
     const g = genreOrderPlan(doc, lam);
     console.log(
-      `\n4. ジャンル・並び: 送る op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderSame ? "そのまま" : "並べ直す"}）`,
+      `\n4. ジャンル・並び: 送る op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderByLaminar ? "Laminar で並べるので送らない" : g.orderSame ? "そのまま" : "並べ直す"}）`,
     );
     console.log(
       `\n4b. Sprint の日: 送る op ${sprintDayOps(lam, days.want).length} 件`,
@@ -258,7 +258,7 @@ async function main() {
     lam = await readLaminarScrum(api);
   }
   console.log(
-    `送った op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderSame ? "そのまま" : "並べ直し"}）`,
+    `送った op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderByLaminar ? "Laminar で並べるので送らない" : g.orderSame ? "そのまま" : "並べ直し"}）`,
   );
   const check = genreOrderCheck(doc, lam);
   console.log(formatGenreOrder(check));

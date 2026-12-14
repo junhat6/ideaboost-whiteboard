@@ -3,7 +3,8 @@
  * （ジャンル・並び・履歴・予定）を写す部品。scrum-sync-laminar.mjs が使う。今のボードは読むだけ。
  *
  * - ジャンルと並び: Laminar の get_scrum（GET /bot/scrum）は school_items の genre・rank から読むので、pbi の genre と
- *   order の op で書く。違う所だけ送り、読み直して照らす。
+ *   order の op で書く。違う所だけ送り、読み直して照らす。Laminar の Backlog の画面で並べた後は並びが Laminar の物に
+ *   なる（get_scrum の order が "laminar"）ので、並びは送らず照らさない（Laminar の docs/SCHOOL-SCRUM.md「PBI の並び」）。
  * - 履歴（events）と予定（plan）: Laminar の器と op の形は別の worker が作っている途中。形が決まったら EXTRAS の
  *   中だけを差し替える（ほかは形に依らない）。器が無い間は送らず、JSON に残す。
  */
@@ -34,6 +35,7 @@ export async function readLaminarScrum(api) {
  * 今のボード（書き出し）と Laminar の get_scrum のジャンル・並びを比べ、送る op を作る。
  * 並びは今のボードの全体で 1 本の順（extras.order）を、Laminar の order の op 1 つで 1..n の rank にする。
  * order の op は Sprint を 1 つ名指す決まりなので、Laminar にある最後の Sprint を使う（PBI の Sprint は確かめない口）。
+ * Laminar が並びを持つ（lam.order === "laminar"）ときは並びの op を作らない（送っても Laminar は何も変えない）。
  */
 export function genreOrderPlan(doc, lam) {
   const boardRefs = doc.extras.order.map((o) => o.ref);
@@ -50,6 +52,9 @@ export function genreOrderPlan(doc, lam) {
     const p = lamByRef.get(ref);
     if (p && (p.genre ?? null) !== genre) ops.push({ op: "pbi", ref, genre });
   }
+  const orderByLaminar = lam.order === "laminar";
+  if (orderByLaminar)
+    return { ops, orderSame: true, orderByLaminar, present: 0 };
   // Laminar の pbis は rank の順（同じなら番号の順）。今のボードにある ref だけの並びで比べる。
   const lamOrder = lam.pbis.map((p) => p.ref).filter((r) => boardGenre.has(r));
   const present = boardRefs.filter((r) => lamByRef.has(r));
@@ -62,7 +67,7 @@ export function genreOrderPlan(doc, lam) {
     const sprint = Math.max(...lam.sprints.map((s) => s.number));
     ops.push({ op: "order", sprint, pbis: present });
   }
-  return { ops, orderSame, present: present.length };
+  return { ops, orderSame, orderByLaminar, present: present.length };
 }
 
 /** ジャンルごとの PBI の件数と並びの一致（数字だけ）。 */
@@ -91,6 +96,7 @@ export function genreOrderCheck(doc, lam) {
     })),
     genreDiff,
     orderSame: plan.orderSame,
+    orderByLaminar: plan.orderByLaminar,
     ok: genreDiff === 0 && plan.orderSame,
   };
 }
@@ -104,7 +110,9 @@ export function formatGenreOrder(c) {
         `| ${g.genre} | ${g.board} | ${g.laminar} | ${g.board === g.laminar ? "○" : "×"} |`,
     ),
     `| 項目ごとのジャンルの違い | 0 | ${c.genreDiff} | ${c.genreDiff ? "×" : "○"} |`,
-    `| PBI の並び | — | — | ${c.orderSame ? "○" : "×"} |`,
+    c.orderByLaminar
+      ? "| PBI の並び | — | Laminar で並べる | — |"
+      : `| PBI の並び | — | — | ${c.orderSame ? "○" : "×"} |`,
   ].join("\n");
 }
 
