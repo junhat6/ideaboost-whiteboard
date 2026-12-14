@@ -183,6 +183,34 @@ test("取り込み: 灰色の行を休み、ソフトⅣ最終日までを範囲
   );
 });
 
+test("取り込み: --off の日は灰色でなくても休みにし、行事の名前は残して知らせる", () => {
+  const { values, formats } = sheet([
+    [12, 17, "木", "", "PBL3 #9", "2", false],
+    [12, 18, "金", "代休予定", "", "", false],
+    [12, 21, "月", "冬休み", "", "", true],
+    [1, 7, "木", "ソフトⅣ最終日", "PBL3 #9", "3", false],
+  ]);
+  const plain = buildCalendar({ values, formats, year: 2026 });
+  assert.equal(plain.calendar.other, "1218");
+  const built = buildCalendar({
+    values,
+    formats,
+    year: 2026,
+    off: ["2026-12-18"],
+  });
+  assert.equal(built.calendar.other, "");
+  assert.deepEqual(built.calendar.sprints, [["PBL3 #9", "1217:2 0107:3"]]);
+  assert.equal(built.calendar.events["1218"], "代休予定");
+  const parsed = parseSchoolCalendar(built.calendar)!;
+  assert.equal(isHoliday(parsed, "2026-12-18"), true);
+  assert.equal(isHoliday(parsed, "2026-12-17"), false);
+  assert.ok(built.warnings.some((w: string) => /12-18.*--off/.test(w)));
+  assert.throws(
+    () => buildCalendar({ values, formats, year: 2026, off: ["12/18"] }),
+    /--off/,
+  );
+});
+
 test("取り込み: 曜日が合わない・最終日が無いときは止め、灰色なのにスプリントがある行は知らせる", () => {
   const wrong = sheet([[12, 4, "木", "ソフトⅣ最終日", "", "", false]]);
   assert.throws(() => buildCalendar({ ...wrong, year: 2026 }), /曜日/);

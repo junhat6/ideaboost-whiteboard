@@ -101,6 +101,7 @@ Cloudflare OAuthとGitHub sudo本人確認は完了。指定アカウントだ�
   - 取り込み直す（カレンダーが直されたとき。mini で、gog の school アカウントと wrangler のログインがあること）:
     1. `SCHOOL_CALENDAR_SHEET_ID=<ID> node scripts/school-calendar.mjs` — 読むだけ。範囲・登校日の数・スプリントごとの最初と最後の日・スプリントに入らない登校日・「確かめてほしいこと」（灰色なのにスプリントが書かれた行、灰色でない土日など）を出す。スプレッドシートには書かない（`--readonly`）。
     2. まとめが学校のカレンダーと合っていれば `SCHOOL_CALENDAR_SHEET_ID=<ID> node scripts/school-calendar.mjs --put`（`wrangler secret put SCHOOL_CALENDAR --name ideaboost-whiteboard` に標準入力で渡す）。置いた直後から効き、開いている画面は読み込み直すと反映される。
+  - カレンダーの色がまだ直っていない休み（代休など、オーナーが確かめた日）は `--off YYYY-MM-DD,…`（または `SCHOOL_CALENDAR_OFF`）で休みにする。行事の名前は残り、まとめの「確かめてほしいこと」に出る。日付はリポジトリに書かず、取り込み直すたびに渡す（学校がカレンダーを直したら要らなくなる）。
   - 色を信じるのは「ソフトⅣ最終日」の行まで（その後の行は色が塗られていない）。その行が無い年は `--to YYYY-MM-DD` で最後の日を決める。範囲の外の日は平日を登校日とみなす。年は `--year`（既定はタブ名）、タブは `--tab`。
   - secret は 5 KB まで。超えるとスクリプトが止まる（行事の名前は 20 字に切っている）。
   - 定期的な取り込みは入れていない。学校がカレンダーを直したら（未確定の日が決まったら）、上の 2 手順を回す。
