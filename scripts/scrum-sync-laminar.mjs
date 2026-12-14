@@ -9,6 +9,9 @@
  * 2. Laminar へ取り込む（scrum-import-laminar.mjs）。ideaboost_ref で照らし、無ければ作り、違う所だけ直す。
  * 3. Laminar を読み直し、Sprint ごとの PBI の件数・SP・Task の件数・時間・完了と、項目ごとの値を照らす。
  * 4. ジャンルと並びを Laminar の /bot/scrum（pbi の genre・order の op）で書き、get_scrum と照らす（laminar-school.mjs）。
+ * 4b. Sprint の日: 今のボードの学校日程（GET /bot/scrum/schedule）がある終わっていない Sprint は、Laminar の開始日を
+ *    最初の登校日の前の日（0 日目）、レビュー日を最後の登校日にする（2 の書き出しと Laminar の sprint の op）。
+ *    今のボードの Sprint の日付（自動割当の期間）は書き換えない。
  * 5. 履歴（events）と予定（plan）は、Laminar に器があるときだけ送り、今の Sprint の日ごとの残り h を照らす。
  * 6. スプリント最初の重み（baseline）: 今のボードにあって Laminar に無い Sprint は、2 の値を揃える書き込みと同じ回で
  *    baseline の op を送る。Sprint ごとに今のボードと Laminar の写しを照らし、PBI ごとの重みの件数・合計が 100 でない件数を出す。
@@ -61,6 +64,11 @@ import {
   formatBaselines,
   pushReviewNotes,
   formatReview,
+  readSchedules,
+  sprintDayPlan,
+  sprintDayOps,
+  sprintDayCheck,
+  formatSprintDays,
 } from "./laminar-school.mjs";
 import { pushPrs, formatPrs } from "./laminar-prs.mjs";
 import { carryDoc, carryEvents, withEvents } from "./laminar-carry.mjs";
@@ -169,8 +177,22 @@ async function main() {
     );
     process.exit(1);
   }
+  // Sprint の日を学校日程に合わせる（今のボードの開始日・レビュー日は自動割当の期間。今のボードは書き換えない）。
+  const schedules = await readSchedules(
+    boardReader(base, env.SCRUM_BOT_SECRET),
+    data.snapshot.sprints.map((s) => s.number),
+  );
+  const days = sprintDayPlan(
+    exportedDoc,
+    data.snapshot.sprints,
+    schedules,
+    new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10),
+  );
+  console.log(
+    `学校日程: ${days.want.size ? `Sprint ${[...days.want.keys()].join("・")}` : "なし"}${days.changes.length ? `（開始日・レビュー日を合わせる: ${days.changes.map((c) => `Sprint ${c.sprint} ${c.from.start}→${c.to.start}・${c.from.review}→${c.to.review}`).join(" / ")}）` : ""}`,
+  );
   // Laminar の自動の繰り越しと同じ決まりを、送る形に当てる（今のボードは読むだけ）。
-  const { doc: carriedDoc, moved } = carryDoc(exportedDoc);
+  const { doc: carriedDoc, moved } = carryDoc(days.doc);
   const sprintsMoved = [...new Set(moved.map((m) => m.from))];
   console.log(
     `繰り越し（Laminar と同じ決まり）: ${moved.length ? `Sprint ${sprintsMoved.join("・")} から ${moved[0].to} へ PBI ${moved.filter((m) => m.type === "story").length} 件・Task ${moved.filter((m) => m.type === "task").length} 件` : "なし"}`,
@@ -198,6 +220,9 @@ async function main() {
     const g = genreOrderPlan(doc, lam);
     console.log(
       `\n4. ジャンル・並び: 送る op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderByLaminar ? "Laminar で並べるので送らない" : g.orderSame ? "そのまま" : "並べ直す"}）`,
+    );
+    console.log(
+      `\n4b. Sprint の日: 送る op ${sprintDayOps(lam, days.want).length} 件`,
     );
     console.log("\n5. 履歴・予定");
     await pushExtras(api, doc, lam, { dryRun: true });
@@ -237,6 +262,20 @@ async function main() {
   );
   const check = genreOrderCheck(doc, lam);
   console.log(formatGenreOrder(check));
+
+  console.log("\n4b. Sprint の日（学校日程 → Laminar）");
+  const dayOps = sprintDayOps(lam, days.want);
+  if (dayOps.length) {
+    await api.post("/bot/scrum", {
+      requestId: requestId("sprint-days", dayOps),
+      ops: dayOps,
+    });
+    lam = await readLaminarScrum(api);
+  }
+  const dayRows = sprintDayCheck(lam, days.want);
+  console.log(`送った op ${dayOps.length} 件`);
+  console.log(formatSprintDays(dayRows));
+  const daysOk = dayRows.every((r) => r.ok);
 
   console.log("\n5. 履歴と予定");
   const { can } = await pushExtras(api, doc, lam);
@@ -318,11 +357,20 @@ async function main() {
   console.log(formatPrs(prs));
   const prsOk = prs.unreadable.length === 0;
 
-  if (!check.ok || !flowOk || !bl.ok || !w.ok || !reviewOk || !prsOk) {
+  if (
+    !check.ok ||
+    !daysOk ||
+    !flowOk ||
+    !bl.ok ||
+    !w.ok ||
+    !reviewOk ||
+    !prsOk
+  ) {
     console.error(
       "照らし合わせが合いません:",
       [
         !check.ok && "ジャンル・並び",
+        !daysOk && "Sprint の日（学校日程）",
         !flowOk && "日ごとの残り h・見送り h・見積なし",
         !bl.ok && "スプリント最初の重み",
         !w.ok && "重みの合計",
