@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   genreOrderPlan,
   genreOrderCheck,
+  formatGenreOrder,
   pushExtras,
   compareFlow,
   formatFlow,
@@ -80,6 +81,34 @@ test("ジャンルの違う PBI と並びの違いだけを op にし、同じ�
     { genre: "なし", board: 1, laminar: 1 },
   );
   assert.equal(genreOrderCheck(doc, off).ok, false);
+});
+
+test("Laminar で並べた後（get_scrum の order が laminar）は並びを送らず、照らし合わせも並びで落とさない", () => {
+  const owned = {
+    ...lam([
+      { ref: "b", genre: null },
+      { ref: "a", genre: null },
+      { ref: "c", genre: "発信" },
+    ]),
+    order: "laminar",
+  };
+  const plan = genreOrderPlan(doc, owned);
+  assert.deepEqual(plan.ops, [{ op: "pbi", ref: "a", genre: "アプリ" }]);
+  assert.equal(plan.orderByLaminar, true);
+  const fixed = {
+    ...owned,
+    pbis: owned.pbis.map((p) =>
+      p.ref === "a" ? { ...p, genre: "アプリ" } : p,
+    ),
+  };
+  const check = genreOrderCheck(doc, fixed);
+  assert.equal(check.ok, true);
+  assert.match(formatGenreOrder(check), /Laminar で並べる/);
+  // board のまま（または古い Laminar で order が無い）なら今までどおり並べ直す。
+  assert.equal(
+    genreOrderPlan(doc, { ...owned, order: "board" }).ops.at(-1)?.op,
+    "order",
+  );
 });
 
 test("履歴・予定は Laminar に器が無ければ送らず、あれば ref に直して 200 件ずつ送る", async () => {
