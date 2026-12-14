@@ -316,6 +316,16 @@ export const FLOW_FIELDS = [
  * 日ごとの数字を比べる。どちらも「日の終わりの点」と最後の「今」の点を持つ形（/bot/scrum/flow の points）。
  * 今の点は読む時刻がずれるので比べず、日の終わりの点だけを JST の日付で照らす。Laminar の null の点は「無い」。
  */
+/**
+ * 今の Sprint の日ごとの数字を照らす。Laminar の /flow が corrected（Laminar で PR の跡などから履歴を直した Sprint。
+ * Laminar の docs の school_events の source fix・replaced）なら、今のボードの履歴は書いた時刻のままで合わないので照らさない。
+ */
+export function laminarFlowCheck(truth, laminar) {
+  if (laminar?.corrected)
+    return { rows: [], fields: FLOW_FIELDS, ok: true, corrected: true };
+  return compareFlow(truth, laminar?.points ?? []);
+}
+
 export function compareFlow(boardPoints, laminarPoints, fields = FLOW_FIELDS) {
   const byDay = (pts) => {
     const m = new Map();
