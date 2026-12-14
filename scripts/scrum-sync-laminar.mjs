@@ -16,6 +16,9 @@
  *    （Laminar にだけある欄は消さない・上書きしない）。今のボードに読み口が無ければ写さない。
  * 繰り越し: Laminar は終わった Sprint の開いた PBI・Task を自分で次の Sprint へ移す（laminar-carry.mjs）。2 の前に Laminar へ
  *    carry の op を送って Laminar の側で移し、送る形にも同じ決まりを当ててから取り込み・照らす（5 の基準の再生にも足す）。
+ * 型: 2 の前に、PBI・Task の題・本文を Laminar の書き方の型（Laminar の SCRUM の Wiki「Issue の書き方」）に直した物
+ *    （Laminar の style）を当て、2〜4 はその形で送り・照らす（laminar-style.mjs）。新しい・変わった項目は mini の
+ *    `claude -p`（定額のログイン）で書く。書けなければ止めずに今のボードのまま送る。--dry-run では書かない。
  * 8. PR の跡: 5 つのリポジトリの PR を gh（読めなければ GitHub App の 1 時間のトークン）で読み、Laminar の
  *    POST /bot/scrum/prs へ送る（laminar-prs.mjs。単独では npm run scrum:prs-laminar）。読めないリポジトリがあれば終了コード 1。
  *
@@ -61,6 +64,7 @@ import {
 } from "./laminar-school.mjs";
 import { pushPrs, formatPrs } from "./laminar-prs.mjs";
 import { carryDoc, carryEvents, withEvents } from "./laminar-carry.mjs";
+import { styleDoc, formatStyle } from "./laminar-style.mjs";
 
 const run = promisify(execFile);
 export const SECRETS = {
@@ -166,7 +170,7 @@ async function main() {
     process.exit(1);
   }
   // Laminar の自動の繰り越しと同じ決まりを、送る形に当てる（今のボードは読むだけ）。
-  const { doc, moved } = carryDoc(exportedDoc);
+  const { doc: carriedDoc, moved } = carryDoc(exportedDoc);
   const sprintsMoved = [...new Set(moved.map((m) => m.from))];
   console.log(
     `繰り越し（Laminar と同じ決まり）: ${moved.length ? `Sprint ${sprintsMoved.join("・")} から ${moved[0].to} へ PBI ${moved.filter((m) => m.type === "story").length} 件・Task ${moved.filter((m) => m.type === "task").length} 件` : "なし"}`,
@@ -177,6 +181,11 @@ async function main() {
   );
   const api = laminarFromEnv(env);
   if (!dryRun) await carryOnLaminar(api);
+  // 書き方の型（題・本文）を当てる。数字（件数・SP・時間・Status・Sprint・親）は変えない。
+  const style = await styleDoc(carriedDoc, api, { dryRun });
+  const doc = style.doc;
+  console.log(`書き方の型${dryRun ? "（--dry-run: 書かない）" : ""}`);
+  console.log(formatStyle(style));
   // 今のボードに baseline のある Sprint のうち、Laminar にまだ写しが無いもの（Laminar の写しは置き換えない）。
   const before = await readLaminarBaselines(
     api,

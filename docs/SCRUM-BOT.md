@@ -106,6 +106,15 @@ LAMINAR_PK="$(op read 'op://Automation/ideaboost-scrum-bot-pk/credential')" \
 - 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として表に出すだけ（照らし合わせは落とさない。消すかは人が決める）。
 - 2026-12-13 に mini で、環境変数を空にした（`env -i`）状態から 1 回流した: Task 12 件の Status を直し（壁打ち中 → discussing）、作るのは 0 件。読み直しの表は Sprint 11〜14 で一致、今のボードに無いのは 0 件。Laminar の Status の内訳は done 61・in_progress 24・todo 23・discussing 12・in_review 3（計 123）。
 
+### 書き方の型（2026-12-14）
+
+Laminar は見せる用なので、PBI・Task の題と本文を学校の書き方の型にそろえて出す（決まりは Laminar の SCRUM の Wiki「Issue の書き方」、Laminar の docs/SCHOOL-SCRUM.md「書き方の型」）。今のボードの記録は書き換えない。
+
+- PBI: 題は短い名前（今のボードの題が「名前：説明」ならその名前から上の段のジャンルの言葉を除く。「X発信」→「X」）。本文の先頭にユーザーストーリー 1 文（今のボードの本文の先頭にあればそのまま）、その下に `## デモ手順` 1〜3 行。Task: 題は「〇〇を△△する」、本文は `## 完了条件` 1〜2 行。
+- 型に直した題・本文は Laminar の `style` op（`school_styles`、`GET /bot/scrum/styles`）に置く。同期（`scripts/laminar-style.mjs`）は 2 の前にそれを書き出しに当て、2〜4 はその形で送り・照らすので、毎朝の同期で元に戻らない。数字（件数・SP・時間・Status・Sprint・親）は変えない。
+- style の `source` は今のボードの題・本文の要約（sha256）。新しい項目・ボードで題・本文が変わった項目は、mini の `claude -p`（定額のログイン。`ANTHROPIC_API_KEY` は子に渡さず、従量課金の API に流さない）で 20 件ずつ書いて送る。書けなければ同期は止めず、前の style か今のボードのままで送り、表の「書けなかった」に出す（次の朝にまた書く）。`--dry-run` では書かない。
+- ジャンルの無い PBI には style の `genre` を付ける（今のボードにジャンルがあればそちらが勝つ）。同期はそのジャンルを送るので、その PBI もジャンルの Epic の下に入る。4 のジャンルの表の「今のボード」の列は、この型を当てた後の数。
+
 ### ジャンル・並び・履歴・予定（2026-12-13）
 
 Projektor の issue に器の無いものは、Laminar の `/bot/scrum`（`school_items` などの表）へ op で書く（`scripts/laminar-school.mjs`、同期の 4・5 番目）。
