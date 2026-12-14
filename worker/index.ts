@@ -531,6 +531,23 @@ export function createWorker(
                           }),
                         );
                     },
+                    // 学校日程を読むだけ（MCP の board_sprint と同じ DO の GET）。保存の道は渡さない。
+                    schedule: (sprint: number) => {
+                      const url = new URL(
+                        "/api/burndown/schedule",
+                        request.url,
+                      );
+                      url.searchParams.set("milestone", String(sprint));
+                      return env
+                        .HISTORY!.getByName(
+                          "engineer-first/idea-boost:observations-v1",
+                        )
+                        .fetch(
+                          new Request(url, {
+                            headers: { "x-verified-user-id": "scrum-bot" },
+                          }),
+                        );
+                    },
                   }
                 : {}),
             }),

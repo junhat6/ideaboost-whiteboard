@@ -9,11 +9,21 @@
  * 2. Laminar へ取り込む（scrum-import-laminar.mjs）。ideaboost_ref で照らし、無ければ作り、違う所だけ直す。
  * 3. Laminar を読み直し、Sprint ごとの PBI の件数・SP・Task の件数・時間・完了と、項目ごとの値を照らす。
  * 4. ジャンルと並びを Laminar の /bot/scrum（pbi の genre・order の op）で書き、get_scrum と照らす（laminar-school.mjs）。
+ * 4b. Sprint の日: 今のボードの学校日程（GET /bot/scrum/schedule）がある終わっていない Sprint は、Laminar の開始日を
+ *    最初の登校日の前の日（0 日目）、レビュー日を最後の登校日にする（2 の書き出しと Laminar の sprint の op）。
+ *    今のボードの Sprint の日付（自動割当の期間）は書き換えない。
  * 5. 履歴（events）と予定（plan）は、Laminar に器があるときだけ送り、今の Sprint の日ごとの残り h を照らす。
  * 6. スプリント最初の重み（baseline）: 今のボードにあって Laminar に無い Sprint は、2 の値を揃える書き込みと同じ回で
  *    baseline の op を送る。Sprint ごとに今のボードと Laminar の写しを照らし、PBI ごとの重みの件数・合計が 100 でない件数を出す。
  * 7. レビュー用まとめの反省・残った理由を Laminar の school_review_notes へ写し、Sprint ごと・欄の種類ごとの件数を照らす
  *    （Laminar にだけある欄は消さない・上書きしない）。今のボードに読み口が無ければ写さない。
+ * 繰り越し: Laminar は終わった Sprint の開いた PBI・Task を自分で次の Sprint へ移す（laminar-carry.mjs）。2 の前に Laminar へ
+ *    carry の op を送って Laminar の側で移し、送る形にも同じ決まりを当ててから取り込み・照らす（5 の基準の再生にも足す）。
+ * 型: 2 の前に、PBI・Task の題・本文を Laminar の書き方の型（Laminar の SCRUM の Wiki「Issue の書き方」）に直した物
+ *    （Laminar の style）を当て、2〜4 はその形で送り・照らす（laminar-style.mjs）。新しい・変わった項目は mini の
+ *    `claude -p`（定額のログイン）で書く。書けなければ止めずに今のボードのまま送る。--dry-run では書かない。
+ * 8. PR の跡: 5 つのリポジトリの PR を gh（読めなければ GitHub App の 1 時間のトークン）で読み、Laminar の
+ *    POST /bot/scrum/prs へ送る（laminar-prs.mjs。単独では npm run scrum:prs-laminar）。読めないリポジトリがあれば終了コード 1。
  *
  * 今のボードで消えた PBI・Task は Laminar では消さず、見送りにもせず、「今のボードに無い」件数として出すだけ。
  * 表は数字だけ（題・人の名前は出さない）。どこかで違えば終了コード 1。
@@ -54,7 +64,15 @@ import {
   formatBaselines,
   pushReviewNotes,
   formatReview,
+  readSchedules,
+  sprintDayPlan,
+  sprintDayOps,
+  sprintDayCheck,
+  formatSprintDays,
 } from "./laminar-school.mjs";
+import { pushPrs, formatPrs } from "./laminar-prs.mjs";
+import { carryDoc, carryEvents, withEvents } from "./laminar-carry.mjs";
+import { styleDoc, formatStyle } from "./laminar-style.mjs";
 
 const run = promisify(execFile);
 export const SECRETS = {
@@ -118,6 +136,24 @@ function boardReader(base, key) {
   };
 }
 
+/**
+ * Laminar に自分の繰り越しをさせる（/bot/scrum の carry の op）。carry の op を知らない Laminar（入れる前）は 400 で
+ * 断るので、そのときは何もせず進む（送る形に当てた決まりだけで照らす）。
+ */
+async function carryOnLaminar(api) {
+  try {
+    await api.post("/bot/scrum", {
+      requestId: requestId("carry", [{ op: "carry" }]),
+      ops: [{ op: "carry" }],
+    });
+  } catch (e) {
+    if (e.status !== 400) throw e;
+    console.log(
+      "Laminar はまだ carry の op を持っていません（繰り越しは送る形だけで当てる）",
+    );
+  }
+}
+
 const sprintNumbers = (doc) =>
   doc.sprints.map((s) => Number(s.externalRef.replace(/^sprint:/, "")));
 
@@ -131,8 +167,8 @@ async function main() {
   console.log("1. 今のボードを読む（読むだけ）");
   const base = (env.SCRUM_BOT_URL || DEFAULT_URL).replace(/\/$/, "");
   const data = await readAll(base, env.SCRUM_BOT_SECRET);
-  const doc = toProjektor(data);
-  const exported = reconcile(data.snapshot, doc);
+  const exportedDoc = toProjektor(data);
+  const exported = reconcile(data.snapshot, exportedDoc);
   console.log(formatTable(exported));
   if (!exported.ok) {
     console.error(
@@ -141,11 +177,37 @@ async function main() {
     );
     process.exit(1);
   }
+  // Sprint の日を学校日程に合わせる（今のボードの開始日・レビュー日は自動割当の期間。今のボードは書き換えない）。
+  const schedules = await readSchedules(
+    boardReader(base, env.SCRUM_BOT_SECRET),
+    data.snapshot.sprints.map((s) => s.number),
+  );
+  const days = sprintDayPlan(
+    exportedDoc,
+    data.snapshot.sprints,
+    schedules,
+    new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10),
+  );
+  console.log(
+    `学校日程: ${days.want.size ? `Sprint ${[...days.want.keys()].join("・")}` : "なし"}${days.changes.length ? `（開始日・レビュー日を合わせる: ${days.changes.map((c) => `Sprint ${c.sprint} ${c.from.start}→${c.to.start}・${c.from.review}→${c.to.review}`).join(" / ")}）` : ""}`,
+  );
+  // Laminar の自動の繰り越しと同じ決まりを、送る形に当てる（今のボードは読むだけ）。
+  const { doc: carriedDoc, moved } = carryDoc(days.doc);
+  const sprintsMoved = [...new Set(moved.map((m) => m.from))];
+  console.log(
+    `繰り越し（Laminar と同じ決まり）: ${moved.length ? `Sprint ${sprintsMoved.join("・")} から ${moved[0].to} へ PBI ${moved.filter((m) => m.type === "story").length} 件・Task ${moved.filter((m) => m.type === "task").length} 件` : "なし"}`,
+  );
 
   console.log(
     `\n2. Laminar へ取り込む${dryRun ? "（--dry-run: 書かない）" : ""}`,
   );
   const api = laminarFromEnv(env);
+  if (!dryRun) await carryOnLaminar(api);
+  // 書き方の型（題・本文）を当てる。数字（件数・SP・時間・Status・Sprint・親）は変えない。
+  const style = await styleDoc(carriedDoc, api, { dryRun });
+  const doc = style.doc;
+  console.log(`書き方の型${dryRun ? "（--dry-run: 書かない）" : ""}`);
+  console.log(formatStyle(style));
   // 今のボードに baseline のある Sprint のうち、Laminar にまだ写しが無いもの（Laminar の写しは置き換えない）。
   const before = await readLaminarBaselines(
     api,
@@ -157,7 +219,10 @@ async function main() {
     const lam = await readLaminarScrum(api);
     const g = genreOrderPlan(doc, lam);
     console.log(
-      `\n4. ジャンル・並び: 送る op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderSame ? "そのまま" : "並べ直す"}）`,
+      `\n4. ジャンル・並び: 送る op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderByLaminar ? "Laminar で並べるので送らない" : g.orderSame ? "そのまま" : "並べ直す"}）`,
+    );
+    console.log(
+      `\n4b. Sprint の日: 送る op ${sprintDayOps(lam, days.want).length} 件`,
     );
     console.log("\n5. 履歴・予定");
     await pushExtras(api, doc, lam, { dryRun: true });
@@ -193,10 +258,24 @@ async function main() {
     lam = await readLaminarScrum(api);
   }
   console.log(
-    `送った op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderSame ? "そのまま" : "並べ直し"}）`,
+    `送った op ${g.ops.length} 件（ジャンル ${g.ops.filter((o) => o.op === "pbi").length}・並び ${g.orderByLaminar ? "Laminar で並べるので送らない" : g.orderSame ? "そのまま" : "並べ直し"}）`,
   );
   const check = genreOrderCheck(doc, lam);
   console.log(formatGenreOrder(check));
+
+  console.log("\n4b. Sprint の日（学校日程 → Laminar）");
+  const dayOps = sprintDayOps(lam, days.want);
+  if (dayOps.length) {
+    await api.post("/bot/scrum", {
+      requestId: requestId("sprint-days", dayOps),
+      ops: dayOps,
+    });
+    lam = await readLaminarScrum(api);
+  }
+  const dayRows = sprintDayCheck(lam, days.want);
+  console.log(`送った op ${dayOps.length} 件`);
+  console.log(formatSprintDays(dayRows));
+  const daysOk = dayRows.every((r) => r.ok);
 
   console.log("\n5. 履歴と予定");
   const { can } = await pushExtras(api, doc, lam);
@@ -210,21 +289,27 @@ async function main() {
       }).then((r) => r.json());
       // 今のボードの /flow は残り・全体・見積なししか返さない。同じ時点を履歴から再生して見送りの h・見積なしの未完了を
       // 数え、再生が /flow の 3 つと合うこと（同期の側の再生が正しいこと）を先に確かめる。
-      const replayed = boardFlow(
-        doc.extras.events,
-        n,
-        board.points.map((p) => p.at),
-      );
+      const ats = board.points.map((p) => p.at);
+      const replayed = boardFlow(doc.extras.events, n, ats);
       const self = compareFlow(board.points, replayed, [
         "remainingHours",
         "totalHours",
         "unestimated",
       ]);
-      const truth = board.points.map((p, i) => ({
-        ...p,
-        deferredHours: replayed[i].deferredHours,
-        openUnestimated: replayed[i].openUnestimated,
-      }));
+      // 繰り越した項目があれば、今のボードの /flow には入っていないので、その分を足した再生を基準にする。
+      const carried = carryEvents(doc, moved);
+      const withCarry = carried.length
+        ? boardFlow(withEvents(doc.extras.events, carried), n, ats)
+        : null;
+      const truth = board.points.map((p, i) =>
+        withCarry
+          ? { ...p, ...withCarry[i] }
+          : {
+              ...p,
+              deferredHours: replayed[i].deferredHours,
+              openUnestimated: replayed[i].openUnestimated,
+            },
+      );
       const laminar = await api.get(EXTRAS.flowPath(n));
       const flow = compareFlow(truth, laminar.points ?? []);
       console.log(
@@ -267,15 +352,30 @@ async function main() {
   }
   const reviewOk = review.rows.every((r) => r.ok);
 
-  if (!check.ok || !flowOk || !bl.ok || !w.ok || !reviewOk) {
+  console.log("\n8. PR の跡（GitHub → Laminar、件数だけ）");
+  const prs = await pushPrs(api);
+  console.log(formatPrs(prs));
+  const prsOk = prs.unreadable.length === 0;
+
+  if (
+    !check.ok ||
+    !daysOk ||
+    !flowOk ||
+    !bl.ok ||
+    !w.ok ||
+    !reviewOk ||
+    !prsOk
+  ) {
     console.error(
       "照らし合わせが合いません:",
       [
         !check.ok && "ジャンル・並び",
+        !daysOk && "Sprint の日（学校日程）",
         !flowOk && "日ごとの残り h・見送り h・見積なし",
         !bl.ok && "スプリント最初の重み",
         !w.ok && "重みの合計",
         !reviewOk && "反省・残った理由",
+        !prsOk && `PR を読めないリポジトリ（${prs.unreadable.join("・")}）`,
       ]
         .filter(Boolean)
         .join(" / "),

@@ -241,3 +241,23 @@ test("読み直しの照らし合わせは、件数・SP・時間・完了と項
   assert.match(bad.problems.join(), /数字が合いません/);
   assert.match(bad.problems.join(), /値の違う項目が 1 件/);
 });
+
+test("PBI の親（Laminar のジャンルの Epic）は作らず・直さず・照らし合わせで違いにしない", () => {
+  const rows = importAll();
+  // Laminar の側で PBI をジャンルの Epic の子にした（今のボードに PBI の親は無い）。
+  rows[0].parent_id = "id-epic-app";
+  const plan = itemPlan(doc, rows, ids);
+  assert.deepEqual([plan.create.length, plan.update.length], [0, 0]);
+  const r = reconcileLaminar(
+    doc,
+    rows,
+    [{ id: "sp-1", externalRef: "sprint:1" }],
+    ids,
+  );
+  assert.equal(r.ok, true, r.problems.join());
+  // Task の親（PBI）はこれまでどおり直す。
+  rows[1].parent_id = null;
+  assert.deepEqual(itemPlan(doc, rows, ids).update[0].patch, {
+    parentId: "id-github:1",
+  });
+});

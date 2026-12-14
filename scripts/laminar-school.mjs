@@ -3,7 +3,8 @@
  * （ジャンル・並び・履歴・予定）を写す部品。scrum-sync-laminar.mjs が使う。今のボードは読むだけ。
  *
  * - ジャンルと並び: Laminar の get_scrum（GET /bot/scrum）は school_items の genre・rank から読むので、pbi の genre と
- *   order の op で書く。違う所だけ送り、読み直して照らす。
+ *   order の op で書く。違う所だけ送り、読み直して照らす。Laminar の Backlog の画面で並べた後は並びが Laminar の物に
+ *   なる（get_scrum の order が "laminar"）ので、並びは送らず照らさない（Laminar の docs/SCHOOL-SCRUM.md「PBI の並び」）。
  * - 履歴（events）と予定（plan）: Laminar の器と op の形は別の worker が作っている途中。形が決まったら EXTRAS の
  *   中だけを差し替える（ほかは形に依らない）。器が無い間は送らず、JSON に残す。
  */
@@ -34,6 +35,7 @@ export async function readLaminarScrum(api) {
  * 今のボード（書き出し）と Laminar の get_scrum のジャンル・並びを比べ、送る op を作る。
  * 並びは今のボードの全体で 1 本の順（extras.order）を、Laminar の order の op 1 つで 1..n の rank にする。
  * order の op は Sprint を 1 つ名指す決まりなので、Laminar にある最後の Sprint を使う（PBI の Sprint は確かめない口）。
+ * Laminar が並びを持つ（lam.order === "laminar"）ときは並びの op を作らない（送っても Laminar は何も変えない）。
  */
 export function genreOrderPlan(doc, lam) {
   const boardRefs = doc.extras.order.map((o) => o.ref);
@@ -50,6 +52,9 @@ export function genreOrderPlan(doc, lam) {
     const p = lamByRef.get(ref);
     if (p && (p.genre ?? null) !== genre) ops.push({ op: "pbi", ref, genre });
   }
+  const orderByLaminar = lam.order === "laminar";
+  if (orderByLaminar)
+    return { ops, orderSame: true, orderByLaminar, present: 0 };
   // Laminar の pbis は rank の順（同じなら番号の順）。今のボードにある ref だけの並びで比べる。
   const lamOrder = lam.pbis.map((p) => p.ref).filter((r) => boardGenre.has(r));
   const present = boardRefs.filter((r) => lamByRef.has(r));
@@ -62,7 +67,7 @@ export function genreOrderPlan(doc, lam) {
     const sprint = Math.max(...lam.sprints.map((s) => s.number));
     ops.push({ op: "order", sprint, pbis: present });
   }
-  return { ops, orderSame, present: present.length };
+  return { ops, orderSame, orderByLaminar, present: present.length };
 }
 
 /** ジャンルごとの PBI の件数と並びの一致（数字だけ）。 */
@@ -91,6 +96,7 @@ export function genreOrderCheck(doc, lam) {
     })),
     genreDiff,
     orderSame: plan.orderSame,
+    orderByLaminar: plan.orderByLaminar,
     ok: genreDiff === 0 && plan.orderSame,
   };
 }
@@ -104,7 +110,9 @@ export function formatGenreOrder(c) {
         `| ${g.genre} | ${g.board} | ${g.laminar} | ${g.board === g.laminar ? "○" : "×"} |`,
     ),
     `| 項目ごとのジャンルの違い | 0 | ${c.genreDiff} | ${c.genreDiff ? "×" : "○"} |`,
-    `| PBI の並び | — | — | ${c.orderSame ? "○" : "×"} |`,
+    c.orderByLaminar
+      ? "| PBI の並び | — | Laminar で並べる | — |"
+      : `| PBI の並び | — | — | ${c.orderSame ? "○" : "×"} |`,
   ].join("\n");
 }
 
@@ -316,7 +324,9 @@ export function compareFlow(boardPoints, laminarPoints, fields = FLOW_FIELDS) {
   };
   const a = byDay(boardPoints),
     b = byDay(laminarPoints);
-  const days = [...new Set([...a.keys(), ...b.keys()])].sort();
+  // 今のボードの日だけを照らす。Laminar の Sprint は学校日程に合わせて前に延びることがあり（sprintDayPlan）、
+  // Laminar にだけある日は違いに数えない。今のボードにあって Laminar に無い日は違い。
+  const days = [...a.keys()].sort();
   const rows = days.map((d) => {
     const x = a.get(d) ?? null,
       y = b.get(d) ?? null;
@@ -602,4 +612,104 @@ export async function pushReviewNotes(
     });
   }
   return { rows, available: true, sent: ops.length };
+}
+
+/**
+ * Sprint の日を学校日程に合わせる（2026-12-14）。今のボードの Sprint の開始日・レビュー日は GitHub の milestone の
+ * 自動割当の期間で、登校日（画面の「学校日程」）とは別の物。Laminar は開始日を 0 日目（基準）に置き、その後の
+ * 登校日からレビュー日までを Sprint の日にするので、学校日程があれば 開始日 = 最初の登校日の前の日、
+ * レビュー日 = 最後の登校日 にする。終わった Sprint（今のボードのレビュー日が今日より前）は触らない。
+ * 今のボードの記録（自動割当が使う期間）は書き換えない。
+ */
+export const addDay = (d, n) =>
+  new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400_000)
+    .toISOString()
+    .slice(0, 10);
+
+/** 今のボードの学校日程を Sprint ごとに読む（GET /bot/scrum/schedule）。読めない・未設定の Sprint は入れない。 */
+export async function readSchedules(read, sprints) {
+  const out = new Map();
+  for (const n of sprints) {
+    const r = await read(`/schedule?sprint=${n}`);
+    const days = r?.schoolDays;
+    if (Array.isArray(days) && days.length) out.set(n, [...days].sort());
+  }
+  return out;
+}
+
+/**
+ * 書き出し（doc）の Sprint の開始日・終了日・状態を学校日程に合わせる。doc はそのまま、直した写しと直した Sprint を返す。
+ * board: 今のボードの Sprint（number・start・review）。today: JST の日付。
+ */
+export function sprintDayPlan(doc, board, schedules, today) {
+  const sec = (d, end) =>
+    Math.floor(Date.parse(`${d}T00:00:00+09:00`) / 1000) + (end ? 86399 : 0);
+  const changes = [];
+  const want = new Map();
+  for (const s of board) {
+    const days = schedules.get(s.number);
+    if (!days || (s.review && s.review < today)) continue;
+    const start = addDay(days[0], -1);
+    const review = days[days.length - 1];
+    want.set(s.number, { start, review, days });
+    if (start !== s.start || review !== s.review)
+      changes.push({
+        sprint: s.number,
+        from: { start: s.start, review: s.review },
+        to: { start, review },
+        days,
+      });
+  }
+  const sprints = doc.sprints.map((x) => {
+    const w = want.get(Number(x.externalRef.replace(/^sprint:/, "")));
+    if (!w) return x;
+    const status =
+      w.review < today ? "completed" : w.start <= today ? "active" : "planned";
+    return {
+      ...x,
+      status,
+      startDate: sec(w.start, false),
+      endDate: sec(w.review, true),
+    };
+  });
+  return { doc: { ...doc, sprints }, changes, want };
+}
+
+/** Laminar の学校の Sprint（school_sprints）を直す sprint の op。日付が違う Sprint だけ。 */
+export function sprintDayOps(lam, want) {
+  const ops = [];
+  for (const [number, w] of want) {
+    const cur = (lam.sprints ?? []).find((s) => s.number === number);
+    if (!cur || cur.start !== w.start || cur.review !== w.review)
+      ops.push({ op: "sprint", number, start: w.start, review: w.review });
+  }
+  return ops;
+}
+
+/** Laminar の Sprint の日付が学校日程どおりかを照らす。 */
+export function sprintDayCheck(lam, want) {
+  return [...want].map(([number, w]) => {
+    const cur = (lam.sprints ?? []).find((s) => s.number === number);
+    return {
+      sprint: number,
+      days: w.days,
+      start: cur?.start ?? null,
+      review: cur?.review ?? null,
+      ok: cur?.start === w.start && cur?.review === w.review,
+    };
+  });
+}
+
+export function formatSprintDays(rows) {
+  if (!rows.length)
+    return "学校日程のある Sprint はありません（今のボードの日付のまま）";
+  const md = (d) => d.slice(5).replace("-", "/");
+  return [
+    "| Sprint | 学校日程 | Laminar の開始日（0 日目） | レビュー日 | 照合 |",
+    "|---|---|---|---|---|",
+    ...rows.map(
+      (r) =>
+        `| ${r.sprint} | ${r.days.map(md).join("・")}（${r.days.length} 日） | ${r.start ?? "—"} | ${r.review ?? "—"} | ${r.ok ? "一致" : "違う"} |`,
+    ),
+  ].join("\n");
 }

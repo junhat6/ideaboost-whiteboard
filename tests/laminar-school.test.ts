@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   genreOrderPlan,
   genreOrderCheck,
+  formatGenreOrder,
   pushExtras,
   compareFlow,
   formatFlow,
@@ -13,6 +14,11 @@ import {
   weightsCheck,
   pushReviewNotes,
   formatReview,
+  readSchedules,
+  sprintDayPlan,
+  sprintDayOps,
+  sprintDayCheck,
+  formatSprintDays,
 } from "../scripts/laminar-school.mjs";
 import { botRequests } from "../scripts/scrum-import-laminar.mjs";
 
@@ -80,6 +86,34 @@ test("ジャンルの違う PBI と並びの違いだけを op にし、同じ�
     { genre: "なし", board: 1, laminar: 1 },
   );
   assert.equal(genreOrderCheck(doc, off).ok, false);
+});
+
+test("Laminar で並べた後（get_scrum の order が laminar）は並びを送らず、照らし合わせも並びで落とさない", () => {
+  const owned = {
+    ...lam([
+      { ref: "b", genre: null },
+      { ref: "a", genre: null },
+      { ref: "c", genre: "発信" },
+    ]),
+    order: "laminar",
+  };
+  const plan = genreOrderPlan(doc, owned);
+  assert.deepEqual(plan.ops, [{ op: "pbi", ref: "a", genre: "アプリ" }]);
+  assert.equal(plan.orderByLaminar, true);
+  const fixed = {
+    ...owned,
+    pbis: owned.pbis.map((p) =>
+      p.ref === "a" ? { ...p, genre: "アプリ" } : p,
+    ),
+  };
+  const check = genreOrderCheck(doc, fixed);
+  assert.equal(check.ok, true);
+  assert.match(formatGenreOrder(check), /Laminar で並べる/);
+  // board のまま（または古い Laminar で order が無い）なら今までどおり並べ直す。
+  assert.equal(
+    genreOrderPlan(doc, { ...owned, order: "board" }).ops.at(-1)?.op,
+    "order",
+  );
 });
 
 test("履歴・予定は Laminar に器が無ければ送らず、あれば ref に直して 200 件ずつ送る", async () => {
@@ -269,6 +303,103 @@ test("日ごとの数字は日の終わりの点を JST の日付で照らし、
   assert.equal(off.ok, false);
   assert.match(formatFlow(off), /2 → 0/);
   assert.equal(compareFlow(board, [null, board[1], board[2]]).ok, false);
+});
+
+test("Laminar にだけある日（学校日程で前に延びた日）は違いに数えない", () => {
+  const board = [
+    ...boardFlow(history, 14, [end("2026-12-09"), end("2026-12-10")]),
+    { at: Date.now(), remainingHours: 0, deferredHours: 2, openUnestimated: 1 },
+  ];
+  const extra = { ...board[0], at: end("2026-12-08"), remainingHours: 99 };
+  const r = compareFlow(board, [extra, ...board]);
+  assert.equal(r.ok, true);
+  assert.deepEqual(
+    r.rows.map((x: Row) => x.day),
+    ["2026-12-09", "2026-12-10"],
+  );
+});
+
+test("学校日程のある終わっていない Sprint は、開始日を最初の登校日の前の日、レビュー日を最後の登校日にする", async () => {
+  const asked: string[] = [];
+  const schedules = await readSchedules(
+    async (path: string) => {
+      asked.push(path);
+      if (path.endsWith("=14"))
+        return {
+          ok: true,
+          schoolDays: [
+            "2026-12-15",
+            "2026-12-08",
+            "2026-12-09",
+            "2026-12-10",
+            "2026-12-11",
+            "2026-12-14",
+          ],
+        };
+      if (path.endsWith("=13")) return { ok: true, schoolDays: ["2026-12-02"] };
+      return path.endsWith("=15") ? { ok: true, schoolDays: [] } : null;
+    },
+    [13, 14, 15, 16],
+  );
+  assert.deepEqual(asked, [
+    "/schedule?sprint=13",
+    "/schedule?sprint=14",
+    "/schedule?sprint=15",
+    "/schedule?sprint=16",
+  ]);
+  assert.deepEqual([...schedules.keys()], [13, 14]);
+  const sprint = (n: number) => ({
+    externalRef: `sprint:${n}`,
+    status: "planned",
+  });
+  const doc = { sprints: [sprint(13), sprint(14), sprint(15)], issues: [] };
+  const board = [
+    { number: 13, start: "2026-12-01", review: "2026-12-09" },
+    { number: 14, start: "2026-12-09", review: "2026-12-17" },
+    { number: 15, start: "2026-12-17", review: "2026-12-25" },
+  ];
+  const plan = sprintDayPlan(doc, board, schedules, "2026-12-14");
+  // 終わった Sprint 13 と、学校日程の無い Sprint 15 はそのまま。
+  assert.deepEqual([...plan.want.keys()], [14]);
+  assert.deepEqual(plan.changes, [
+    {
+      sprint: 14,
+      from: { start: "2026-12-09", review: "2026-12-17" },
+      to: { start: "2026-12-07", review: "2026-12-15" },
+      days: [
+        "2026-12-08",
+        "2026-12-09",
+        "2026-12-10",
+        "2026-12-11",
+        "2026-12-14",
+        "2026-12-15",
+      ],
+    },
+  ]);
+  const s14 = plan.doc.sprints[1];
+  assert.equal(s14.status, "active");
+  assert.equal(s14.startDate, Date.parse("2026-12-07T00:00:00+09:00") / 1000);
+  assert.equal(s14.endDate, Date.parse("2026-12-15T23:59:59+09:00") / 1000);
+  assert.deepEqual(plan.doc.sprints[0], sprint(13));
+  assert.deepEqual(doc.sprints[1], sprint(14));
+
+  const lam = {
+    sprints: [{ number: 14, start: "2026-12-09", review: "2026-12-17" }],
+  };
+  assert.deepEqual(sprintDayOps(lam, plan.want), [
+    { op: "sprint", number: 14, start: "2026-12-07", review: "2026-12-15" },
+  ]);
+  assert.equal(sprintDayCheck(lam, plan.want)[0].ok, false);
+  const fixed = {
+    sprints: [{ number: 14, start: "2026-12-07", review: "2026-12-15" }],
+  };
+  assert.deepEqual(sprintDayOps(fixed, plan.want), []);
+  const rows = sprintDayCheck(fixed, plan.want);
+  assert.equal(rows[0].ok, true);
+  assert.match(
+    formatSprintDays(rows),
+    /\| 14 \| 12\/08・12\/09・12\/10・12\/11・12\/14・12\/15（6 日） \| 2026-12-07 \| 2026-12-15 \| 一致 \|/,
+  );
 });
 
 test("Sprint の初日に今のボードで取った baseline は、その日の同期で Laminar にも写り、2 回目は送らない", () => {
