@@ -477,6 +477,93 @@ test("アイコンは名簿の人の WebP だけを控え、同じ絵は書か�
   assert.equal(a.st.avatar("alice", 96), null);
 });
 
+test("bot の学校日程の読み取りは合言葉で読むだけで、日付でない値は返さない", async () => {
+  const a = createScrumApp();
+  const asked: number[] = [];
+  const env = (
+    secret: string | undefined,
+    days: unknown = ["2026-12-09", "2026-12-08"],
+  ) => ({
+    store: () => store().s,
+    botSecret: secret,
+    schedule: async (sprint: number) => {
+      asked.push(sprint);
+      return Response.json({
+        ok: true,
+        schedule: { schoolDays: days, revision: "1" },
+      });
+    },
+  });
+  const auth = { headers: { authorization: `Bearer ${SECRET}` } };
+  const ok = await a.request(
+    "/bot/scrum/schedule?sprint=14",
+    auth,
+    env(SECRET),
+  );
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), {
+    ok: true,
+    sprint: 14,
+    schoolDays: ["2026-12-08", "2026-12-09"],
+  });
+  assert.deepEqual(asked, [14]);
+  assert.equal(
+    (
+      await a.request(
+        "/bot/scrum/schedule?sprint=14",
+        auth,
+        env(SECRET, ["12/8"]),
+      )
+    ).status,
+    503,
+  );
+  assert.equal(
+    (
+      await a.request("/bot/scrum/schedule?sprint=14", auth, {
+        store: () => store().s,
+        botSecret: SECRET,
+      })
+    ).status,
+    503,
+  );
+  const before = asked.length;
+  assert.equal(
+    (
+      await a.request(
+        "/bot/scrum/schedule?sprint=14",
+        { headers: { authorization: "Bearer nope" } },
+        env(SECRET),
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await a.request("/bot/scrum/schedule", auth, env(SECRET))).status,
+    400,
+  );
+  assert.equal(
+    (
+      await a.request(
+        "/bot/scrum/schedule?sprint=14",
+        { method: "POST", ...auth },
+        env(SECRET),
+      )
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await a.request(
+        "/api/scrum/schedule?sprint=14",
+        {},
+        { ...env(SECRET), member: "member:x" },
+      )
+    ).status,
+    404,
+  );
+  assert.equal(asked.length, before);
+});
+
 test("bot の反省・理由の読み取りは合言葉で読むだけ、合言葉が無ければ存在せず、違えば読めない", async () => {
   const a = createScrumApp();
   const asked: number[] = [];

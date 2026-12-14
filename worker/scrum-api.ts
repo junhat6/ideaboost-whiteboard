@@ -66,6 +66,11 @@ export type ScrumBindings = {
    * そのまま呼ぶ（公開範囲の確かめも DO が行う）。無ければ /bot/scrum/review-notes は 503。
    */
   reviewNotes?: (sprint: number) => Promise<Response>;
+  /**
+   * 学校日程（画面の「学校日程」で選んだ登校日）を Sprint ごとに読む（bot だけ、読むだけ）。観測 DO の
+   * GET /api/burndown/schedule をそのまま呼ぶ。無ければ /bot/scrum/schedule は 503。
+   */
+  schedule?: (sprint: number) => Promise<Response>;
 };
 type E = { Bindings: ScrumBindings };
 
@@ -330,6 +335,28 @@ export function createScrumApp() {
     )
       return c.json({ ok: false, error: "review_notes_unavailable" }, 503);
     return c.json({ ok: true, sprint, notes: body.fields });
+  });
+  // 学校日程を読む（2026-12-14、Laminar の Sprint の日を登校日に合わせるため）。読むだけで、書き込みの道は置かない。
+  bot.get("/schedule", async (c) => {
+    const sprint = sprintQuery(c, true);
+    if (!onlyKeys(c, ["sprint"]) || sprint === null || sprint === undefined)
+      return c.json({ ok: false, error: "invalid_query" }, 400);
+    if (!c.env.schedule)
+      return c.json({ ok: false, error: "schedule_unavailable" }, 503);
+    const r = await c.env.schedule(sprint);
+    const body = (await r.json().catch(() => null)) as {
+      ok?: boolean;
+      schedule?: { schoolDays?: unknown };
+    } | null;
+    const days = body?.schedule?.schoolDays;
+    if (
+      !r.ok ||
+      body?.ok !== true ||
+      !Array.isArray(days) ||
+      !days.every((d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d))
+    )
+      return c.json({ ok: false, error: "schedule_unavailable" }, 503);
+    return c.json({ ok: true, sprint, schoolDays: [...days].sort() });
   });
   bot.route(
     "/",
