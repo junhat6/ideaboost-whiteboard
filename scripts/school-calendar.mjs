@@ -5,6 +5,10 @@
 //   node scripts/school-calendar.mjs --sheet <ID>            # 読んで、まとめを出すだけ（何も書かない）
 //   node scripts/school-calendar.mjs --sheet <ID> --put      # 本番の secret に置く（wrangler secret put）
 //   node scripts/school-calendar.mjs --values v.json --format f.json   # gog の出力を手元のファイルから読む
+//   … --off 2027-01-04,2027-01-05                            # 灰色でなくても休みにする日（学校が後から休みにした日）
+//
+// --off（または SCHOOL_CALENDAR_OFF、カンマ区切り）は、カレンダーの色がまだ直っていない休み（代休など、オーナーが
+// 確かめた日）を休みとして扱う。行事の名前は残す。日付はリポジトリに書かず、取り込むたびに渡す。
 //
 // 読むのは gog CLI（school アカウント、--readonly）だけで、スプレッドシートには書かない。
 // 列: A 月・B 日・C 曜日・D 学校行事・E 内容・F 詳細・G スプリント・H Day。灰色の行が休み、色の無い行が登校日。
@@ -48,9 +52,13 @@ export function sprintName(raw) {
 
 /**
  * gog の values（A〜H）と read-format（A〜D の背景）から、置く形を作る。
- * @param {{values: string[][], formats: Array<{row: number, col: number, format?: {backgroundColor?: object}}>, year: number, to?: string}} input
+ * @param {{values: string[][], formats: Array<{row: number, col: number, format?: {backgroundColor?: object}}>, year: number, to?: string, off?: string[]}} input
  */
-export function buildCalendar({ values, formats, year, to }) {
+export function buildCalendar({ values, formats, year, to, off = [] }) {
+  const offDays = new Set(off);
+  for (const d of offDays)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d))
+      throw new Error(`--off の日付が読めません: ${d}（YYYY-MM-DD）`);
   const paintedRows = new Set(
     formats
       .filter((f) => f.col <= 4 && painted(f.format?.backgroundColor))
@@ -78,7 +86,8 @@ export function buildCalendar({ values, formats, year, to }) {
       line: i + 1,
       date,
       weekday: WEEK[t.getUTCDay()],
-      holiday: paintedRows.has(i + 1),
+      holiday: paintedRows.has(i + 1) || offDays.has(date),
+      offByHand: offDays.has(date) && !paintedRows.has(i + 1),
       event: firstLine(r[3]),
       sprint: flat(r[6]),
       day: /^\s*\d+\s*$/.test(r[7] ?? "") ? Number(r[7]) : null,
@@ -99,6 +108,10 @@ export function buildCalendar({ values, formats, year, to }) {
     events = {};
   for (const r of inRange) {
     if (r.event) events[mmdd(r.date)] = short(r.event, EVENT_MAX);
+    if (r.offByHand)
+      warnings.push(
+        `${r.date}（${r.weekday}）は灰色でないが --off で休みにします${r.event ? `（${r.event}）` : ""}`,
+      );
     if (r.holiday) {
       if (r.sprint || r.day !== null)
         warnings.push(
@@ -225,7 +238,14 @@ export function main(argv = process.argv.slice(2)) {
       "--json",
     ]).formats;
   }
-  const built = buildCalendar({ values, formats, year, to: a.to });
+  const off = (a.off ?? process.env.SCHOOL_CALENDAR_OFF ?? "")
+    .split(",")
+    .map((d) => d.trim())
+    .filter(Boolean);
+  const built = buildCalendar({ values, formats, year, to: a.to, off });
+  const missing = off.filter((d) => !built.rows.some((r) => r.date === d));
+  if (missing.length)
+    throw new Error(`--off の日が範囲にありません: ${missing.join(", ")}`);
   console.error(summary(built));
   const json = JSON.stringify(built.calendar);
   if (a.out) {
