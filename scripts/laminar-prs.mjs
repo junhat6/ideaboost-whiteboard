@@ -32,6 +32,12 @@ export const PR_REPOS = [
 ];
 const PAGES = 5;
 const DAYS = 90;
+/**
+ * 送る本文の長さ。Laminar（pr-sync.ts の workRefs）が番号を探すのは本文の先頭 20,000 字だけなので、同じ所で切っても
+ * 結び付けは変わらない。切らないと、GitHub の上限（65,536 文字）近くの絵文字入りの本文が、受け口の上限
+ * （UTF-16 の数えで 65,536）を超え、まとめて送る全リポジトリ分が 400 で落ちる。
+ */
+const BODY_MAX = 20_000;
 const APP_TOKEN = join(
   homedir(),
   ".claude/skills/token-issuer/gh_app_token.py",
@@ -43,7 +49,7 @@ export function slim(p) {
     number: p.number,
     state: p.state,
     title: p.title,
-    body: p.body ?? null,
+    body: p.body?.slice(0, BODY_MAX) ?? null,
     user: p.user ? { login: p.user.login, type: p.user.type } : null,
     head: p.head ? { ref: p.head.ref } : null,
     created_at: p.created_at,
